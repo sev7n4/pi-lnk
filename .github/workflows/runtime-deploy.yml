@@ -238,6 +238,8 @@ jobs:
             --set-string env.PI_RUNTIME_SESSION_SWEEP_MS=300000 \
             --set-string env.PI_RUNTIME_SESSIONS_MAX_BYTES=3221225472 \
             --set-string env.PI_RUNTIME_SESSIONS_MAX_COUNT=200 \
+            --set-string env.PI_RUNTIME_MAX_RESUME_BYTES=188743680 \
+            --set-string env.NODE_OPTIONS=--max-old-space-size=1024 \
             --set-string env.PI_RUNTIME_STEERING_MODE=one-at-a-time \
             --set-string env.PI_RUNTIME_FOLLOW_UP_MODE=one-at-a-time \
             --set-string env.PI_RUNTIME_COMPACTION_ENABLED=true \
@@ -281,6 +283,11 @@ jobs:
             || { echo "ERROR: PI_RUNTIME_SESSION_TTL_MS 非期望精确值"; exit 1; }
           echo "$ENV_OUT" | grep -qx "PI_RUNTIME_SESSIONS_MAX_BYTES=3221225472" \
             || { echo "ERROR: PI_RUNTIME_SESSIONS_MAX_BYTES 非期望精确值"; exit 1; }
+          # OOM 止血（2026-11-29）：resume 上限与堆兜底必须精确落地，防 --reuse-values 沿旧值
+          echo "$ENV_OUT" | grep -qx "PI_RUNTIME_MAX_RESUME_BYTES=188743680" \
+            || { echo "ERROR: PI_RUNTIME_MAX_RESUME_BYTES 非期望精确值"; exit 1; }
+          echo "$ENV_OUT" | grep -qx "NODE_OPTIONS=--max-old-space-size=1024" \
+            || { echo "ERROR: NODE_OPTIONS 非期望精确值"; exit 1; }
           # B-1 阻塞等待：必须精确落地（科学计数法防线同数字型 env）
           echo "$ENV_OUT" | grep -qx "ASK_USER_BLOCKING=true" \
             || { echo "ERROR: ASK_USER_BLOCKING 非期望精确值"; exit 1; }

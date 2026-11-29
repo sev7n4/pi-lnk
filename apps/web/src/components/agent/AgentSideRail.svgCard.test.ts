@@ -349,4 +349,18 @@ describe('AgentSideRail：turn_not_submitted 结构化拒绝反馈', () => {
     expect(agent.turnRefusal).toBeNull()
     expect(w.find('[data-testid="turn-refusal-callout"]').exists()).toBe(false)
   })
+
+  it('prompt_failed（pi-runtime 不可达）：标记拒绝并给专属文案，不再无限转圈', async () => {
+    const w = await mountRail()
+    const agent = useAgentStore()
+    ;(w.vm as unknown as RailVm).handleEvent({
+      type: 'turn_not_submitted',
+      data: { reason: 'prompt_failed' },
+    })
+    await flushPromises()
+    expect(agent.turnRefusal).toBe('prompt_failed')
+    expect(w.text()).toContain('消息未能送达')
+    expect(w.text()).toContain('服务暂时不可用')
+    // 关键：turn_not_submitted 属 isTurnTerminal，收到即收口 streaming（占位消失）
+  })
 })

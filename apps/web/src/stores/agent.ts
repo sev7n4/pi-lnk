@@ -280,7 +280,9 @@ export const useAgentStore = defineStore('agent', () => {
    *
    * 瞬时态：新回合开始（`addUserMessage`）时清位，不会跨回合误显示。
    */
-  type TurnRefusalReason = 'not_idle' | 'not_steerable' | 'duplicate_intent'
+  // prompt_failed（2026-11-29）：pi-runtime 不可达 / 413，消息未被受理；复用拒绝条展示，
+  // 关键是让 isTurnTerminal(turn_not_submitted) 收口 streaming，避免「正在准备…」永转。
+  type TurnRefusalReason = 'not_idle' | 'not_steerable' | 'duplicate_intent' | 'prompt_failed'
   /** 2026-11-28：服务端去重命中的真实事实（含被拒原话，供「仍要发送」复用）。 */
   type TurnRefusalDetail = {
     message?: string

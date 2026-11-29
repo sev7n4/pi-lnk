@@ -44,8 +44,10 @@ export type TurnAckBusEvent = {
  * AgentSideRail ownTurnViaObserver gate），观察者路径忽略（P3 计划 Review Focus 1）。
  */
 export type TurnNotSubmittedBusEvent = {
+  // prompt_failed（2026-11-29）：pi-runtime 不可达 / POST /sessions 413 等，prompt 未受理。
+  // 复用 turn_not_submitted 终态通道让前端停止转圈，无需新增事件类型。
+  reason: 'not_idle' | 'not_steerable' | 'prompt_failed'
   sessionId?: string
-  reason: 'not_idle' | 'not_steerable'
 }
 
 export type TurnAckListener = (ev: TurnAckBusEvent) => void

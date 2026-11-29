@@ -2855,10 +2855,13 @@ function handleEvent(event: { type: string; data: unknown }) {
     // 拒绝**不得**退化成新开一轮（对齐 Codex NotSubmittedReason）：不落库、不新建气泡。
     case 'turn_not_submitted': {
       const d = event.data as {
-        reason?: 'not_idle' | 'not_steerable' | 'duplicate_intent'
+        reason?: 'not_idle' | 'not_steerable' | 'duplicate_intent' | 'prompt_failed'
         detail?: { status?: string; createdAt?: string; hasResult?: boolean }
       }
-      if (d.reason === 'duplicate_intent') {
+      if (d.reason === 'prompt_failed') {
+        // pi-runtime 不可达 / resume 413：消息未受理，但必须收口 streaming（下方 isTurnTerminal）。
+        agent.setTurnRefusal('prompt_failed')
+      } else if (d.reason === 'duplicate_intent') {
         // 真实原因已由服务端 text_delta 落在气泡里；这里只负责保留被拒原话与重发出口。
         agent.setTurnRefusal('duplicate_intent', {
           message: lastSubmittedMessage,
@@ -4017,13 +4020,19 @@ defineExpose({
                 {{
                   agent.turnRefusal === 'duplicate_intent'
                     ? '这条内容未重复提交'
-                    : agent.turnRefusal === 'not_steerable'
-                      ? '当前任务无法插话'
-                      : '你的消息已并入进行中的任务'
+                    : agent.turnRefusal === 'prompt_failed'
+                      ? '消息未能送达'
+                      : agent.turnRefusal === 'not_steerable'
+                        ? '当前任务无法插话'
+                        : '你的消息已并入进行中的任务'
                 }}
               </p>
               <p v-if="agent.turnRefusal !== 'duplicate_intent'" class="mt-0.5 opacity-80">
-                {{ agent.turnRefusal === 'not_steerable' ? '请等待其完成后再试。' : '无需重复发送，进度会随当前回合继续。' }}
+                {{ agent.turnRefusal === 'prompt_failed'
+                  ? '服务暂时不可用，请稍后重试。'
+                  : agent.turnRefusal === 'not_steerable'
+                    ? '请等待其完成后再试。'
+                    : '无需重复发送，进度会随当前回合继续。' }}
               </p>
               <button
                 v-if="agent.turnRefusal === 'duplicate_intent'"

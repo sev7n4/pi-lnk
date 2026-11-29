@@ -15,7 +15,7 @@
  *   无独立 error 事件是指 AgentEvent 层——harness 层有，必须转发否则丢错）。
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	AgentHarness,
@@ -63,11 +63,12 @@ import { graphTurnObserver } from "./graph-observation/observer-instance.js";
 import { extractParamNames, extractViewName } from "./graph-observation/tool-args.js";
 import { COMPACTION_RETENTION_INSTRUCTIONS, missingSummarySections } from "./compaction-summary.js";
 import { assembleModel, type SessionLlmOverride } from "./model-assembly.js";
-import { effectiveCompactionSettings, loadRuntimeConfig, DEFAULT_TURN_BUDGET, type RuntimeConfig } from "./runtime-config.js";
+import { effectiveCompactionSettings, loadRuntimeConfig, DEFAULT_MAX_RESUME_BYTES, DEFAULT_TURN_BUDGET, type RuntimeConfig } from "./runtime-config.js";
 import { applyDynamicBudget, classifyBlock } from "./dynamic-budget.js"
 import { estimateImageTokens, toImageContents, type DirectImage } from "./direct-images.js";
 import { annotateImagesForSummary } from "./compaction-images.js";
 import { enforceRetention } from "./session-retention.js";
+import { preflightCompactTranscript } from "./session-resume-preflight.js";
 import { EventJournal, isJournalable, readJournal, recoverNextSeq, type JournalRecord } from "./events-journal.js";
 import { buildToolEnsemble } from "./tools/tiering.js";
 import { seedTodoState, getTodoState } from "./tools/todo.js";
@@ -1359,6 +1360,22 @@ export class SessionManager {
 		const list = await repo.list({ cwd }, this.context).catch(() => []);
 		const newest = list[0];
 		if (!newest) return undefined;
+		// OOM 止血（2026-11-29）：上游 openV4 整文件读入 + 逐行 parse，超大 transcript
+		// 会在 resume 时撑爆 V8 堆（生产实测 345MB / 单行 31MB）。两段式：
+		//   ① 先跑 host 侧 preflight（零改 vendor）：流式删掉「已终态的巨型 preparation
+		//      set 行」，语义等价（后续 delete 本会抵消），345MB 可降到几 MB；
+		//   ② 压缩后仍超限才 413 拒绝，绝不把大文件喂给 repo.open。
+		const limit = this.config.maxResumeBytes ?? DEFAULT_MAX_RESUME_BYTES;
+		if (limit > 0 && newest.path) {
+			const before = await stat(newest.path).catch(() => undefined);
+			if (before && before.size > limit) {
+				await preflightCompactTranscript(newest.path);
+				const after = await stat(newest.path).catch(() => undefined);
+				if (after && after.size > limit) {
+					throw new SessionTooLargeError(newest.path, after.size, limit);
+				}
+			}
+		}
 		return repo.open(newest, this.context);
 	}
 
@@ -3658,6 +3675,25 @@ export class NotFoundError extends Error {
 export class InvalidInputError extends Error {
 	constructor(message: string) {
 		super(message);
+	}
+}
+
+/**
+ * 磁盘 transcript 超过 maxResumeBytes：路由层映射 413（OOM 止血，2026-11-29）。
+ * 上游 JsonlStorage.openV4 会整文件读入 + 逐行 parse；345MB 会话直接撑爆 V8 堆。
+ * 在 repo.open 前 stat 拦截，绝不读文件、不 parse——用明确的可执行错误代替进程崩溃。
+ */
+export class SessionTooLargeError extends Error {
+	readonly bytes: number;
+	readonly limit: number;
+	constructor(path: string, bytes: number, limit: number) {
+		super(
+			`session transcript too large (${bytes} bytes exceeds ${limit}): ${path}. ` +
+				`Use a new session or ask an admin to archive this one.`,
+		);
+		this.name = "SessionTooLargeError";
+		this.bytes = bytes;
+		this.limit = limit;
 	}
 }
 

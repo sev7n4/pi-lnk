@@ -89,6 +89,34 @@ describe('streamConversation turn_ack/turn_not_submitted drain 补桥（P3 G1）
     delete process.env.PI_RUNTIME_URL
   })
 
+  it('A2（2026-11-29）：prompt fetch failed（pi-runtime 不可达）⇒ bus 收到 turn_not_submitted{prompt_failed}，前端不再无限转圈', async () => {
+    const eventBus = makeEventBus()
+    const service = buildService(eventBus)
+    const pi = stubPiClient([])
+    pi.prompt = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
+    vi.spyOn(service, 'createPiRuntimeClient').mockReturnValue(pi)
+
+    const seen: AgentStreamEvent[] = []
+    for await (const e of service.streamConversation(
+      's1', 'hi', 'u1', 's1:thread-a',
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
+      'user', { bridgeSettledToBus: true },
+    )) {
+      seen.push(e)
+      // prompt 失败后流不会自然收束（无 agent_end），拿到终态判定帧即可停。
+      if (e.type === 'turn_not_submitted') break
+    }
+
+    expect(eventBus.emitTurnNotSubmitted).toHaveBeenCalledWith({
+      sessionId: 's1',
+      reason: 'prompt_failed',
+    })
+    expect(seen.some((e) => e.type === 'turn_not_submitted' && (e.data as { reason?: string }).reason === 'prompt_failed')).toBe(true)
+    // 没受理 ⇒ 不发 turn_ack（把「没送达」包装成「受理」是纪律违例）
+    expect(eventBus.emitTurnAck).not.toHaveBeenCalled()
+  }, 20000)
+
   it('A：flag-on 下 409→steer 成功 ⇒ bus 收到 turn_not_submitted{not_idle} 与 turn_ack{mode:steer}', async () => {
     const eventBus = makeEventBus()
     const service = buildService(eventBus)
