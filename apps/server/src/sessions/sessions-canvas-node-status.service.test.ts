@@ -143,3 +143,97 @@ test('B2：reconcileTerminal 幂等——节点已终态跳过，pre-terminal �
   const saved = JSON.parse(written[0]!)
   assert.equal(saved.nodes.find((n: { id: string }) => n.id === 'n1').data.status, 'completed')
 })
+
+// ── D4（2026-11-29）：reconcileTerminal 排序守卫 ─────────────────────────
+//
+// 生产事故同族形态（会话 cmx05m9d200a6pb01n0dxfvd7）：B2 只判「节点 pre-terminal」
+// 就合并任意 15min 内终态记录，无新旧排序 ⇒ 节点已绑定**更新**记录（generating）
+// 时可被**更老**的失败记录踩掉绑定（延迟重提让老记录终态 updatedAt 更新鲜，反而
+// 增大踩中窗口）。守卫：bound 记录比 incoming 新 ⇒ skipped_stale 不落库。
+//
+// 变异纪律：M4 删排序守卫 ⇒ 「bound 较新 → skipped_stale」用例必须红。
+
+function fakePrismaWithRecords(
+  session: ReturnType<typeof canvasSession> | null,
+  records: Record<string, { createdAt: Date }>,
+) {
+  const written: unknown[] = []
+  const prisma = {
+    $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        session: {
+          findUnique: async () => session,
+          update: async ({ data }: { data: { canvasData: string } }) => {
+            written.push(data.canvasData)
+            return {}
+          },
+        },
+        generationRecord: {
+          findUnique: async ({ where }: { where: { id: string } }) => records[where.id] ?? null,
+        },
+      }),
+  }
+  return { prisma: prisma as never, written }
+}
+
+test('D4：bound 记录比 incoming 新 ⇒ skipped_stale，不得落库（防老记录踩新绑定）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating', generationRecordId: 'rec-new' } }])
+  const { prisma, written } = fakePrismaWithRecords(session, {
+    'rec-new': { createdAt: new Date('2026-11-29T05:00:00Z') },
+    'rec-old': { createdAt: new Date('2026-11-29T04:00:00Z') },
+  })
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'failed', 'rec-old', new Date('2026-11-29T04:00:00Z'))
+  assert.equal(r, 'skipped_stale')
+  assert.equal(written.length, 0)
+})
+
+test('D4：bound 记录比 incoming 旧 ⇒ 放行修复（老绑定卡死仍可推进）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating', generationRecordId: 'rec-old' } }])
+  const { prisma, written } = fakePrismaWithRecords(session, {
+    'rec-old': { createdAt: new Date('2026-11-29T04:00:00Z') },
+  })
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'completed', 'rec-new', new Date('2026-11-29T05:00:00Z'))
+  assert.equal(r, 'applied')
+  const saved = JSON.parse(written[0]!)
+  assert.equal(saved.nodes.find((n: { id: string }) => n.id === 'n1').data.generationRecordId, 'rec-new')
+})
+
+test('D4：同一条记录（bound === incoming）⇒ 放行（自身终态修复，幂等主路径不变）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating', generationRecordId: 'rec-1' } }])
+  const { prisma, written } = fakePrismaWithRecords(session, {
+    'rec-1': { createdAt: new Date('2026-11-29T04:00:00Z') },
+  })
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'failed', 'rec-1', new Date('2026-11-29T04:00:00Z'))
+  assert.equal(r, 'applied')
+  assert.equal(written.length, 1)
+})
+
+test('D4：bound 记录已不存在（findUnique 落空）⇒ fail-open 放行（不引入新的静默丢写）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating', generationRecordId: 'rec-gone' } }])
+  const { prisma } = fakePrismaWithRecords(session, {})
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'failed', 'rec-old', new Date('2026-11-29T04:00:00Z'))
+  assert.equal(r, 'applied')
+})
+
+test('D4：未传 incomingCreatedAt（旧调用方）⇒ 行为不变（守卫 fail-open）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating', generationRecordId: 'rec-new' } }])
+  const { prisma, written } = fakePrismaWithRecords(session, {
+    'rec-new': { createdAt: new Date('2026-11-29T05:00:00Z') },
+  })
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'failed', 'rec-old')
+  assert.equal(r, 'applied')
+  assert.equal(written.length, 1)
+})
+
+test('D4：节点未绑定记录 ⇒ 放行（孤儿修复路径不受守卫影响）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating' } }])
+  const { prisma } = fakePrismaWithRecords(session, {})
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'failed', 'rec-old', new Date('2026-11-29T04:00:00Z'))
+  assert.equal(r, 'applied')
+})

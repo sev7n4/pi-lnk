@@ -64,6 +64,7 @@ export type NodeStatusWriteResult =
   | 'skipped_staged'
   | 'skipped_missing_node'
   | 'skipped_missing_session'
+  | 'skipped_stale'
   | 'rejected_transition'
 
 /** 视为「生成仍在进行」的节点状态（B2 对账只修这些）。 */
@@ -128,12 +129,22 @@ export class CanvasNodeStatusService {
    * B2 对账专用：记录已落终态而节点仍 pre-terminal（generating/pending_confirm/
    * fallback_pending）时，把节点推到记录终态。节点已是终态/草稿 → 'skipped_current'
    * （按状态幂等，reaper 每轮扫描不会重复写）。
+   *
+   * D4 排序守卫（2026-11-29，spec 2026-11-29-node-generation-projection-rca-and-fix-design.md）：
+   * B3 迁移表只管状态词法合法性（generating→failed 合法），管不了记录新旧——
+   * 不加守卫时，节点已绑定**更新**记录（generating）可被 15min 窗口内**更老**的
+   * 终态记录踩掉绑定（延迟重提让老记录终态 updatedAt 更新鲜，反而增大踩中窗口；
+   * 生产会话 cmx05m9d200a6pb01n0dxfvd7 取证）。守卫语义：
+   * - bound 记录比 incoming 新 ⇒ 'skipped_stale' 不落库；
+   * - 同一条记录 / bound 较旧 / bound 已不存在 / 未传 incomingCreatedAt ⇒ 放行
+   *   （fail-open，不引入新的静默丢写；旧调用方行为不变）。
    */
   async reconcileTerminal(
     sessionId: string,
     nodeId: string,
     recordStatus: 'completed' | 'failed' | 'error',
     generationRecordId: string,
+    incomingCreatedAt?: Date,
   ): Promise<NodeStatusWriteResult | 'skipped_current'> {
     const preTerminal = await this.prisma.$transaction(async (tx) => {
       const session = await tx.session.findUnique({
@@ -145,9 +156,24 @@ export class CanvasNodeStatusService {
       const node = canvas.nodes.find((n) => n.id === nodeId)
       if (!node) return false
       const status = (node.data as { status?: unknown } | undefined)?.status
-      return typeof status === 'string' && PRE_TERMINAL_STATUSES.has(status)
+      if (!(typeof status === 'string' && PRE_TERMINAL_STATUSES.has(status))) return false
+      const boundId = (node.data as { generationRecordId?: unknown } | undefined)?.generationRecordId
+      if (
+        typeof boundId === 'string' &&
+        boundId &&
+        boundId !== generationRecordId &&
+        incomingCreatedAt instanceof Date
+      ) {
+        const bound = await tx.generationRecord.findUnique({
+          where: { id: boundId },
+          select: { createdAt: true },
+        })
+        if (bound?.createdAt && bound.createdAt > incomingCreatedAt) return 'stale' as const
+      }
+      return true
     })
-    if (!preTerminal) return 'skipped_current'
+    if (preTerminal === false) return 'skipped_current'
+    if (preTerminal === 'stale') return 'skipped_stale'
     return this.mergeNodeData(sessionId, nodeId, {
       status: recordStatus === 'error' ? 'error' : recordStatus,
       generationRecordId,

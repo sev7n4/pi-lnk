@@ -84,3 +84,73 @@ export function patchDiffers(
   }
   return false
 }
+
+// ── D3（2026-11-29）：「记录→节点状态」对账排序判据 ────────────────────────
+//
+// 生产事故（会话 cmx05m9d200a6pb01n0dxfvd7）根因之一：对账层从未定义过"记录新旧"
+// 的排序语义——desc 列表 + `Map.set` 后写覆盖先写 ⇒ **最老记录赢**（oldest-wins）；
+// pre-terminal 节点又被任意旧记录贴回失败 ⇒ 重试瞬间回失败态。
+// 下方三个纯函数把对账收敛为两套一致语义：新者赢 + pre-terminal 只放行同记录修复。
+
+/** 视为「生成仍在进行」的节点状态（对账只允许同记录修复，其余写者让位）。 */
+const PRE_TERMINAL_NODE_STATUSES = new Set(['generating', 'pending', 'fallback_pending'])
+
+function hasBoundRecord(value: unknown): value is string | number {
+  return value != null && value !== ''
+}
+
+/**
+ * 比较两条记录的新旧（服务端权威 `createdAt`，零新增字段）。
+ *
+ * 保守语义：任一侧不可解析 ⇒ false（不推翻先者）；相同 ⇒ false
+ * （list 为 createdAt desc，先出现者即更新，保持先者即可稳定）。
+ */
+export function isRecordNewer(
+  a: { createdAt?: string | null },
+  b: { createdAt?: string | null },
+): boolean {
+  const ta = Date.parse(String(a.createdAt ?? ''))
+  const tb = Date.parse(String(b.createdAt ?? ''))
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return false
+  return ta > tb
+}
+
+/**
+ * 按 nodeId 分组取**最新**记录（修复 oldest-wins：旧实现后写覆盖先写）。
+ *
+ * @param records 服务端 list 接口返回的记录（任意顺序皆可，按 createdAt 裁决）
+ */
+export function pickLatestRecordByNode<T extends { id: string; nodeId?: string | null; createdAt?: string | null }>(
+  records: T[],
+): Map<string, T> {
+  const byNodeId = new Map<string, T>()
+  for (const r of records) {
+    if (!r.nodeId) continue
+    const key = String(r.nodeId)
+    const cur = byNodeId.get(key)
+    if (!cur || isRecordNewer(r, cur)) byNodeId.set(key, r)
+  }
+  return byNodeId
+}
+
+/**
+ * 对账（list 一次性回填）是否允许把某条记录写上节点。
+ *
+ * - draft ⇒ 拒绝（用户取消优先）；
+ * - pre-terminal（generating/pending/fallback_pending）⇒ 只放行**同一条记录**的
+ *   修复（节点卡死在自身记录终态上）；不同记录 / 未绑定一律拒绝——
+ *   未绑定窗口（发起即解绑）不得被旧记录绑回，已绑新记录不得被旧记录踩掉；
+ * - 终态/无状态 ⇒ 放行（历史失败分窗与 completed 回填走既有语义，新者赢由
+ *   `pickLatestRecordByNode` 保证）。
+ */
+export function mayApplyReconcileRecord(opts: {
+  nodeStatus: unknown
+  nodeRecordId: unknown
+  recordId: string
+}): boolean {
+  const { nodeStatus, nodeRecordId, recordId } = opts
+  const s = String(nodeStatus ?? '')
+  if (s === 'draft') return false
+  if (!PRE_TERMINAL_NODE_STATUSES.has(s)) return true
+  return hasBoundRecord(nodeRecordId) && String(nodeRecordId) === recordId
+}

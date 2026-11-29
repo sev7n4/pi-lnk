@@ -202,7 +202,12 @@ export function useNodeGeneration(deps: NodeGenerationDeps) {
     void auth.refreshPoints()
   }
 
-  function patchGenerationError(nodeId: string, err: unknown, signal?: AbortSignal) {
+  function patchGenerationError(
+    nodeId: string,
+    err: unknown,
+    signal?: AbortSignal,
+    previousRecordId?: string | null,
+  ) {
     const refundedPoints = extractRefundedPointsFromError(err)
     if (signal?.aborted) {
       if (refundedPoints) {
@@ -219,7 +224,16 @@ export function useNodeGeneration(deps: NodeGenerationDeps) {
       errorMessage: short.userMessage,
     }
     if (short.errorCode) patch.errorCode = short.errorCode
-    if (short.taskKind === 'generation' && short.taskId) patch.generationRecordId = short.taskId
+    if (short.taskKind === 'generation' && short.taskId) {
+      patch.generationRecordId = short.taskId
+    } else if (previousRecordId) {
+      // D2 意图窗口收尾：尝试在拿到新记录前死亡 ⇒ 恢复上一条绑定。
+      // 仅在节点当前确实无绑定时恢复——若 resolveStudioRecord 已绑上新记录后
+      // 才抛错（如 saveCanvas 失败），不得用旧 id 覆盖新绑定。
+      const cur = findNodeById(deps.nodes.value, nodeId)
+      const curBinding = (cur?.data as Record<string, unknown> | undefined)?.generationRecordId
+      if (curBinding == null || curBinding === '') patch.generationRecordId = previousRecordId
+    }
     if (short.taskKind === 'material' && short.taskId) patch.materialId = short.taskId
     deps.patchNodeData(nodeId, patch)
   }
@@ -732,6 +746,8 @@ async function cancelRemoteGeneration(
     }
 
     const signal = beginNodeWork(node.id)
+    // D2：解绑前先记住旧绑定（try 外声明——catch 的恢复路径需要读到它）。
+    let previousRecordId: string | null = null
 
     try {
       await cancelPendingFallbackBeforeGenerate(node)
@@ -741,6 +757,26 @@ async function cancelRemoteGeneration(
       if (String(data.status ?? '') === 'pending_confirm') {
         deps.patchNodeData(node.id, { status: NODE_GENERATION_STATUS.draft })
       }
+
+      // D2（spec 2026-11-29-node-generation-projection-rca-and-fix-design.md）：
+      // 发起即解绑旧记录（intent window）。重试/再生成若保留旧 generationRecordId，
+      // resolveStudioRecord 的 stale 守卫会把服务端新记录当旧数据拒收 ⇒ 新 id 不写回、
+      // 新任务不挂轮询，节点被旧失败记录的轮询瞬间打回失败（生产会话
+      // cmx05m9d200a6pb01n0dxfvd7 取证）。解绑后新记录由既有 gate 的
+      // generating-放行分支采纳绑定；旧失败诊断（errorCode/errorMessage）同批清掉，
+      // 不得泄漏进新尝试。此 patch 单一出处，先于 text/audio/image/video 全分支。
+      // ⚠️ 解绑是意图窗口语义而非销毁：若本次尝试在拿到新记录前死亡（HTTP 4xx /
+      // 网络错），patchGenerationError 会恢复 previousRecordId——再生成失败不得
+      // 抹掉上一条记录的绑定（诊断连贯性保护，useNodeGeneration.test.ts 契约）。
+      previousRecordId =
+        typeof data.generationRecordId === 'string' && data.generationRecordId
+          ? data.generationRecordId
+          : null
+      deps.patchNodeData(node.id, {
+        generationRecordId: null,
+        errorCode: null,
+        errorMessage: null,
+      })
 
       if (nodeType === 'text') {
         deps.patchNodeData(node.id, {
@@ -825,7 +861,7 @@ async function cancelRemoteGeneration(
       }
       if (isAbortError(err)) return
       console.error('[NodeGeneration]', nodeType, err)
-      patchGenerationError(node.id, err, signal)
+      patchGenerationError(node.id, err, signal, previousRecordId)
     } finally {
       endNodeWork(node.id, signal)
       refreshPointsAfterGeneration()
