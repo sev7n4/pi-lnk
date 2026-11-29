@@ -406,17 +406,36 @@ export async function notifyPendingForSession(
 			: 24 * 3_600_000)
 	let records: Awaited<ReturnType<LateNotifyPrisma['generationRecord']['findMany']>>
 	try {
-		records = await prisma.generationRecord.findMany({
-			where: {
-				sessionId,
-				status: { in: ['completed', 'failed'] },
-				nodeId: { not: null },
-				updatedAt: { gte: new Date(Date.now() - maxAgeMs) },
-			},
-			select: { id: true, type: true, status: true, url: true, sessionId: true, nodeId: true, metadata: true },
-			take: 10,
-			orderBy: { updatedAt: 'asc' },
-		})
+		// ⭐ 过滤必须落在**查询层**（2026-11-29 生产探针实证）：活跃画布 24h 内常有
+		// 几十条已通报记录，`take:10 asc` 整页被 delivered 占满 ⇒ 页外的 pending
+		// 永远不可见（mock prisma 绕开 where，单测抓不到——本文件头「运行层失守」同族）。
+		// 判定改由 SQL 承担：未标记（无 agentTurnNotified 键）∨ undeliverable（L3 封顶
+		// 后 L1 仍视为 pending）两段查询合并；客户端 isBriefPendingOutcome 仍兜底。
+		const baseWhere = {
+			sessionId,
+			status: { in: ['completed', 'failed'] },
+			nodeId: { not: null },
+			updatedAt: { gte: new Date(Date.now() - maxAgeMs) },
+		}
+		const select = { id: true, type: true, status: true, url: true, sessionId: true, nodeId: true, metadata: true }
+		const [unmarked, undeliverable] = [
+			await prisma.generationRecord.findMany({
+				where: { ...baseWhere, metadata: { not: { contains: 'agentTurnNotified' } } },
+				select,
+				take: 10,
+				orderBy: { updatedAt: 'asc' },
+			}),
+			await prisma.generationRecord.findMany({
+				where: { ...baseWhere, metadata: { contains: '"agentTurnNotified":"undeliverable:' } },
+				select,
+				take: 10,
+				orderBy: { updatedAt: 'asc' },
+			}),
+		]
+		// 按 id 去重：两段查询语义上互斥，但两次查询间 metadata 可能被并发改写
+		// （如 reaper 恰好落 delivered）造成同记录双入 —— 去重防重复简报。
+		const seen = new Set<string>()
+		records = [...unmarked, ...undeliverable].filter((r) => !seen.has(r.id) && seen.add(r.id))
 	} catch (err) {
 		logger.warn(`[late-notify] L1 pending 查询失败（本轮跳过）: ${errMessage(err)}`)
 		return 0

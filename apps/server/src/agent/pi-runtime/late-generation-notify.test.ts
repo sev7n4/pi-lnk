@@ -497,3 +497,36 @@ describe("notifyLateGenerationTerminals —— L3 重试封顶", () => {
 		expect(called).toBe(1);
 	});
 });
+
+describe("notifyPendingForSession —— 查询层过滤（页外 pending 可见性）", () => {
+	it("⚠️ >10 条已通报挡在 asc 首页时，页外 pending 仍必达（2026-11-29 生产探针实证形态）", async () => {
+		// 12 条 delivered + 1 条未标记；未标记者 updatedAt 最新 ⇒ asc 排在末尾、take:10 页外
+		const delivered = Array.from({ length: 12 }, (_, i) =>
+			rec({ id: `r-d${i}`, metadata: JSON.stringify({ agentTurnNotified: "delivered" }) }),
+		);
+		const pendingRec = rec({ id: "r-pending", metadata: JSON.stringify({}) });
+		const all = [...delivered, pendingRec];
+		const updated: string[] = [];
+		// 这个 fake 如实执行 where.metadata 过滤与 take（mock prisma 绕开 where ⇒ 假绿教训）
+		const prisma = {
+			generationRecord: {
+				findMany: async (args: { where: { metadata?: { not?: { contains?: string }; contains?: string } }; take: number }) => {
+					let out = all;
+					const m = args.where.metadata;
+					if (m?.not?.contains) out = out.filter((r) => !String(r.metadata).includes(m.not!.contains!));
+					if (m?.contains) out = out.filter((r) => String(r.metadata).includes(m.contains!));
+					return out.slice(0, args.take);
+				},
+				update: async ({ where }: { where: { id: string } }) => {
+					updated.push(where.id);
+					return {};
+				},
+			},
+			agentThread: { findFirst: async () => ({ id: "canvas-1:main" }) },
+		} as unknown as LateNotifyPrisma;
+		const client = { notifyGeneration: async () => ({ delivered: true }) };
+		const n = await notifyPendingForSession(prisma, client, silentLogger, "canvas-1");
+		expect(n).toBe(1);
+		expect(updated).toEqual(["r-pending"]);
+	});
+});
