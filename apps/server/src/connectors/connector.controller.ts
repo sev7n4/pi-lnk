@@ -33,18 +33,32 @@ export class ConnectorController {
 export class ConnectorInternalController {
   constructor(private readonly service: ConnectorService) {}
 
+  // ⚠️ 本控制器三个端点的消费方是 pi-runtime 的 NestClient.post（nest-client.ts:132）：
+  // 它要求响应为标准包络 `{ code: 0, message, data }` 并解包返回 `data`。
+  // 2026-11-29 生产实证：漏包时 runtime bootstrap 收到 `code=undefined: empty envelope`，
+  // fail-closed 零工具注册（连接器全链静默失效）。data 即规格定义的 envelope
+  // `{ manifest, resolvedRoot }`——runtime 拿到的就是它。
+
   @Post('manifest')
   manifest(@Body() body: { connectorId: string; userId: string; sessionId: string }) {
-    return this.service.resolvedManifestEnvelope(body.connectorId, { userId: body.userId, sessionId: body.sessionId })
+    return {
+      code: 0,
+      message: 'ok',
+      data: this.service.resolvedManifestEnvelope(body.connectorId, {
+        userId: body.userId,
+        sessionId: body.sessionId,
+      }),
+    }
   }
 
   @Post('audit')
-  audit(@Body() body: Parameters<ConnectorService['recordAudit']>[0]) {
-    return this.service.recordAudit(body)
+  async audit(@Body() body: Parameters<ConnectorService['recordAudit']>[0]) {
+    await this.service.recordAudit(body)
+    return { code: 0, message: 'ok', data: null }
   }
 
   @Post('active')
-  active(@Body() body: { userId: string; sessionId: string }) {
-    return this.service.activeIds(body.userId, body.sessionId)
+  async active(@Body() body: { userId: string; sessionId: string }) {
+    return { code: 0, message: 'ok', data: await this.service.activeIds(body.userId, body.sessionId) }
   }
 }
