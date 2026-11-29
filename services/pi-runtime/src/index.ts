@@ -96,8 +96,15 @@ if (nestClient && process.env.CONNECTORS_ENABLED === "true") {
 			throw new Error("manifest endpoint did not return a { manifest } envelope")
 		}
 		const manifests = setConnectorManifests([envelope.manifest])
+		// 生产实证（2026-11-29）：bootstrap 目录构建也必须保证数据根目录存在（spawn 前 mkdir -p），
+		// 否则 stdio server 启动即退出 ⇒ discover failed ⇒ 目录注册为空。
+		const bootstrapRoot =
+			typeof (envelope as { resolvedRoot?: unknown }).resolvedRoot === "string"
+				? (envelope as { resolvedRoot: string }).resolvedRoot
+				: undefined
+		const bootstrapRootOf = (m: { id: string }) => (m.id === manifests[0]?.id ? bootstrapRoot : undefined)
 		const grants = new ConnectorGrantCache(nestClient)
-		const connectorTools = await buildConnectorTools(nestClient, manifests, grants, registry)
+		const connectorTools = await buildConnectorTools(nestClient, manifests, grants, registry, bootstrapRootOf)
 		tools.push(...connectorTools)
 		bindConnectorGrants(grants)
 		// 会话级可见性：tool_search 候选池按授权缓存过滤；搜索前同步缓存。

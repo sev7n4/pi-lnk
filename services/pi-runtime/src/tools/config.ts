@@ -1,4 +1,6 @@
 /** 工具装配与降级守卫：NEST env 齐全才启用工具，否则保持纯文本模式。 */
+import { mkdirSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { NestClient, loadNestConfig } from "./nest-client.js";
 import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildVideoTimelineTools, buildWebTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
 import type { LnkpiTool } from "./types.js";
@@ -148,7 +150,12 @@ export function setConnectorManifests(raw: unknown[]): ConnectorManifestRuntime[
 }
 
 /** 本仓库唯一的 McpClient 构造点；适配器/管理器/集成测试只消费此处产出的 client。 */
-export async function createClientFromManifest(m: ConnectorManifestRuntime): Promise<McpClient> {
+export async function createClientFromManifest(m: ConnectorManifestRuntime, opts?: { ensureRoot?: string }): Promise<McpClient> {
+	if (m.transport.kind === "stdio" && opts?.ensureRoot && isAbsolute(opts.ensureRoot)) {
+		// 生产实证（2026-11-29）：数据根目录不存在 ⇒ server-filesystem 启动即退出
+		// ⇒ "MCP connection closed"。spawn 前 mkdir -p；失败原样抛出 ⇒ connect 失败 ⇒ fail closed。
+		mkdirSync(opts.ensureRoot, { recursive: true });
+	}
 	const c = new McpClient({ name: "pi-lnk-runtime", version: "1.0.0" });
 	const transport = m.transport.kind === "stdio"
 		? new StdioTransport({ command: m.transport.command, args: m.transport.args })
@@ -175,6 +182,7 @@ export async function buildConnectorTools(
 	manifests: ConnectorManifestRuntime[],
 	grants: ConnectorGrantCache,
 	registry?: PendingToolRegistry,
+	bootstrapRootOf?: (manifest: ConnectorManifestRuntime) => string | undefined,
 ): Promise<LnkpiTool[]> {
 	if (process.env.CONNECTORS_ENABLED !== "true") return []
 	// M3：token 凭据缺失 ⇒ 启动期显式 error 并跳过注册该 connector（绝不发送空 Bearer）。
@@ -206,6 +214,7 @@ export async function buildConnectorTools(
 	const tools = await createConnectorTools({
 		manifests: () => usable,
 		manager,
+		bootstrapRootOf,
 		isEnabled: (sessionId, connectorId) => grants.isEnabled(sessionId, connectorId),
 		resolveScope: (userId, sessionId, connectorId) => scopes.get(userId, sessionId, connectorId),
 		registry,

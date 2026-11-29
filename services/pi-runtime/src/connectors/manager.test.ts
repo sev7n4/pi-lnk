@@ -35,6 +35,26 @@ test('manager 复用 client 并透传工具列表', async () => {
   assert.equal(created, 1, 'same manifest must reuse client')
 })
 
+// 生产实证回归（2026-11-29）：ensureRoot 必须从 toolsFor/call 透传到 createClient（首次创建时）。
+test('ensureRoot 透传 createClient（仅首次创建，复用不再传）', async () => {
+  const f = fakeClient()
+  const optsSeen: (unknown[] | undefined)[] = []
+  const m = new McpConnectorManager({
+    createClient: async (_manifest, opts) => {
+      optsSeen.push(opts === undefined ? undefined : [opts.ensureRoot])
+      return f.client
+    },
+  })
+  await m.toolsFor(manifest, { ensureRoot: '/tmp/r/bootstrap' })
+  assert.deepEqual(optsSeen, [['/tmp/r/bootstrap']])
+  // 同一 manifest 再调 ⇒ 复用 client，createClient 不再被调
+  await m.toolsFor(manifest, { ensureRoot: '/tmp/r/bootstrap' })
+  assert.equal(optsSeen.length, 1)
+  // 不同 scope ⇒ 新 client 槽位，ensureRoot 照传
+  await m.call(manifest, 'read_file', {}, { userId: 'u1', sessionId: 's1' }, { ensureRoot: '/tmp/r/u1/s1' })
+  assert.deepEqual(optsSeen, [['/tmp/r/bootstrap'], ['/tmp/r/u1/s1']])
+})
+
 // 以下用例锁定绑定约束：复用上游 client 的真实返回形状、配置键复用、失败清槽重试、close 语义。
 
 function upstreamShapedClient(close?: () => void): McpClient {
