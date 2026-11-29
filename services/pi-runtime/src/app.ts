@@ -429,6 +429,15 @@ export function buildApp(manager: SessionManager, deps: AppDeps): FastifyInstanc
 			return reply.code(400).send({ error: "status must be 'completed' | 'failed' | 'cancelled'" });
 		}
 		try {
+			// L3（spec 2026-11-29-late-notify-store-forward §L3-1）：通知到达前先试磁盘
+			// 重载——events 端点（P2）早有此语义，本端点此前漏接 ⇒ 离线 platform 会话
+			// （pod 重启/TTL 逐出后磁盘仍在）被 reaper 通报时白白 404。
+			// BYOK 会话身份预检必 false（apiKey 不落盘红线）⇒ 仍 404，由 Nest L1
+			// deferred push 在会话复活后补投——两条腿正好互补，缺一不可。
+			// ensureLoaded 只读语义：绝不创建新会话、绝不删目录。
+			if (!(await manager.ensureLoaded(sessionId))) {
+				return reply.code(404).send({ error: `session not found: ${sessionId}` });
+			}
 			const result = await manager.notifyGenerationTerminal(sessionId, {
 				nodeId,
 				status,

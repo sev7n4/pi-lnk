@@ -123,6 +123,29 @@ export function piLateNotifyEnabled(): boolean {
 	return !!process.env.PI_RUNTIME_URL?.trim()
 }
 
+/**
+ * push 重试封顶（L3，spec §L3-2）：reaper 5min 一轮，6 次 ≈ 30min。
+ * 到顶落 `undeliverable:session-gone` 停止刷屏——该 marker 对 L1（deferred push）
+ * 仍视为 pending（会话复活后补投），只是 reaper 不再重试。
+ */
+export const LATE_NOTIFY_MAX_ATTEMPTS = 6
+
+/**
+ * L1 pending 判定（spec §L1）：marker 未设置 或 `undeliverable:*` ⇒ 待投递；
+ * `delivered` / `suppressed:*`（工具仍在等，等待者自收）/ `no-target` / `no-thread`
+ * （无人消费）均为终态处理。
+ */
+export function isBriefPendingOutcome(outcome: unknown): boolean {
+	if (typeof outcome !== 'string' || !outcome) return true
+	return outcome.startsWith('undeliverable:')
+}
+
+/** 通报失败/成功都要推进 attempts（L3 封顶计数）。 */
+function nextAttemptCount(meta: Record<string, unknown>): number {
+	const n = meta.agentTurnNotifyAttempts
+	return typeof n === 'number' && Number.isFinite(n) ? n + 1 : 1
+}
+
 function parseMeta(raw: string | null | undefined): Record<string, unknown> {
 	if (!raw) return {}
 	try {
@@ -143,6 +166,32 @@ function kindLabel(type: string): string {
 	if (type.startsWith('audio')) return '音频'
 	if (type.startsWith('text')) return '文案'
 	return '图片'
+}
+
+/**
+ * 终态记录 → 通报载荷（reaper scan 与 L1 deferred push 共用，零分叉）。
+ * 失败原因取记录自带 userMessage；cancelled 一等公民化（规格 2026-11-04 §5.4）。
+ */
+export function buildNotifyPayload(
+	rec: { id: string; type: string; status: string; url: string | null; nodeId: string },
+	meta: Record<string, unknown>,
+): LateGenerationNotifyPayload {
+	const errorMessage =
+		rec.status !== 'completed' && typeof meta.userMessage === 'string' && meta.userMessage
+			? meta.userMessage
+			: undefined
+	const isCancelled = meta.errorCode === 'cancelled'
+	const refundedPoints =
+		typeof meta.refundedPoints === 'number' && meta.refundedPoints > 0 ? meta.refundedPoints : undefined
+	return {
+		nodeId: rec.nodeId,
+		status: rec.status === 'completed' ? 'completed' : isCancelled ? 'cancelled' : 'failed',
+		...(rec.id ? { recordId: rec.id } : {}),
+		kind: kindLabel(rec.type),
+		...(rec.url ? { url: rec.url } : {}),
+		...(rec.status !== 'completed' && errorMessage ? { error: errorMessage } : {}),
+		...(isCancelled && refundedPoints ? { refundedPoints } : {}),
+	}
 }
 
 /**
@@ -256,19 +305,7 @@ export async function notifyLateGenerationTerminals(
 			handled += 1
 			continue
 		}
-		// 失败原因取记录自带 userMessage（studio 各失败路径统一写入）；成功不传。
-		const errorMessage =
-			rec.status !== 'completed' && typeof meta.userMessage === 'string' && meta.userMessage
-				? meta.userMessage
-				: undefined
-		// cancelled 一等公民化（规格 2026-11-04-generation-terminal-projection §5.4）：
-		// 取消记录的 record.status 也是 'failed'（结算词汇表不扩），靠 metadata.errorCode
-		// 区分——不再把用户取消硬映射成 failed 通报「生成失败」。
-		const isCancelled = meta.errorCode === 'cancelled'
-		const refundedPoints =
-			typeof meta.refundedPoints === 'number' && meta.refundedPoints > 0
-				? meta.refundedPoints
-				: undefined
+		// 失败原因/cancelled 语义统一在 payload builder（reaper scan 与 L1 共用）。
 		// ⭐ 订阅先于触发（Layer 3）：先让投影方把事件订阅挂上并等 SSE open，
 		// 再发 notify——runtime 收到 notify 同步开简报轮，agent_start 必然落在
 		// 订阅窗口内。arm 失败 fail-open（照常通报，退化回旧行为）。
@@ -280,16 +317,11 @@ export async function notifyLateGenerationTerminals(
 			}
 		}
 		try {
-			const result = await client.notifyGeneration(thread.id, {
-				nodeId: rec.nodeId,
-				status: rec.status === 'completed' ? 'completed' : isCancelled ? 'cancelled' : 'failed',
-				...(rec.id ? { recordId: rec.id } : {}),
-				kind: kindLabel(rec.type),
-				...(rec.url ? { url: rec.url } : {}),
-				...(rec.status !== 'completed' && errorMessage ? { error: errorMessage } : {}),
-				...(isCancelled && refundedPoints ? { refundedPoints } : {}),
-			})
-			// delivered=false（工具仍在等 / 会话不在本实例）也是确定性结果，落标记防重发。
+			const result = await client.notifyGeneration(thread.id, buildNotifyPayload({ ...rec, nodeId: rec.nodeId }, meta))
+			// delivered=false（工具仍在等）也是确定性结果，落标记防重发。
+			// ⚠️ 会话不在这个 pi-runtime 实例（磁盘无/身份预检不过/BYOK 离线）是
+			// **throw 404**（走下方 catch），不是 delivered:false——此处注释曾经
+			// 写反过（2026-11-29 生产取证纠偏）。
 			await markNotified(prisma, rec.id, meta, result.delivered ? 'delivered' : `suppressed:${result.reason ?? 'unknown'}`)
 			handled += 1
 			if (result.delivered) opts?.onDelivered?.(thread.id)
@@ -298,8 +330,19 @@ export async function notifyLateGenerationTerminals(
 					`delivered=${result.delivered}${result.reason ? ` (${result.reason})` : ''}`,
 			)
 		} catch (err) {
-			// 瞬时失败不落标记：下一轮巡检重试（终态记录不消失，最坏多延迟一轮）。
-			logger.warn(`[late-notify] ${rec.type} ${rec.id} 通报失败（下轮重试）: ${errMessage(err)}`)
+			// L3 封顶（spec §L3-2）：投递失败推进计数，≥6 次落 `undeliverable:session-gone`
+			// 停止每轮刷屏。该 marker 对 L1 deferred push 仍是 pending（会话复活后补投）。
+			const attempts = nextAttemptCount(meta)
+			if (attempts >= LATE_NOTIFY_MAX_ATTEMPTS) {
+				await markNotified(prisma, rec.id, meta, 'undeliverable:session-gone')
+				handled += 1
+				logger.warn(
+					`[late-notify] ${rec.type} ${rec.id} 连续 ${attempts} 次投递失败 → 落 undeliverable 标记（L1 下一轮会话复活后补投）: ${errMessage(err)}`,
+				)
+			} else {
+				// 未到封顶：不落 marker，下一轮巡检重试（终态记录不消失，最坏多延迟一轮）。
+				logger.warn(`[late-notify] ${rec.type} ${rec.id} 通报失败（第 ${attempts} 次，下轮重试）: ${errMessage(err)}`)
+			}
 		}
 	}
 	return handled
@@ -321,4 +364,101 @@ async function markNotified(
 			}),
 		},
 	})
+}
+
+/** notifyPendingForSession 的可选参数。 */
+export interface NotifyPendingOpts {
+	/**
+	 * 本轮对话线程 key（caller 在 turn 主块已持有；缺省按 sessionId findFirst 兜底）。
+	 * 简报 followUp 落在用户**当前**线程上——比 reaper 的「最新线程」更贴近用户语境。
+	 */
+	threadId?: string
+	/** 回看窗（毫秒）。缺省 24h（env `LATE_NOTIFY_INJECT_MAX_AGE_HOURS` 可调）。 */
+	maxAgeMs?: number
+	/** 与 reaper scan 同形：notify 前 arm 投影订阅（先订阅再触发的时序铁律）。 */
+	onBeforeNotify?: (threadId: string) => Promise<void> | void
+	/** 与 reaper scan 同形：delivered 后派发投影记账者。 */
+	onDelivered?: (threadId: string) => void
+}
+
+/**
+ * L1 store-and-forward（spec 2026-11-29-late-notify-store-forward §L1）：
+ * 会话复活点（用户下一轮发言、turn 主块 prompt 被接受后）补投「未送达的终态简报」。
+ *
+ * 与 reaper scan 逐字节同形的投递链（thread → arm → notify → mark），
+ * 差别仅在**选取面**：不看 10min lookback，而看「pending 且未过回看窗」——
+ * reaper 已放弃（undeliverable 封顶）或当年静默丢失（marker 未设置）的记录
+ * 都在此复活。先到先得：push（L2）若已 delivered，此处按 marker 跳过。
+ *
+ * 返回已处理的记录数。投递抛错不落 marker ⇒ 下一轮再试；调用方 fire-and-forget。
+ */
+export async function notifyPendingForSession(
+	prisma: LateNotifyPrisma,
+	client: LateNotifyClient,
+	logger: { warn(msg: string): unknown; log(msg: string): unknown },
+	sessionId: string,
+	opts?: NotifyPendingOpts,
+): Promise<number> {
+	const maxAgeMs =
+		opts?.maxAgeMs ??
+		(Number(process.env.LATE_NOTIFY_INJECT_MAX_AGE_HOURS) > 0
+			? Number(process.env.LATE_NOTIFY_INJECT_MAX_AGE_HOURS) * 3_600_000
+			: 24 * 3_600_000)
+	let records: Awaited<ReturnType<LateNotifyPrisma['generationRecord']['findMany']>>
+	try {
+		records = await prisma.generationRecord.findMany({
+			where: {
+				sessionId,
+				status: { in: ['completed', 'failed'] },
+				nodeId: { not: null },
+				updatedAt: { gte: new Date(Date.now() - maxAgeMs) },
+			},
+			select: { id: true, type: true, status: true, url: true, sessionId: true, nodeId: true, metadata: true },
+			take: 10,
+			orderBy: { updatedAt: 'asc' },
+		})
+	} catch (err) {
+		logger.warn(`[late-notify] L1 pending 查询失败（本轮跳过）: ${errMessage(err)}`)
+		return 0
+	}
+	const pending = records.filter((rec) => isBriefPendingOutcome(parseMeta(rec.metadata).agentTurnNotified))
+	if (pending.length === 0) return 0
+
+	let threadId = opts?.threadId
+	if (!threadId) {
+		const thread = await prisma.agentThread.findFirst({
+			where: { sessionId },
+			orderBy: { updatedAt: 'desc' },
+			select: { id: true },
+		})
+		if (!thread) return 0 // 无线程 = 无人消费（理论不可达：L1 挂钩点就在对话轮内）
+		threadId = thread.id
+	}
+
+	let handled = 0
+	for (const rec of pending) {
+		if (!rec.nodeId) continue
+		const meta = parseMeta(rec.metadata)
+		if (opts?.onBeforeNotify) {
+			try {
+				await opts.onBeforeNotify(threadId)
+			} catch (err) {
+				logger.warn(`[late-notify] L1 投影订阅预挂失败（照常补投）: ${errMessage(err)}`)
+			}
+		}
+		try {
+			const result = await client.notifyGeneration(threadId, buildNotifyPayload({ ...rec, nodeId: rec.nodeId }, meta))
+			await markNotified(prisma, rec.id, meta, result.delivered ? 'delivered' : `suppressed:${result.reason ?? 'unknown'}`)
+			handled += 1
+			if (result.delivered) opts?.onDelivered?.(threadId)
+			logger.log(
+				`[late-notify] L1 补投 ${rec.type} ${rec.id} node=${rec.nodeId} → thread=${threadId} ` +
+					`delivered=${result.delivered}${result.reason ? ` (${result.reason})` : ''}`,
+			)
+		} catch (err) {
+			// 不落 marker：下一轮 turn 复活后再试（会话可能恰好又离线/身份预检不过）。
+			logger.warn(`[late-notify] L1 补投失败（下轮再试） ${rec.type} ${rec.id}: ${errMessage(err)}`)
+		}
+	}
+	return handled
 }
