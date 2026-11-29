@@ -239,9 +239,14 @@ export class CanvasNodeStatusService {
     if (snap === 'stale') return 'skipped_stale'
     const { status: nodeStatus, boundRecordId } = snap
     if (PRE_TERMINAL_STATUSES.has(nodeStatus)) {
+      // 2026-11-29 存量回填刀前置修复（spec 2026-11-29-late-notify-store-and-forward §回填）：
+      // pre-terminal 修复此前不带 url —— 节点被推到 completed 却没挂产物
+      // （生产取证：C 类 41 个卡 pending_confirm 的节点里大量绑定记录带 MP4/PNG url，
+      // reaper 窗口内自愈同缺）。与终态回绑分支同形带上 url。
       return this.mergeNodeData(sessionId, nodeId, {
         status: recordStatus === 'error' ? 'error' : recordStatus,
         generationRecordId,
+        ...(incomingInfo.url ? { url: incomingInfo.url } : {}),
       })
     }
 

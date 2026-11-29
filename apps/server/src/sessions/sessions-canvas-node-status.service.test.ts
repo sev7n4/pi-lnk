@@ -165,6 +165,32 @@ test('B2：reconcileTerminal 幂等——pre-terminal 才修；2026-11-29 起终
   assert.equal(w5.length, 0)
 })
 
+// ── 2026-11-29 回填刀前置修复：pre-terminal 修复必须带 url（否则 completed 无产物）──
+test('B2-url：pre-terminal 修复带 url 落节点（pending_confirm + completed 记录 → completed+url）', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'pending_confirm', generationRecordId: 'rec1' } }])
+  const { prisma, written } = fakePrisma(session)
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'completed', 'rec1', {
+    createdAt: new Date(),
+    url: 'https://cdn/v.mp4',
+  })
+  assert.equal(r, 'applied')
+  const node = JSON.parse(written[0]!).nodes.find((n: { id: string }) => n.id === 'n1')
+  assert.equal(node.data.status, 'completed')
+  assert.equal(node.data.url, 'https://cdn/v.mp4', '产物 url 必须落节点，否则 completed 无产物可渲染')
+})
+
+test('B2-url：pre-terminal 修复入扫无 url（failed 记录）→ 不写 url 键', async () => {
+  const session = canvasSession([{ id: 'n1', data: { status: 'generating', generationRecordId: 'rec1' } }])
+  const { prisma, written } = fakePrisma(session)
+  const svc = new CanvasNodeStatusService(prisma)
+  const r = await svc.reconcileTerminal('s1', 'n1', 'failed', 'rec1', { createdAt: new Date(), url: null })
+  assert.equal(r, 'applied')
+  const node = JSON.parse(written[0]!).nodes.find((n: { id: string }) => n.id === 'n1')
+  assert.equal(node.data.status, 'failed')
+  assert.equal('url' in node.data, false, '失败修复不得写空 url 键污染节点数据')
+})
+
 // ── 2026-11-29 终态发散刀（spec 2026-11-29-video-settle-node-rebind）────────
 import {
   resolveNodeSettleProjection,
