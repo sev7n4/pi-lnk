@@ -15,6 +15,7 @@
  *   无独立 error 事件是指 AgentEvent 层——harness 层有，必须转发否则丢错）。
  */
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -63,7 +64,7 @@ import { graphTurnObserver } from "./graph-observation/observer-instance.js";
 import { extractParamNames, extractViewName } from "./graph-observation/tool-args.js";
 import { COMPACTION_RETENTION_INSTRUCTIONS, missingSummarySections } from "./compaction-summary.js";
 import { assembleModel, type SessionLlmOverride } from "./model-assembly.js";
-import { effectiveCompactionSettings, loadRuntimeConfig, DEFAULT_MAX_RESUME_BYTES, DEFAULT_TURN_BUDGET, type RuntimeConfig } from "./runtime-config.js";
+import { effectiveCompactionSettings, loadRuntimeConfig, DEFAULT_MAX_RESUME_BYTES, DEFAULT_JOURNAL_MAX_BYTES, DEFAULT_TURN_BUDGET, type RuntimeConfig } from "./runtime-config.js";
 import { applyDynamicBudget, classifyBlock } from "./dynamic-budget.js"
 import { estimateImageTokens, toImageContents, type DirectImage } from "./direct-images.js";
 import { annotateImagesForSummary } from "./compaction-images.js";
@@ -1467,7 +1468,11 @@ export class SessionManager {
 		};
 		// P2：打开事件 journal（新建与磁盘 resume 共用；文件随会话目录生命周期）。
 		// open 失败不阻断建会话（对齐 :879 写盘失败不阻断的取舍）——代价仅是重启窗重放缺失。
-		entry.journal = await EventJournal.open(cwd).catch((err) => {
+		// 有界化（spec 2026-11-29 §2）：maxBytes 超限在 flush 点轮转；config 字面量缺省
+		// 时取 DEFAULT_JOURNAL_MAX_BYTES，保证生产语义一致（0 = 关闭）。
+		entry.journal = await EventJournal.open(cwd, {
+			maxBytes: this.config.journalMaxBytes ?? DEFAULT_JOURNAL_MAX_BYTES,
+		}).catch((err) => {
 			console.warn(`[pi-runtime] events journal open failed for ${key}: ${(err as Error).message}`);
 			return undefined;
 		});
@@ -3604,9 +3609,21 @@ export class SessionManager {
 
 	async remove(threadKey: string): Promise<boolean> {
 		const key = toSessionKey(threadKey);
-		if (!this.sessions.has(key)) return false;
-		await this.destroy(key);
-		return true;
+		if (this.sessions.has(key)) {
+			await this.destroy(key);
+			return true;
+		}
+		// 删除级联（spec 2026-11-29-session-lifecycle-cleanup-design §1）：内存 miss
+		// （runtime 重启 / TTL 驱逐后）回落删磁盘目录——否则 UI 删会话后残留
+		// 360MB 级 transcript 且重启窗内 DELETE 404，残留永久无法经 API 清理。
+		// 安全性：键经 toSessionKey 确定性派生（sanitize + sha256 后缀，见 §4 判据），
+		// 无遍历无通配，端点在服务间网络边界内。
+		const dir = join(this.config.dataRoot, key);
+		if (existsSync(dir)) {
+			await rm(dir, { recursive: true, force: true }).catch(() => {});
+			return true;
+		}
+		return false;
 	}
 
 	/** seq 由本方法独占分配；调用方只提供无 seq 的事件骨架。 */

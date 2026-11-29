@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common'
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
 import type { CanvasData } from '@lnkpi/shared'
 import { applyCanvasActions } from '@lnkpi/agent'
@@ -10,6 +10,8 @@ import { sanitizeClientOps } from './sessions-canvas-patch'
 import { canvasPatchMetrics, targetKeysOf } from './canvas-patch-metrics'
 // D-1 L1 失效传播：人工编辑 PATCH 与 agent 写路径共用同一纯函数（单一写者事务内就地变换）。
 import { changedNodeIdsFromOps, propagateStale } from '@lnkpi/shared/canvas/lineage.server'
+// 删除级联（spec 2026-11-29）：UI 删会话同步清 pi-runtime 磁盘目录。
+import { PiRuntimeSessionPurgeService } from './pi-runtime-session-purge.service'
 
 function parseCanvas(raw: string | null | undefined): CanvasData {
   if (!raw) return { nodes: [], edges: [] }
@@ -29,7 +31,11 @@ function parseCanvas(raw: string | null | undefined): CanvasData {
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name)
 
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    // Optional：既有测试直接 new/仅给 PrismaService 不受影响；模块装配时由 SessionsModule 提供。
+    @Optional() private readonly runtimePurge?: PiRuntimeSessionPurgeService,
+  ) {}
 
   /**
    * 新建画布：**不种任何初始节点**（2026-09-29 拍板）。
@@ -204,16 +210,25 @@ export class SessionsService {
     const session = await this.prisma.session.findUnique({ where: { id } })
     if (!session) throw new NotFoundException('会话不存在')
     if (session.userId !== userId) throw new ForbiddenException()
+    // 删除级联：threadKey 清单必须在 Prisma 删除**前**收集（AgentThread 随 Session
+    // 级联删除，删后无源可查）；purge 全链 fail-soft，不阻断主流程。
+    const purgeKeys = await this.runtimePurge?.collectThreadKeys(id).catch(() => undefined)
     await this.prisma.session.delete({ where: { id } })
+    if (purgeKeys?.length) await this.runtimePurge?.purgeKeys(purgeKeys)
     return { message: '已删除' }
   }
 
   async removeMany(userId: string, ids: string[]) {
     const uniqueIds = [...new Set(ids.filter(Boolean))]
     if (!uniqueIds.length) return { deleted: 0 }
+    // 删除级联：同 remove——先收清单再删（级联后 AgentThread 不可查）。
+    const purgeKeys = this.runtimePurge
+      ? await this.runtimePurge.collectThreadKeysForSessions(uniqueIds).catch(() => undefined)
+      : undefined
     const result = await this.prisma.session.deleteMany({
       where: { userId, id: { in: uniqueIds } },
     })
+    if (purgeKeys?.length) await this.runtimePurge?.purgeKeys(purgeKeys)
     return { deleted: result.count }
   }
 

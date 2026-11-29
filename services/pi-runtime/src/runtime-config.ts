@@ -56,6 +56,15 @@ export interface RuntimeConfig {
 	 * env PI_RUNTIME_MAX_RESUME_BYTES。可选：缺省走 DEFAULT_RUNTIME_CONFIG.maxResumeBytes。
 	 */
 	maxResumeBytes?: number;
+	/**
+	 * events.jsonl 单文件字节上限（journal 有界化，2026-11-29）。append-only 写侧此前
+	 * 完全无界：tool_execution_update 大 payload 下文件无上界增长，且 resume 读侧
+	 * 只需尾部 500 条（rebuildReplayFromJournal slice(-BUFFER_LIMIT)），头部数据纯属冗余。
+	 * 超限在 flush 点轮转：保留尾部 maxBytes/2、tmp+rename 原子替换、seq 游标连续。
+	 * 默认 64MB（生产实测 6.6MB，余量充足）；**0 = 关闭轮转**（逃生门）。
+	 * env PI_RUNTIME_JOURNAL_MAX_BYTES。可选：缺省走 DEFAULT_RUNTIME_CONFIG.journalMaxBytes。
+	 */
+	journalMaxBytes?: number;
 	compaction: CompactionConfig;
 	/**
 	 * 工具渐进加载开关（审计 P0-④）。off = 全量常驻、无 load_tools、无延迟索引块
@@ -161,6 +170,9 @@ export interface RuntimeConfig {
 /** 默认 resume 体积上限；独立常量保证可选字段的调用点拿到确定的 number。 */
 export const DEFAULT_MAX_RESUME_BYTES = 180 * 1024 * 1024;
 
+/** 默认 events.jsonl 字节上限（journal 有界化）；0 = 关闭轮转。 */
+export const DEFAULT_JOURNAL_MAX_BYTES = 64 * 1024 * 1024;
+
 export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
 	dataRoot: process.env.PI_RUNTIME_DATA_DIR ?? join(process.cwd(), ".pi-runtime-data"),
 	sessionTtlMs: 1_800_000,
@@ -168,6 +180,7 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
 	sessionsMaxBytes: 3_221_225_472,
 	sessionsMaxCount: 200,
 	maxResumeBytes: DEFAULT_MAX_RESUME_BYTES,
+	journalMaxBytes: DEFAULT_JOURNAL_MAX_BYTES,
 	// 与 vendor DEFAULT_COMPACTION_SETTINGS 同值：显式化以便配置面可见可调。
 	// targetRatio 0.7：触发点 = 有效窗口 70%（agnes 与 BYOK 两渠道口径拉齐，审计 P0-①）。
 	compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000, targetRatio: 0.7 },
@@ -193,6 +206,14 @@ export function parsePositiveInt(raw: string | undefined, fallback: number): num
 	return n;
 }
 
+/** 同 parsePositiveInt 但允许 0（journal 轮转逃生门：0 = 关闭）。 */
+export function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+	if (raw === undefined) return fallback;
+	const n = Math.trunc(Number(raw));
+	if (!Number.isFinite(n) || n < 0) return fallback;
+	return n;
+}
+
 const TRUE_VALUES = new Set(["true", "1", "yes", "on"]);
 const FALSE_VALUES = new Set(["false", "0", "no", "off"]);
 
@@ -213,6 +234,7 @@ export function loadRuntimeConfig(env: Record<string, string | undefined>): Runt
 		sessionsMaxBytes: parsePositiveInt(env.PI_RUNTIME_SESSIONS_MAX_BYTES, d.sessionsMaxBytes),
 		sessionsMaxCount: parsePositiveInt(env.PI_RUNTIME_SESSIONS_MAX_COUNT, d.sessionsMaxCount),
 		maxResumeBytes: parsePositiveInt(env.PI_RUNTIME_MAX_RESUME_BYTES, DEFAULT_MAX_RESUME_BYTES),
+		journalMaxBytes: parseNonNegativeInt(env.PI_RUNTIME_JOURNAL_MAX_BYTES, d.journalMaxBytes ?? DEFAULT_JOURNAL_MAX_BYTES),
 		compaction: (() => {
 			const enabled = parseBool(env.PI_RUNTIME_COMPACTION_ENABLED, d.compaction.enabled);
 			const reserveTokens = parsePositiveInt(env.PI_RUNTIME_COMPACTION_RESERVE_TOKENS, d.compaction.reserveTokens);

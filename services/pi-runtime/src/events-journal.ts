@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, fstatSync, openSync, readSync, closeSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -72,6 +72,11 @@ export function journalPath(dir: string): string {
 /**
  * 常驻句柄 + 节流 flush 的 append 日志。
  * open ⇒ append* ⇒ close；句柄 flags:"a"（append-only，多开安全度依赖 replicas=1）。
+ *
+ * 有界化（spec 2026-11-29-session-lifecycle-cleanup-design §2）：`maxBytes` 超限在
+ * flush 点轮转——保留尾部 `maxBytes/2`（行边界对齐），tmp+rename 原子替换后重开流。
+ * 读侧只需尾部（`rebuildReplayFromJournal` slice(-BUFFER_LIMIT)），头部截断零影响；
+ * `recoverNextSeq` 取 max(seq)+1，尾部保留即游标连续。`maxBytes = 0` 关闭轮转。
  */
 export class EventJournal {
 	private stream: ReturnType<typeof createWriteStream> | undefined;
@@ -79,16 +84,29 @@ export class EventJournal {
 	private flushTimer: ReturnType<typeof setTimeout> | undefined;
 	private closing = false;
 	private closed = false;
+	/** open 时的文件体积；轮转后更新为尾段体积。 */
+	private initialBytes = 0;
+	/** 本次 open 以来累计写入字节（估算：flush 时按行累加）。 */
+	private bytesWritten = 0;
 
 	private constructor(
 		private readonly path: string,
 		readonly dir: string,
+		private readonly maxBytes: number,
 	) {}
 
-	static async open(dir: string): Promise<EventJournal> {
+	static async open(dir: string, opts: { maxBytes?: number } = {}): Promise<EventJournal> {
 		// 目录可能尚不存在（旧会话目录无任何 journal / 新建会话竞态）——mkdir -p 语义。
 		mkdirSync(dir, { recursive: true });
-		const j = new EventJournal(join(dir, JOURNAL_FILE), dir);
+		const path = join(dir, JOURNAL_FILE);
+		let initialBytes = 0;
+		try {
+			initialBytes = statSync(path).size;
+		} catch {
+			initialBytes = 0;
+		}
+		const j = new EventJournal(path, dir, opts.maxBytes ?? 0);
+		j.initialBytes = initialBytes;
 		const s = createWriteStream(j.path, { flags: "a" });
 		// ⛔ 必须挂 error listener：目录被删/磁盘满时 writeStream 会 emit error，
 		// 无 listener = uncaughtException = 炸进程（session-resume.test 实测）。
@@ -132,6 +150,44 @@ export class EventJournal {
 			// 写失败只 warn 不抛（append-only 诊断流，阻断事件广播是更重的错）。
 			console.warn(`[pi-runtime] events journal write failed: ${(err as Error).message}`);
 		});
+		this.bytesWritten += Buffer.byteLength(lines) + 1;
+		// 有界化：写后检查，超限在 flush 点轮转（唯一写点，无并发窗口）。
+		if (this.maxBytes > 0 && this.initialBytes + this.bytesWritten > this.maxBytes) {
+			await this.rotate();
+		}
+	}
+
+	/**
+	 * 轮转：关流 → 读尾部（保留 maxBytes/2，行边界对齐）→ tmp+rename 原子替换 → 重开流。
+	 * pending 已在 rotate 前写入文件，尾部读取天然包含本轮记录，无丢失窗口。
+	 */
+	private async rotate(): Promise<void> {
+		const s = this.stream;
+		if (!s) return;
+		await new Promise<void>((resolve) => s.end(() => resolve()));
+		this.stream = undefined;
+		try {
+			const total = statSync(this.path).size;
+			const keepBytes = Math.max(Math.floor(this.maxBytes / 2), 1);
+			// 行边界余量随 keep 缩放（min(4KB, keep)：小 cap 测试与生产 64MB 都收敛）。
+			const grace = Math.min(4096, Math.max(keepBytes, 512));
+			const start = Math.max(total - (keepBytes + grace), 0);
+			const tail = readTailBytes(this.path, total - start);
+			// 起点 0 = 全文件都完整可读，不裁首行；中段起点才裁半行。
+			const trimmed = start === 0 ? tail : trimToLineBoundary(tail);
+			const tmp = `${this.path}.tmp`;
+			writeFileSync(tmp, trimmed);
+			renameSync(tmp, this.path);
+			this.initialBytes = Buffer.byteLength(trimmed);
+			this.bytesWritten = 0;
+		} catch (err) {
+			console.warn(`[pi-runtime] events journal rotate failed: ${(err as Error).message}`);
+		}
+		const s2 = createWriteStream(this.path, { flags: "a" });
+		s2.on("error", (err) => {
+			console.warn(`[pi-runtime] events journal stream error: ${err.message}`);
+		});
+		this.stream = s2;
 	}
 
 	/** flush 并关句柄；幂等。 */
@@ -150,6 +206,28 @@ export class EventJournal {
 		if (!s) return;
 		await new Promise<void>((resolve) => s.end(() => resolve()));
 	}
+}
+
+/** 同步读取文件尾部至多 `bytes` 字节（journal 是诊断流，轮转不值得为它引入异步复杂度）。 */
+function readTailBytes(path: string, bytes: number): Buffer {
+	const fd = openSync(path, "r");
+	try {
+		const size = fstatSync(fd).size;
+		const start = Math.max(size - bytes, 0);
+		const buf = Buffer.alloc(size - start);
+		readSync(fd, buf, 0, buf.length, start);
+		return buf;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** 把尾部 buffer 裁到首个换行之后（丢半行；整段无完整行 ⇒ 全丢，防半行损坏）。 */
+function trimToLineBoundary(buf: Buffer): Buffer {
+	if (buf.length === 0) return buf;
+	const idx = buf.indexOf(10); // \n
+	if (idx < 0) return Buffer.alloc(0);
+	return buf.subarray(idx + 1);
 }
 
 /** 读整个 journal；损坏行跳过（warn 由调用方日志体系承担，此处静默计数）。 */
