@@ -854,3 +854,92 @@ describe('GenerationReaperService 终态通报快节拍（job-generation-notify�
   })
 })
 
+
+describe('GenerationReaperService B2 终态发散对账（2026-11-29 video-settle-node-rebind R5）', () => {
+  let svc: GenerationReaperService
+  let reconcileTerminal: ReturnType<typeof vi.fn>
+  let db: Array<Record<string, unknown>>
+
+  function seedRec(partial: Record<string, unknown>): void {
+    db.push({ updatedAt: new Date(), ...partial })
+  }
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    db = []
+    reconcileTerminal = vi.fn(async () => 'applied' as const)
+    // findMany 桩必须同时服务两类 where：回收扫描（type.in + status 字符串 + createdAt.lt）
+    // 与终态对账扫描（sessionId/nodeId 非空 + updatedAt.gte + status.in）。如实复刻。
+    const findMany = vi.fn(async (args: {
+      where: Record<string, unknown>
+      take: number
+    }) =>
+      db
+        .filter((r) => {
+          const w = args.where
+          if (w.type && !(w.type as { in: string[] }).in.includes(r.type as string)) return false
+          if (w.status !== undefined) {
+            const ok =
+              typeof w.status === 'string'
+                ? r.status === w.status
+                : (w.status as { in: string[] }).in.includes(r.status as string)
+            if (!ok) return false
+          }
+          if (w.createdAt && !((r.createdAt as Date) < (w.createdAt as { lt: Date }).lt)) return false
+          if (w.updatedAt && !((r.updatedAt as Date) >= (w.updatedAt as { gte: Date }).gte)) return false
+          if (w.sessionId && r.sessionId == null) return false
+          if (w.nodeId && r.nodeId == null) return false
+          return true
+        })
+        .slice(0, args.take)
+        .map((r) => ({
+          id: r.id,
+          sessionId: r.sessionId,
+          nodeId: r.nodeId,
+          status: r.status,
+          url: r.url,
+          createdAt: r.createdAt,
+        })),
+    )
+    const prismaMock = {
+      generationRecord: { findMany },
+      session: { findMany: vi.fn(async () => []) },
+      $transaction: vi.fn(),
+    }
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        GenerationReaperService,
+        { provide: PrismaService, useValue: prismaMock },
+        { provide: PointsService, useValue: { refundInTx: vi.fn() } },
+        {
+          provide: CanvasNodeStatusService,
+          useValue: { mergeNodeData: vi.fn(async () => 'applied' as const), reconcileTerminal },
+        },
+      ],
+    }).compile()
+    svc = moduleRef.get(GenerationReaperService)
+  })
+
+  it('终态记录（带会话/节点）→ reconcileTerminal 收到 createdAt+url（结构断言：select 漏字段即红）', async () => {
+    const createdAt = new Date(Date.now() - 60_000)
+    seedRec({ id: 'r1', type: 'video', sessionId: 's1', nodeId: 'n1', status: 'completed', url: 'https://cdn/v.mp4', createdAt })
+    // 无会话归属（material 路径）不在对账扫描范围
+    seedRec({ id: 'r2', type: 'video', sessionId: null, nodeId: 'n1', status: 'completed', url: null, createdAt })
+
+    const n = await svc.reapOnce('manual')
+
+    expect(reconcileTerminal).toHaveBeenCalledTimes(1)
+    expect(reconcileTerminal.mock.calls[0][0]).toBe('s1')
+    expect(reconcileTerminal.mock.calls[0][1]).toBe('n1')
+    expect(reconcileTerminal.mock.calls[0][2]).toBe('completed')
+    expect(reconcileTerminal.mock.calls[0][3]).toBe('r1')
+    expect(reconcileTerminal.mock.calls[0][4]).toMatchObject({ createdAt, url: 'https://cdn/v.mp4' })
+    expect(n).toBe(0) // 回收计数不含对账修复数
+  })
+
+  it('pre-terminal 记录不在终态对账扫描范围（generating）', async () => {
+    seedRec({ id: 'r3', type: 'video', sessionId: 's1', nodeId: 'n1', status: 'generating', url: null, createdAt: new Date() })
+    await svc.reapOnce('manual')
+    expect(reconcileTerminal).not.toHaveBeenCalled()
+  })
+})
