@@ -1195,6 +1195,10 @@ export const useAgentStore = defineStore('agent', () => {
 
   function clear() {
     messages.value = []
+    // 2026-11-29：isStreaming 是会话级瞬时态，必须与 messages 同生命周期复位。
+    // 从仍在流式的旧会话切到新会话时 bootstrapThread/newAgentSession 都会走这里，
+    // 若不清标记，新会话首条消息会被 AgentSideRail 误判成「待发插话」而非真发送。
+    isStreaming.value = false
     recovering.value = false
     lastTextDeltaAt.value = 0
     turnError.value = null
