@@ -3309,6 +3309,10 @@ export class StudioService {
           },
         })
         if (updated.count === 0) return
+        // 2026-11-29 终态发散刀（spec 2026-11-29-video-settle-node-rebind R4）：
+        // video 结算链此前 0 处节点回写（image 链 3 处）——终态节点上的重试成功
+        // 永远挂不到节点上（生产 S01B 实证）。与 image 链同形补接线；fail-soft。
+        await this.syncAgentNodeStatus(existing, { status: 'completed', url })
         return
       } catch (err) {
         console.error('Video generation failed:', err)
@@ -3333,6 +3337,8 @@ export class StudioService {
               metadata: JSON.stringify(this.byokPendingMeta(resolved, err, cost, meta)),
             },
           })
+          // 同 R4：BYOK 兜底态也回写节点（与 image 链 1309 同形）。fail-soft。
+          await this.syncAgentNodeStatus(existing, { status: 'fallback_pending' })
           return
         }
         // ⭐ 队列满延迟重提：仅 agnes 网关 + queue_full 形态 + 窗口未耗尽。
@@ -3394,6 +3400,9 @@ export class StudioService {
             metadata: JSON.stringify(failedMeta),
           },
         })
+        // 同 R4：失败结算也回写节点（终态节点上的新一轮失败按 completed 优先规则
+        // 不覆盖已 completed 节点，见 resolveNodeSettleProjection R2）。fail-soft。
+        await this.syncAgentNodeStatus(existing, { status: 'failed' })
         return
       }
     }

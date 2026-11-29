@@ -410,7 +410,7 @@ export class GenerationReaperService implements OnModuleInit {
         updatedAt: { gte: since },
         status: { in: ['completed', 'failed', 'error'] },
       },
-      select: { id: true, sessionId: true, nodeId: true, status: true, createdAt: true },
+      select: { id: true, sessionId: true, nodeId: true, status: true, url: true, createdAt: true },
       take: 200,
     })
     let fixed = 0
@@ -424,7 +424,9 @@ export class GenerationReaperService implements OnModuleInit {
           r.nodeId,
           r.status as 'completed' | 'failed' | 'error',
           r.id,
-          r.createdAt,
+          // D4 排序守卫 + 2026-11-29 终态发散回绑：createdAt（新旧比较/排序守卫）
+          // 与 url（completed 回绑要带上产物）。spec 2026-11-29-video-settle-node-rebind R5。
+          { createdAt: r.createdAt, url: r.url },
         )
         if (res === 'applied') fixed += 1
       } catch (err) {
