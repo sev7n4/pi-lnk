@@ -293,6 +293,31 @@ const queuedSlots = ref<QueuedSlot[]>([])
  * 体积无界增长的风险可忽略（一条插话一个 id，会话级）。
  */
 const queuedEntryIds = new Set<string>()
+
+/**
+ * 2026-11-29：本端主流的会话/线程绑定（run scope）。
+ *
+ * 上游 pi-agent 把忙碌态绑定在 `AgentLane.activeRun`，并以 `bindSessionId` 把 lane 归属到会话；
+ * 本仓服务端也有 `threadLocks` / `runId`。前端此前只用一个散落写入的 `isStreaming` 布尔，
+ * 切会话后旧 run 的 `finally` / SSE 事件仍能落到新会话（P0 只是补了 clear 的复位）。
+ * 这里用**既有 sessionId/threadId 做作用域令牌**，不新造状态字段：
+ * - 发送瞬间冻结 scope；
+ * - 迟到事件与收尾只在 scope 仍等于当前会话/线程时被消费；
+ * - 切会话时 `resetForSession()` 原子清掉 scope 与全部瞬时态。
+ */
+interface RunScope {
+  sessionId: string
+  threadId: string
+}
+const activeRunScope = ref<RunScope | null>(null)
+function isCurrentRunScope(scope: RunScope | null | undefined): boolean {
+  return Boolean(
+    scope && scope.sessionId === props.sessionId && scope.threadId === agentThreadId.value,
+  )
+}
+/** 忙碌态 = 本地乐观标记 ∪ 当前会话仍绑定的 run scope（供发送入口与待发门共用）。 */
+const agentBusy = computed(() => agent.isStreaming || activeRunScope.value !== null)
+
 /**
  * 「agent 已经接住」的确定性事件（2026-10-02）。
  *
@@ -1111,6 +1136,9 @@ async function fetchThreads(): Promise<AgentThreadRow[] | null> {
 
 
 onMounted(() => {
+  // 组件重新挂载时 Pinia store 仍是单例：先按会话复位瞬时态再 bootstrap，
+  // 避免上一次挂载遗留的 run scope / 待发槽位污染新会话。
+  resetForSession()
   void threadApi.bootstrapThread()
   // A3：回访作品带数据 —— 挂载即拉（断点中立：PC 左栏与移动端对话框顶部都展示，
   // 不再是移动端专属）。projects 来自 useProjectWorkspace 单一数据源，作品带与抽屉共用。
@@ -1127,12 +1155,7 @@ onMounted(() => {
 watch(
   () => props.sessionId,
   () => {
-    taskProgress.value = emptyTaskProgress()
-    runCancelled.value = false
-    threadRunState.value = null
-    cancelledPresentation.value = null
-    cancelledProgressText.value = null
-    recoveredPhaseHint.value = null
+    resetForSession()
     void threadApi.bootstrapThread()
   },
 )
@@ -1573,7 +1596,8 @@ async function cancelActiveStream() {
 
 async function send() {
   if (isUploading.value) return
-  if (agent.isStreaming) {
+  // P3：待发门只认「当前会话仍绑定的 run」，不再裸读散落写入的 isStreaming。
+  if (agentBusy.value) {
     // 流式中若有草稿：底部按钮临时呈发送态，点按 = 与回车等价（挂待发气泡），不中断 turn；
     // 草稿为空才保留停止语义（中止即发，抄 WorkBuddy）。
     //
@@ -1640,7 +1664,7 @@ async function persistUserEntryId(entryId: string): Promise<void> {
  * 非流式中走正常发送。底部「停止」按钮走 `send()`，二者分离。
  */
 async function onComposerSubmit() {
-  if (agent.isStreaming) {
+  if (agentBusy.value) {
     await queue.queueDraftAsPending()
     return
   }
@@ -1910,6 +1934,8 @@ async function sendMessage(message: string, branchFromEntryId?: string, isRetry 
     agent.addUserMessage(message, userMessageExtras)
   }
   sidebar.clear()
+  // P1：冻结本轮 run scope；只在此 scope 仍等于当前会话/线程时才消费事件与收尾。
+  activeRunScope.value = { sessionId: props.sessionId, threadId: agentThreadId.value }
   agent.isStreaming = true
   agent.startAssistantMessage()
   await nextTick()
@@ -2015,6 +2041,9 @@ async function sendMessage(message: string, branchFromEntryId?: string, isRetry 
       //（动作与 handleEvent thread_forked case 完全一致）。
       if (ack.threadId && ack.threadId !== agentThreadId.value) {
         agentThreadId.value = ack.threadId
+        if (activeRunScope.value?.sessionId === props.sessionId) {
+          activeRunScope.value = { ...activeRunScope.value, threadId: ack.threadId }
+        }
         persistActiveThreadId(props.sessionId, ack.threadId)
         persistForkedThreadId(props.sessionId, ack.threadId)
       }
@@ -2096,8 +2125,13 @@ async function sendMessage(message: string, branchFromEntryId?: string, isRetry 
       }
     }
   } finally {
+    const scope = activeRunScope.value
     agentStream.stop()
     streamAbortController = null
+    activeRunScope.value = null
+    // P1：若用户已切到别的会话，旧 run 的 finally 一句文案/对账都不能写进新会话。
+    // 旧 run 仍在服务端按自己的 lane 跑完，回到原会话时由权威历史恢复。
+    if (scope && !isCurrentRunScope(scope)) return
     // ⭐ P1（计划 Task 5）：ack 化主流的回合由 GET /runs/events 通道消费，终态由
     // finishOwnTurnViaObserver 收口——下面这套「POST 响应体流」收尾职责整体不适用
     // （ack 返回时回合才刚开始；误跑会把刚起的回合 finishStreaming 掉）。
@@ -2379,6 +2413,34 @@ const REQUEST_FAILED_ID = 'request-failed'
 const CONVERSATION_FETCH_MAX_ATTEMPTS = 2
 /** 上一轮是否以失败告终（供「恢复后自动续跑」判定） */
 const lastTurnFailed = ref(false)
+
+/**
+ * 会话切换的原子复位（2026-11-29 P2）。
+ *
+ * 原先 watch 只清 taskProgress / runCancelled 等一部分字段，`isStreaming`（P0 已在 store
+ * clear 里补）、`mainTurnSuspended`、`mainTurnInterrupted`、`queuedSlots`、`queuedEntryIds`
+ * 都会跨会话残留。这里一次性收口，并掐掉旧主流——旧 run 继续在服务端按自己的 lane 跑完，
+ * 但它的事件/收尾不得再写进新会话的本地状态（对齐上游 lane 按 session 绑定、换会话即换 lane）。
+ */
+function resetForSession() {
+  streamAbortController?.abort()
+  streamAbortController = null
+  activeRunScope.value = null
+  agentStream.stop()
+  mainTurnSuspended.value = false
+  mainTurnInterrupted.value = false
+  runCancelled.value = false
+  threadRunState.value = null
+  cancelledPresentation.value = null
+  cancelledProgressText.value = null
+  recoveredPhaseHint.value = null
+  queuedSlots.value = []
+  queuedEntryIds.clear()
+  lastTurnFailed.value = false
+  dockNotice.dismiss(REQUEST_FAILED_ID)
+  agent.clear()
+}
+
 /**
  * P0 verify-before-fail：主流在 [DONE] 前断开时记录最后 seq（来自 `id:` 帧）。
  * ⚠️ 当前为 T0 回填钩子：捕获已完成，但**尚未**传入旁观流首连参数——
@@ -2500,6 +2562,15 @@ watch(
 )
 
 function handleEvent(event: { type: string; data: unknown }) {
+  // P1：旧 run 的迟到事件不得落到新会话/新线程；thread_forked 是本轮自身的线程切换，
+  // 必须放行（在 case 内同步更新 scope），否则 fork 后的事件会被自己的守卫挡掉。
+  if (
+    event.type !== 'thread_forked' &&
+    activeRunScope.value &&
+    !isCurrentRunScope(activeRunScope.value)
+  ) {
+    return
+  }
   // 任一「agent 已在这条补充上产出内容」的事件到达 → 气泡推进到「已接住」（不用等模型复述）
   if (QUEUE_APPLIED_EVENTS.has(event.type)) queue.markQueueApplied()
   switch (event.type) {
@@ -2589,6 +2660,9 @@ function handleEvent(event: { type: string; data: unknown }) {
       const nextThreadId = typeof d?.threadId === 'string' ? d.threadId : ''
       if (nextThreadId && nextThreadId !== agentThreadId.value) {
         agentThreadId.value = nextThreadId
+        if (activeRunScope.value?.sessionId === props.sessionId) {
+          activeRunScope.value = { ...activeRunScope.value, threadId: nextThreadId }
+        }
         persistActiveThreadId(props.sessionId, nextThreadId)
         // ③ 重跑分支线程写入专用 fork key：bootstrap 刷新后据此恢复，否则回落共享线程会丢重跑结果
         persistForkedThreadId(props.sessionId, nextThreadId)
