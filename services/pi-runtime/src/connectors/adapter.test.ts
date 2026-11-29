@@ -7,6 +7,7 @@ import type { PendingResolution, PendingToolRegistry } from '../pending-registry
 import type { LnkpiTool } from '../tools/types.js'
 import { ALWAYS_ON_TOOL_NAMES } from '../tools/tiering.js'
 import { createConnectorTools, type ConnectorAdapterDeps } from './adapter.js'
+import type { ConnectorAuditDto } from './audit.js'
 import type { ConnectorManifestRuntime } from './manifest.js'
 import { connectorToolName } from './manifest.js'
 import type { McpConnectorManager } from './manager.js'
@@ -47,7 +48,7 @@ const readOnlyToolInfo = { ...toolInfo, annotations: { readOnlyHint: true } }
 
 function fakeDeps(patch: Partial<ConnectorAdapterDeps> = {}, info: unknown = toolInfo) {
   const calls: Array<{ tool: string; args: unknown; scope?: unknown }> = []
-  const audits: Array<Record<string, unknown>> = []
+  const audits: Array<ConnectorAuditDto> = []
   const manifests = patch.manifests ?? (() => [manifest()])
   const manager = {
     toolsFor: async () => [info],
@@ -77,7 +78,7 @@ function fakeDeps(patch: Partial<ConnectorAdapterDeps> = {}, info: unknown = too
       manager,
       isEnabled: () => true,
       resolveScope,
-      audit: async (dto: Record<string, unknown>) => {
+      audit: async (dto: ConnectorAuditDto) => {
         audits.push(dto)
       },
       ...patch,
@@ -328,13 +329,13 @@ test('M2：目录构建失败 ⇒ warn + 审计 discover_failed，该 connector 
     toolsFor: async () => { throw new Error('spawn failed') },
     call: async () => ({}),
   } as unknown as McpConnectorManager
-  const audits: Array<Record<string, unknown>> = []
+  const audits: Array<ConnectorAuditDto> = []
   const deps = {
     manifests: () => [manifest()],
     manager,
     isEnabled: () => true,
     resolveScope: async () => undefined,
-    audit: async (dto: Record<string, unknown>) => { audits.push(dto) },
+    audit: async (dto: ConnectorAuditDto) => { audits.push(dto) },
   } as ConnectorAdapterDeps
   const tools = await createConnectorTools(deps)
   assert.equal(tools.length, 0, 'failed discovery must not register tools')

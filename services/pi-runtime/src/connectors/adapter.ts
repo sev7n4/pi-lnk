@@ -88,7 +88,7 @@ export async function createConnectorTools(deps: ConnectorAdapterDeps): Promise<
         execute: async (id, args: Record<string, unknown>, _onUpdate, tc) => {
           const started = Date.now()
           // M6：userId 缺失时省略审计字段而非写空串（审计按 userId 建索引，空串会污染维度）。
-          const base: Omit<ConnectorAuditDto, "userId"> & { userId?: string } = { sessionId: tc.sessionId }
+          const base: { userId?: string; sessionId: string } = { sessionId: tc.sessionId }
           if (tc.userId) base.userId = tc.userId
           if (!deps.isEnabled(tc.sessionId, manifest.id)) {
             await deps.audit({
