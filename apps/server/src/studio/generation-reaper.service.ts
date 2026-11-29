@@ -410,7 +410,7 @@ export class GenerationReaperService implements OnModuleInit {
         updatedAt: { gte: since },
         status: { in: ['completed', 'failed', 'error'] },
       },
-      select: { id: true, sessionId: true, nodeId: true, status: true },
+      select: { id: true, sessionId: true, nodeId: true, status: true, createdAt: true },
       take: 200,
     })
     let fixed = 0
@@ -424,6 +424,7 @@ export class GenerationReaperService implements OnModuleInit {
           r.nodeId,
           r.status as 'completed' | 'failed' | 'error',
           r.id,
+          r.createdAt,
         )
         if (res === 'applied') fixed += 1
       } catch (err) {

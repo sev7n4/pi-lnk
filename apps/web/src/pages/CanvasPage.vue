@@ -31,7 +31,13 @@ import { useAuthStore } from '@/stores/auth'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { applyActionsToFlow, deriveProposeConfirmAnchor, extrasForCanvasSave, flowToCanvasData, shouldStartPolling } from '@/composables/useCanvasActions'
 import { diffCanvasData } from '@/utils/canvasDiff'
-import { patchDiffers, pickInflightRecords, shouldPollNode } from '@/utils/generationPollScope'
+import {
+  mayApplyReconcileRecord,
+  patchDiffers,
+  pickInflightRecords,
+  pickLatestRecordByNode,
+  shouldPollNode,
+} from '@/utils/generationPollScope'
 import { formatMediaDuration } from '@/utils/mediaInfoFormat'
 import { shouldBlockCanvasOverwrite, type CanvasLoadState } from './canvas/canvasLoadGuard'
 import { computeContentViewport, createViewportRestorer, createViewportTracker } from '@/composables/useCanvasViewport'
@@ -5689,10 +5695,9 @@ async function reconcileMissingGenerationRecords() {
         inflight.map((r) => ({ recordId: r.id, nodeId: String(r.nodeId) })),
       )
     }
-    const byNodeId = new Map<string, GenerationRecord>()
+    const byNodeId = pickLatestRecordByNode(records)
     const byRecordId = new Map<string, GenerationRecord>()
     for (const r of records) {
-      if (r.nodeId) byNodeId.set(r.nodeId, r)
       byRecordId.set(r.id, r)
     }
     let patched = 0
@@ -5718,6 +5723,20 @@ async function reconcileMissingGenerationRecords() {
       if (!node) continue
       const rec = byNodeId.get(node.id)
       if (!rec) continue
+      // D3（spec 2026-11-29-node-generation-projection-rca-and-fix-design.md）：
+      // 对账不得踩掉进行中的新绑定——pre-terminal 节点只放行同一条记录的修复；
+      // draft 取消优先；终态/无状态节点走既有语义（新者赢由 pickLatestRecordByNode
+      // 保证，修复旧实现的 oldest-wins：desc 列表 + set 后写覆盖先写）。
+      const nodeData = (node.data ?? {}) as Record<string, unknown>
+      if (
+        !mayApplyReconcileRecord({
+          nodeStatus: nodeData.status,
+          nodeRecordId: nodeData.generationRecordId,
+          recordId: rec.id,
+        })
+      ) {
+        continue
+      }
       const patch = buildStudioRecordPatch(node, rec)
       if (!patch) continue
       if (!patchDiffers(node.data as Record<string, unknown>, patch)) continue

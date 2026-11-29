@@ -192,7 +192,7 @@ describe('useNodeGeneration', () => {
     )
   })
 
-  it('keeps existing generationRecordId when structured error omits taskId', async () => {
+  it('restores previous generationRecordId when structured error omits taskId (attempt died in intent window)', async () => {
     const node = createNode('image', {
       prompt: 'a cat',
       generationRecordId: 'rec-keep-me',
@@ -220,7 +220,7 @@ describe('useNodeGeneration', () => {
     const errorPatch = deps.patchNodeData.mock.calls.find(
       (call) => call[1]?.status === NODE_GENERATION_STATUS.error,
     )?.[1] as Record<string, unknown>
-    expect(errorPatch).not.toHaveProperty('generationRecordId')
+    expect(errorPatch.generationRecordId).toBe('rec-keep-me')
     expect(node.data?.generationRecordId).toBe('rec-keep-me')
   })
 
