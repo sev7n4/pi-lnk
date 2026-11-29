@@ -1,6 +1,7 @@
 # C-1b · 全量集（Q3 多轮 + Q4 观测 + 画布终态 oracle）——实施规格
 
 > 日期：2026-11-13 · 状态：**spec/plan 已落档，实施待单独授权**（代码刀纪律）
+> **2026-11-29 状态行回填（只追加，不改上文）**：实施已全部落地——#861/#862（C-1a/C-1b 判据与全集）、#873（BYOK 解墙）、#880（model 断层修复）、#888/#893/#896（P0 观测 + 判据假 fail 修复 + 每 run 新画布）、#912/#925（B-2 契约 + usage 断链）均已合入 master；run-1/2 基线（§10）→ run-3 归因（§11）→ run-4 终局 39 条（§12，pass 16 / 有效 26 ≈ 61.5%）均已回填。剩余挂账三项：① agnes 429 解封后补跑 9 条平台 case（q3×7 + q4-03）凑 ≥3 独立 run 开 G2 阈值拍板刀（§12.2，主线关键路径）；② skip 4 requiresConfirm 的 harness 级覆盖仍欠（A-6 只覆盖用户交互形态）；③ C-2c 门禁采集器（G1–G4）未立项前阈值不拍。本状态行只刷新实施状态，不宣告 ALL_PASS、不拍阈值。
 > 上位锚：C-1 立项 spec `2026-11-12-c1-canvas-decomposition-eval-design.md` §6 分期（C-1b 行）+ §8 判据细化（8.3/8.4/8.6/8.7 全部在本期生效）。
 > 前置：C-1a 种子集已合并（PR #861，`ce5562f1`）——`expectTodoSnapshot`/`pickLatestSnapshot`/origin=production 纪律/L0 校验全部复用。
 > 真模型跑批环境约束：agnes 平台 rpm 429 实名墙（`docs/ops/EVAL-c1a-seed-run-2026-11-13.md`）——C-1b 实施与判据开发不依赖跑批（L0 无 token）；跑批解锁后按本 spec 验收执行。
