@@ -207,6 +207,8 @@ function finishOwnTurnViaObserver(): void {
  */
 let sharedSubscription: SharedSubscription | null = null
 let sharedChannelName = ''
+/** 当前共享频道归属的会话；旧频道在途广播不得写入已切换的新会话（2026-11-29 P2）。 */
+let sharedChannelSessionId = ''
 
 /**
  * ⭐⭐⭐ 2026-10-26 生产取证：**全局 SSE 槽位（跨标签页、跨画布）**。
@@ -297,6 +299,7 @@ function ensureSseSlotSubscription(): SharedSubscription | null {
 /** 取（或按会话/线程重建）共享订阅。 */
 function ensureSharedSubscription(): SharedSubscription | null {
   const name = `lnkpi:agent-sub:${getSessionId()}:${agentThreadId.value}`
+  sharedChannelSessionId = getSessionId()
   if (sharedSubscription && sharedChannelName === name) return sharedSubscription
   // 会话/线程变了 ⇒ 换频道（不同 threadId 是不同的事实源）
   sharedSubscription?.stop()
@@ -314,6 +317,9 @@ function ensureSharedSubscription(): SharedSubscription | null {
   sharedSubscription = createSharedSubscription({
     channelName: name,
     onEvent: (ev: SharedEvent) => {
+      // P2：换会话后旧频道可能还有在途广播（BroadcastChannel 异步），
+      // 只认归属当前会话的帧，避免把旧会话的 text_delta / turn_end 写进新会话。
+      if (getSessionId() !== sharedChannelSessionId) return
       if (ev.kind === 'text_delta') applyTextDelta(ev.text)
       else if (ev.kind === 'canvas_action') applyCanvasAction(ev.data)
       else applyTurnEnd()
@@ -358,6 +364,9 @@ const followUpTail = createFollowUpTailListener({
   // ack 化主流（ownTurnViaObserver）的回合经 handleEvent 走与 POST 响应体流
   // 完全相同的事件语义；旁观模式保持既有三回调语义（含跨标签页转发）。
   onEvent: (payload) => {
+    // P2：常驻订阅按 session/thread 重建，但 abort 前的在途帧仍可能回调；
+    // 只接受归属当前会话的帧，避免旧 run 终态把新会话的 isStreaming 关掉/文案写串。
+    if (getSessionId() !== sharedChannelSessionId) return
     if (ownTurnViaObserver.value) {
       // 本端回合：全量事件语义（proposal / ask_user / task_* / credit_tx / …）
       handleEvent(payload)
@@ -499,6 +508,7 @@ onUnmounted(() => {
   sharedSubscription?.stop()
   sharedSubscription = null
   sharedChannelName = ''
+  sharedChannelSessionId = ''
   // ⭐ 退出全局槽位 ⇒ 别的标签页能立刻接管那条唯一的订阅连接。
   sseSlotSubscription?.stop()
   sseSlotSubscription = null

@@ -45,7 +45,7 @@
 | 拟新增物 | 等价物检索结论 | 处置 |
 |---|---|---|
 | 「流式标记复位」 | 已有 `agent.finishStreaming()` / `clear()` / `useAgentObserver.releaseObserverTurn()`；缺的是 `clear()` 里对 `isStreaming` 的一次调用 | **接线，不新增字段** |
-| run 状态权威源 | 上游 `AgentLane.activeRun` + `LaneEvents`；服务端 `getThreadResumeState` + `runStates` + `ThreadLock` 已存在 | **不改前端造新状态**，P1 改为消费既有端点 |
+| run 状态权威源 | 上游 `AgentLane.activeRun` + `bindSessionId`；本仓既有 `sessionId/threadId` 就是 lane 归属键；服务端 `getThreadResumeState` 前端注释标注已退役 | **不新造状态字段/端点**，P1 用既有 sessionId/threadId 做 run scope 令牌 |
 | 忙碌时新消息入队 | 上游 `AgentLane.pendingMessages[]` / `steer()` / `followUp()`；服务端 `postSteerFollowup` / `postCancelQueued`；前端 `useAgentQueue` | **复用既有通道**，不新建队列 |
 | 会话级重置 | 上游 `AgentLane.reset(reason)` 带 activeRun 守卫、`SessionManager.bindSessionId()`；服务端 `runs/cancel` | **复用既有语义**，P2 加「切换即 abort 或隔离」守卫 |
 | 积分/交易累计 | 既有 `creditTxSpend` / `seenTxIds` 在 `clear()` 中按「会话重置、幂等集保留」处理 | 保持原样，不扩大改动 |
@@ -54,7 +54,7 @@
 
 | 实践 | 本案对应 | 采纳 |
 |---|---|---|
-| **Single source of truth**：run 状态属于服务端 lane，UI 只做投影（Codex CLI / Claude Code 的 busy 态来自运行时而非输入框） | 本地 `isStreaming` 多处写、无权威对账 | P1：以 `getThreadResumeState` + `LaneEvents` 为权威，本地布尔降级为 optimistic echo |
+| **Single source of truth**：run 归属服务端 lane（上游 `bindSessionId`），UI 只投影（Codex CLI / Claude Code 的 busy 态来自运行时而非输入框） | 本地 `isStreaming` 多处写、无作用域 | P1：以既有 sessionId/threadId 冻结 run scope，迟到事件/收尾按 scope 过滤 |
 | **显式生命周期**：外部取消/切会话走 `reset(reason)` 且 activeRun 非空时拒绝或先 abort（上游 pi-agent） | `clear()` 只清数据不清状态 | P2：会话切换定义 reset 契约，未收束 run 必须先 cancel 或按 sessionId 隔离事件 |
 | **意图与执行分离**：steer / followUp / cancel 是三种显式意图（上游 steer.ts / follow-up.ts；WorkBuddy 的「待发」交互） | 本仓已抄到 UI，但缺生命周期 | P0 修误判；P3 补意图-state 机可见性 |
 | **状态机而非布尔**：turn 有 idle/running/suspended/interrupted/queued 多态 | 本仓用 `isStreaming` 单布尔 + 多个平级 ref 补丁 | P2 收敛为单一判别式，消除 `mainTurnSuspended` 等旁路 |
@@ -69,23 +69,35 @@
 
 **验收**：新增 `agent.clear.test.ts` 先 RED（残留 true 未清）后 GREEN；agent store 既有 38 个用例全绿；`vue-tsc -b` 通过。
 
-### 5.2 P1 治本（待拍板，未实施）：run 状态以服务端为权威
+### 5.2 P1 治本：run scope 绑定（已实施）
 
-- 前端以 `GET /api/agent/threads/:threadId/state` 的 `status` / `lastGSeq` 与 SSE `LaneEvents` 为权威；`isStreaming` 仅作为请求在途的 optimistic echo，并在 `turn_end`/`run_cancelled`/会话切换时由权威事件对账。
-- 不要在前端新造 `runState` 字段——消费既有端点与事件。
+设计期曾考虑以 `GET /api/agent/threads/:threadId/state` 为前端权威，逐行核对后不采纳：
+该端点 frontend 注释标注「thread-state 读取已退役」，且 SSE 映射没有 `turn_start` 帧，
+靠它做「run 是否活跃」的单一判据会引入新的时序依赖。
 
-### 5.3 P2 会话切换契约（待拍板）
+最终方案对齐上游 `AgentLane.activeRun` + `bindSessionId`：**用既有 sessionId/threadId 做作用域令牌**，
+不新造状态字段、不新增端点：
 
-- 把 `AgentSideRail.vue` sessionId watcher 里的零散复位收敛为 `resetForSession()`：连同 `mainTurnSuspended` / `mainTurnInterrupted` / `queuedSlots` / `isStreaming` 一次性复位。
-- 旧 run 未收束时，按上游 `AgentLane.reset()` 语义二选一：先 `POST /api/agent/runs/cancel`，或保持旧 lane 绑定旧 sessionId 并在 `handleEvent` 加 sessionId/threadId 守卫，禁止旧 run 事件落到新会话。
-- 不新建字段或端点；复用 `runs/cancel` 与既有 threadId 绑定。
+- `sendMessage()` 起飞瞬间冻结 `activeRunScope = { sessionId, threadId }`；ack fork / `thread_forked` 帧同步更新 threadId。
+- `handleEvent()` 对非 `thread_forked` 事件校验 scope；会话已切换的迟到事件直接丢弃。
+- `finally` 中捕获的 scope 若不再等于当前会话/线程，直接 return——旧 run 的文案、finishStreaming、权威历史对账都不能写进新会话。旧 run 仍在服务端按其 lane 跑完，回到原会话时由权威历史恢复。
 
-### 5.4 P3 意图可见性（待拍板）
+### 5.3 P2 会话切换原子复位（已实施）
 
-- 待发队列已有 `useAgentQueue` 四态；补「本会话无 run 时禁止出现待发气泡」的断言，避免同类误判复发（UI 层 gate 与 store 层复位双保险）。
+- `AgentSideRail.vue` 新增 `resetForSession()`：abort 旧主流、清 `activeRunScope`、`mainTurnSuspended`、`mainTurnInterrupted`、`runCancelled`、`threadRunState`、待发槽位与 entryId 登记、失败卡，并调 `agent.clear()`（含 P0 的 isStreaming 复位）。
+- sessionId watcher 与 onMounted 都先 `resetForSession()` 再 bootstrap。
+- `useAgentObserver` 的共享频道与常驻订阅都记录 `sharedChannelSessionId`，在两条 onEvent 入口校验；换会话后旧频道在途广播不得写入新会话。
+- 不 abort 服务端 run：上游语义是 lane 按 session 绑定，切会话 = 换 lane；旧 run 自然跑完，不误伤用户任务。
+
+### 5.4 P3 待发门（已实施）
+
+- 新增 `agentBusy = computed(() => agent.isStreaming || activeRunScope.value !== null)`。
+- `send()` 与 `onComposerSubmit()` 的「流式中挂待发」分支改读 `agentBusy`，不再裸读散落写入的 `isStreaming`。
+- 静态契约 `AgentSideRail.sessionRunScope.test.ts` / `useAgentObserver.sessionGuard.test.ts` 钉住接线；已做变异验证（删掉 finally 守卫即转红）。
 
 ## 6. 风险与边界
 
-- 本轮只改 store 的 `clear()`；不改服务端、不改生产、不部署。
-- P0 治「误判」，不治「旧 run 跨会话投递」——后者需 P2 单独验证与实施。
-- 若后续发现服务端 `getThreadResumeState` 在某种 race 下返回滞后状态，P1 需加事件账本对账（`getThreadEvents`），仍不新造字段。
+- P0 已合并 master（squash `48d56fa7`），P1–P3 以 master 为基线独立成 PR。
+- P1 治「旧 run 跨会话投递」，P2 治「会话瞬时态残留」，P3 治「待发门误判」；三者与 P0 构成闭环。
+- 未新增字段、端点或状态机；全部复用既有 sessionId/threadId、SSE 通道与 store action。
+- 未验证项：服务端 thread-state 端点若将来重新启用，需重新评估是否与 run scope 双权威冲突；当前前端不消费它。
