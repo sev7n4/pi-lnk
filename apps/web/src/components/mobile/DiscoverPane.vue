@@ -82,21 +82,23 @@ function viewShare(workId: string) {
 }
 
 /**
- * 能力预留位：专家/连接器仍置灰（未定义）；「技能」M1-3 已激活。
+ * 能力预留位：「技能」「连接器」已激活（连接器 mcp-connector Task 6），「专家」仍置灰。
  * F3（2026-11-17 P3 真机修复）：技能入口改为 emit `open-skill-center`——壳层以底部 sheet
  * 承载技能中心（技能市场 tab），替代原「敬请期待」区内嵌展开（实测内嵌面板在长信息流底部
  * y=1388/视口 844，点了看不见）。技能中心与 PC「管理技能」同一组件，语义统一。
+ * 连接器同款：emit `open-connector-sheet`，壳层以 MobileSheet 承载 ConnectorSheet。
  */
-const emit = defineEmits<{ 'open-skill-center': [] }>()
+const emit = defineEmits<{ 'open-skill-center': []; 'open-connector-sheet': [] }>()
 
 const soonRows = [
   { key: 'experts', label: '专家', icon: 'experts', disabled: true },
   { key: 'skills', label: '技能', icon: 'skills', disabled: false },
-  { key: 'connectors', label: '连接器', icon: 'connectors', disabled: true },
+  { key: 'connectors', label: '连接器', icon: 'connectors', disabled: false },
 ] as const
 
 function onSoonClick(row: (typeof soonRows)[number]) {
   if (row.key === 'skills') emit('open-skill-center')
+  if (row.key === 'connectors') emit('open-connector-sheet')
 }
 
 onMounted(fetchWorks)

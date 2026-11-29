@@ -16,6 +16,7 @@ import { apiUrl } from '@/services/api-base'
 import { membershipApi } from '@/services/users-api'
 import NeoAgentLogo from '@/components/agent/NeoAgentLogo.vue'
 import SkillPickSheet from '@/components/agent/SkillPickSheet.vue'
+import ConnectorSheet from '@/components/agent/ConnectorSheet.vue'
 import SkillDiscoverPanel from '@/components/skills/SkillDiscoverPanel.vue'
 import { applyPiUserMessageEvent } from '@/components/agent/queueBubbleSync'
 import AgentRefStrip from '@/components/agent/AgentRefStrip.vue'
@@ -990,6 +991,8 @@ const selectedSkillIds = ref<string[]>([])
 const activeSkillId = computed(() => selectedSkillIds.value[0] ?? null)
 const skillSheetOpen = ref(false)
 const manageOpen = ref(false)
+// 连接器面板（mcp-connector Task 6）：入口在「＋」菜单连接器行，与技能行同款式
+const connectorSheetOpen = ref(false)
 
 /* 2026-11-20 模型选择卡 iOS 化：移动端全宽底部 Sheet；PC 锚定卡同规范（配置视图
  * 状态机 useModelConfigView 与配置页模板 ModelConfigPanel 与移动端单源共用）。 */
@@ -4526,7 +4529,7 @@ defineExpose({
 
                       <div class="mx-1 my-1 border-t border-[var(--lnk-border-subtle)] opacity-40" />
 
-                      <!-- 行区（照竞品）：专家（置灰待开发）/ 技能 / 连接器（置灰待开发） -->
+                      <!-- 行区（照竞品）：专家（置灰待开发）/ 技能 / 连接器（mcp-connector Task 6 已激活） -->
                       <button
                         type="button"
                         class="neo-popover-item flex w-full items-center gap-2.5 px-2.5 py-2.5 text-left text-xs opacity-40"
@@ -4563,9 +4566,9 @@ defineExpose({
                       </button>
                       <button
                         type="button"
-                        class="neo-popover-item flex w-full items-center gap-2.5 px-2.5 py-2.5 text-left text-xs opacity-40"
-                        disabled
-                        title="待后续开发"
+                        class="neo-popover-item flex w-full items-center gap-2.5 px-2.5 py-2.5 text-left text-xs"
+                        data-testid="open-connector-sheet"
+                        @click="connectorSheetOpen = true; attachMenuOpen = false"
                       >
                         <span class="agent-attach-icon flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
                           <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.75">
@@ -4868,6 +4871,14 @@ defineExpose({
         :session-id="props.sessionId"
         :title="`对话·${props.projectName ?? '未命名项目'}`"
         :show-scope="false"
+      />
+      <!-- 连接器面板（mcp-connector Task 6）：「＋」菜单连接器行 → 此处原地渲染。
+           外层 v-if 与移动端对齐：打开才挂载 ⇒ load 只在真正需要时发请求（fix round 1）。 -->
+      <ConnectorSheet
+        v-if="connectorSheetOpen"
+        :open="true"
+        :session-id="props.sessionId"
+        @close="connectorSheetOpen = false"
       />
     </div>
   </aside>

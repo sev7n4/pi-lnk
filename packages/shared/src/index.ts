@@ -392,3 +392,5 @@ export * from './canvas/assetContract'
 // computeContentHash 走 node:crypto，web 打包不安全 ⇒ 只从
 // `@lnkpi/shared/canvas/lineage.server` subpath 引（barrel 不 re-export）。
 export * from './canvas/lineage'
+
+export * from './connectors/manifest.js'

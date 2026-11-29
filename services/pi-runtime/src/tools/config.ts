@@ -11,6 +11,13 @@ import { planGateEnabled } from "../runtime-config.js";
 import type { Metrics } from "../metrics.js";
 import type { PendingToolRegistry } from "../pending-registry.js";
 import type { SubagentCoordinator } from "../gate/subagent.js";
+import { McpClient, StdioTransport, StreamableHttpTransport } from "@earendil-works/pi-mcp";
+import { parseConnectorManifest, type ConnectorManifestRuntime } from "../connectors/manifest.js";
+import { McpConnectorManager } from "../connectors/manager.js";
+import { createConnectorTools } from "../connectors/adapter.js";
+import { createConnectorAudit } from "../connectors/audit.js";
+import { ConnectorGrantCache, bindConnectorGrants } from "../connectors/enabled.js";
+import { ConnectorScopeManifests } from "../connectors/scopes.js";
 
 let warned = false;
 
@@ -133,4 +140,84 @@ export function resolveToolsWithClient(
 		...buildValidateCanvasLayoutTools(client),
 	];
 	return { tools, client, registry: deps.registry ?? null };
+}
+
+/** Server 下发的纯 JSON manifest 经本地 TypeBox schema 校验后才可使用。 */
+export function setConnectorManifests(raw: unknown[]): ConnectorManifestRuntime[] {
+	return raw.map(parseConnectorManifest);
+}
+
+/** 本仓库唯一的 McpClient 构造点；适配器/管理器/集成测试只消费此处产出的 client。 */
+export async function createClientFromManifest(m: ConnectorManifestRuntime): Promise<McpClient> {
+	const c = new McpClient({ name: "pi-lnk-runtime", version: "1.0.0" });
+	const transport = m.transport.kind === "stdio"
+		? new StdioTransport({ command: m.transport.command, args: m.transport.args })
+		: new StreamableHttpTransport({
+				url: m.transport.url,
+				headers: m.auth.kind === "token"
+					? { Authorization: `Bearer ${process.env[m.auth.envVar] ?? ""}` }
+					: {},
+			});
+	await c.connect(transport as Parameters<McpClient["connect"]>[0]);
+	return c;
+}
+
+/**
+ * 按 CONNECTORS_ENABLED 门异步装配连接器工具。默认关闭 ⇒ 零工具、零网络、零客户端。
+ * 每次工具执行前同步授权缓存（userId 缺失时 refresh 会清空缓存 ⇒ fail closed）。
+ *
+ * fix round 2（C1）：会话级隔离——运行时调用走 per-scope client（key 含 userId:sessionId，
+ * 不同 scope 不同 stdio 子进程与数据目录）；revoke/授权失效时驱逐对应 scope 的
+ * manifest 缓存并断开 client（grants.setHooks → manager.closeFor）。
+ */
+export async function buildConnectorTools(
+	client: NestClient,
+	manifests: ConnectorManifestRuntime[],
+	grants: ConnectorGrantCache,
+	registry?: PendingToolRegistry,
+): Promise<LnkpiTool[]> {
+	if (process.env.CONNECTORS_ENABLED !== "true") return []
+	// M3：token 凭据缺失 ⇒ 启动期显式 error 并跳过注册该 connector（绝不发送空 Bearer）。
+	const usable = manifests.filter((m) => {
+		if (m.auth.kind === "token" && !process.env[m.auth.envVar]) {
+			console.error(
+				`[pi-runtime] connector ${m.id} requires token env "${m.auth.envVar}" but it is unset — skipping registration (empty Bearer is not allowed)`,
+			)
+			return false
+		}
+		return true
+	})
+	const manager = new McpConnectorManager({ createClient: createClientFromManifest })
+	const scopes = new ConnectorScopeManifests(client)
+	grants.setHooks({
+		// C1-5：scope 不可见/失效 ⇒ 删除其 manifest 缓存并断开对应 client（close 抛错不外溢）。
+		onRevoked: async (userId, sessionId, connectorId) => {
+			const entry = scopes.peek(userId, sessionId, connectorId)
+			scopes.evict(userId, sessionId, connectorId)
+			if (entry) {
+				try {
+					await manager.closeFor(entry.manifest, { userId, sessionId })
+				} catch {
+					/* 断连失败不影响授权 fail closed；下次重建时重试 */
+				}
+			}
+		},
+	})
+	const tools = await createConnectorTools({
+		manifests: () => usable,
+		manager,
+		isEnabled: (sessionId, connectorId) => grants.isEnabled(sessionId, connectorId),
+		resolveScope: (userId, sessionId, connectorId) => scopes.get(userId, sessionId, connectorId),
+		registry,
+		audit: createConnectorAudit(client),
+	})
+	bindConnectorGrants(grants)
+	for (const t of tools) {
+		const original = t.execute
+		t.execute = async (id, params, onUpdate, tc, invocation, context) => {
+			await grants.refresh(tc?.sessionId ?? "", tc?.userId ?? "")
+			return original(id, params, onUpdate, tc, invocation, context)
+		}
+	}
+	return tools
 }

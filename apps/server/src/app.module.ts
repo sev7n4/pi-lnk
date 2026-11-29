@@ -20,6 +20,7 @@ import { MediaModule } from './media/media.module'
 import { StorageModule } from './storage/storage.module'
 import { ShareModule } from './share/share.module'
 import { SkillsModule } from './skills/skills.module'
+import { ConnectorsModule } from './connectors/connectors.module'
 
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { SkillsModule } from './skills/skills.module'
     ShareModule,
     // M1-1 技能控制面（ADR-0016 / 规格 v2 §5.4）：三表十端点，双通路归一
     SkillsModule,
+    ConnectorsModule,
   ],
 })
 export class AppModule {}

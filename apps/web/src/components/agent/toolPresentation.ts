@@ -134,6 +134,16 @@ export function presentToolStep(step: {
     // run_ 前缀（生成类）→ 🎨；其余未登记工具降级——
     // 把 `upsert_media_node` 这类内部名吐给用户等于没说（决策 5），细节留在线索里。
     if (name.startsWith('run_')) return { icon: RUN_PREFIX_ICON, label: `生成 · ${name.slice(4)}` }
+    // mcp__ 连接器工具（mcp-connector Task 6）：形如 mcp__<connectorId>__<toolName>。
+    // 只切 mcp__ 之后的第一个 __（indexOf 从下标 5 起），不写贪婪正则——
+    // 否则 connector id / 裸名里的下划线段会被吞错位。
+    // fix round 1：失败/执行中带状态后缀，与未登记兜底同语义（否则连接器工具失败时与成功同文案）。
+    if (name.startsWith('mcp__')) {
+      const bare = name.slice(name.indexOf('__', 5) + 2)
+      const suffix =
+        step.status === 'failed' ? '（失败）' : step.status === 'running' ? '（执行中）' : ''
+      return { icon: '🔌', label: `${bare.replace(/_/g, ' ')}${suffix}` }
+    }
     // 未登记工具：自曝真实工具名（不掩盖为「已完成」），漏登记在生产一眼可见、可修。
     // 注意：仅对用户态漏登工具自曝；内部探针已在上面拦截（决策 5）。
     const suffix =

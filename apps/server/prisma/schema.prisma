@@ -753,6 +753,36 @@ model IdempotencyRecord {
   @@index([threadId, normalizedIntent])
 }
 
+model ConnectorGrant {
+  id          String    @id @default(cuid())
+  userId      String
+  sessionId   String?
+  connectorId String
+  status      String    @default("available")
+  grantedAt   DateTime  @default(now())
+  revokedAt   DateTime?
+
+  @@unique([userId, sessionId, connectorId])
+  @@index([userId])
+  @@map("connector_grants")
+}
+
+model ConnectorAudit {
+  id              String   @id @default(cuid())
+  userId          String
+  sessionId       String
+  connectorId     String
+  tool            String
+  decision        String
+  status          String
+  durationMs      Int      @default(0)
+  redactedSummary String?
+  createdAt       DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("connector_audits")
+}
+
 model Work {
   id           String   @id @default(cuid())
   title        String

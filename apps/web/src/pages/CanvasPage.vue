@@ -6678,6 +6678,7 @@ onUnmounted(() => {
       :on-share="openShare"
       :agent-actions="agentRailActions"
       :project-name="sessionTitle"
+      :session-id="sessionId"
       :dock-add="handleDockAdd"
       :asset-apply="handleAssetApply"
       :asset-add-to-agent="handleAssetAddToAgent"
