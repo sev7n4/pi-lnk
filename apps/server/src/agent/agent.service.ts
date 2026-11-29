@@ -110,6 +110,7 @@ import {
 import { SIDEBAR_MEDIA_PARSE_PROMPT } from './sidebar-media-parse-prompt'
 import { buildDirectImagePayload, type DirectImageBuild } from './direct-image-payload'
 import { mapThinkingLevel } from './pi-runtime/thinking-level'
+import { notifyPendingForSession, piLateNotifyEnabled } from './pi-runtime/late-generation-notify'
 import { parseSkillCommand } from './pi-runtime/skill-command'
 import { resolveForceSkillsMulti } from './pi-runtime/resolve-force-skills'
 import { stripPlanMarkers } from './planMarkers'
@@ -3723,6 +3724,18 @@ export class AgentService implements OnModuleInit {
       })
       // D4（Task 6）：prompt 被接受 ⇒ 本流是新 run 的 owner（唯一落库者）。
       turnMode = 'run'
+      // L1 store-and-forward（spec 2026-11-29-late-notify-store-forward）：prompt 被接受 ⇒
+      // 会话**已复活**（BYOK 离线会话也在此经 create/resume 恢复）⇒ 此刻补投
+      // 「未送达的终态简报」必然可达——简报 followUp 排在用户本轮之后（one-at-a-time）。
+      // 与 reaper push（L2）共用 agentTurnNotified 去重键，先到先得。
+      // fire-and-forget：补投失败只 warn，绝不影响用户本轮。
+      if (piLateNotifyEnabled()) {
+        void notifyPendingForSession(this.prisma, client, this.piLogger, sessionId, {
+          threadId: sessionKey,
+          onBeforeNotify: (tid) => this.armOutOfTurnProjection(tid),
+          onDelivered: (tid) => this.projectOutOfTurnRuns(tid),
+        }).catch(() => {})
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err)
       const status = (err as { status?: number } | undefined)?.status

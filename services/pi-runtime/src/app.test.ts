@@ -1287,3 +1287,50 @@ describe("M1-2 /sessions 资源通道（路由级）", () => {
 		});
 	});
 });
+
+// ── 2026-11-29 L3（spec 2026-11-29-late-notify-store-forward §L3-1）──────────
+// notify-generation 此前只查内存 Map：pod 重启/TTL 逐出后磁盘仍在的 platform 会话
+// 被 reaper 通报时白白 404（生产实证 cmx05m9d2…）。与 events 端点（P2）对齐：
+// 404 前先 ensureLoaded（只读重载；BYOK 身份预检必 false ⇒ 仍 404，由 Nest L1 补投）。
+describe("POST /sessions/:id/notify-generation —— L3 磁盘重载", () => {
+	it("内存已逐出（TTL 形态）而磁盘在 → ensureLoaded 重载后通报可达", async () => {
+		await withRoot("pi-runtime-app-", async (root) => {
+			const { app, manager } = makeApp(root);
+			try {
+				await manager.create("thread-ng-disk", { canvasSessionId: "canvas-ng" });
+				// 模拟 TTL 回收：只逐内存、留磁盘（destroyMemoryOnly 即 TTL 回收专用路径）。
+				// ⚠️ sessions Map 键是 toSessionKey(threadKey)（带 hash 后缀），必须传映射键。
+				await (manager as unknown as { destroyMemoryOnly: (k: string) => Promise<void> }).destroyMemoryOnly(
+					toSessionKey("thread-ng-disk"),
+				);
+				// 前置断言：内存确实已逐出（否则本用例对 ensureLoaded 无判力，假绿）
+				assert.equal((manager as unknown as { hasKey: (k: string) => boolean }).hasKey("thread-ng-disk"), false);
+				const res = await app.inject({
+					method: "POST",
+					url: "/sessions/thread-ng-disk/notify-generation",
+					payload: { nodeId: "node-v", status: "completed", kind: "视频", url: "https://x/v.mp4" },
+				});
+				assert.equal(res.statusCode, 200);
+				assert.deepEqual(res.json(), { delivered: true });
+			} finally {
+				await app.close();
+			}
+		});
+	});
+
+	it("磁盘也无（伪 id）→ 仍 404（ensureLoaded 零副作用，语义不变）", async () => {
+		await withRoot("pi-runtime-app-", async (root) => {
+			const { app } = makeApp(root);
+			try {
+				const res = await app.inject({
+					method: "POST",
+					url: "/sessions/thread-nothing/notify-generation",
+					payload: { nodeId: "n", status: "completed" },
+				});
+				assert.equal(res.statusCode, 404);
+			} finally {
+				await app.close();
+			}
+		});
+	});
+});

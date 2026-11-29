@@ -405,3 +405,95 @@ describe("notifyLateGenerationTerminals —— cancelled 通报", () => {
 		expect(sent[0].status).toBe("failed");
 	});
 });
+
+// ── 2026-11-29 L1 store-and-forward + L3 封顶（spec 2026-11-29-late-notify-store-forward）──
+import {
+	notifyPendingForSession,
+	LATE_NOTIFY_MAX_ATTEMPTS,
+} from "./late-generation-notify";
+
+describe("notifyPendingForSession（L1 deferred push）", () => {
+	it("pending 判定矩阵：unset / undeliverable:* 可补投；delivered / suppressed / no-target 跳过", async () => {
+		const records = [
+			rec({ id: "r-unset", metadata: JSON.stringify({}) }),
+			rec({ id: "r-undeliv", metadata: JSON.stringify({ agentTurnNotified: "undeliverable:session-gone" }) }),
+			rec({ id: "r-delivered", metadata: JSON.stringify({ agentTurnNotified: "delivered" }) }),
+			rec({ id: "r-suppressed", metadata: JSON.stringify({ agentTurnNotified: "suppressed:tool-wait-active" }) }),
+			rec({ id: "r-notarget", metadata: JSON.stringify({ agentTurnNotified: "no-target" }) }),
+		];
+		const { prisma, updated } = makePrisma(records);
+		const sent: string[] = [];
+		const client = { notifyGeneration: async (_s: string, p: { recordId?: string }) => { sent.push(p.recordId!); return { delivered: true }; } };
+		const n = await notifyPendingForSession(prisma, client, silentLogger, "canvas-1", { threadId: "canvas-1:main" });
+		expect(n).toBe(2);
+		expect(sent.sort()).toEqual(["r-undeliv", "r-unset"]);
+		expect(updated.sort()).toEqual(["r-undeliv", "r-unset"]);
+	});
+
+	it("投递链与 reaper 同形：onBeforeNotify 先于 notify，delivered 后 onDelivered 派发", async () => {
+		const { prisma } = makePrisma([rec()]);
+		const order: string[] = [];
+		const client = { notifyGeneration: async () => { order.push("notify"); return { delivered: true }; } };
+		await notifyPendingForSession(prisma, client, silentLogger, "canvas-1", {
+			threadId: "canvas-1:main",
+			onBeforeNotify: async () => { order.push("arm"); },
+			onDelivered: () => { order.push("project"); },
+		});
+		expect(order).toEqual(["arm", "notify", "project"]);
+	});
+
+	it("投递抛错 → 不落 marker（下一轮 turn 再试），不计 handled", async () => {
+		const { prisma, updated } = makePrisma([rec({ metadata: JSON.stringify({ agentTurnNotified: "undeliverable:session-gone" }) })]);
+		const client = { notifyGeneration: async () => { throw new Error("session not found: x"); } };
+		const n = await notifyPendingForSession(prisma, client, silentLogger, "canvas-1", { threadId: "canvas-1:main" });
+		expect(n).toBe(0);
+		expect(updated).toEqual([]);
+	});
+
+	it("无 threadId → 按 sessionId findFirst 兜底；无线程 → 0 且零写入", async () => {
+		const { prisma, updated } = makePrisma([rec()], {});
+		const client = { notifyGeneration: async () => ({ delivered: true }) };
+		const n = await notifyPendingForSession(prisma, client, silentLogger, "canvas-1");
+		expect(n).toBe(0);
+		expect(updated).toEqual([]);
+	});
+});
+
+describe("notifyLateGenerationTerminals —— L3 重试封顶", () => {
+	function clientThatThrows() {
+		return { notifyGeneration: async () => { throw new Error("session not found: canvas-1:main"); } };
+	}
+
+	it("未到封顶：失败不落 marker（下轮重试）", async () => {
+		const { prisma, updated } = makePrisma([
+			rec({ metadata: JSON.stringify({ agentTurnNotifyAttempts: LATE_NOTIFY_MAX_ATTEMPTS - 2 }) }),
+		], { "canvas-1": "canvas-1:main" });
+		const handled = await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		expect(handled).toBe(0);
+		expect(updated).toEqual([]);
+	});
+
+	it("达到封顶：落 undeliverable:session-gone（L1 仍视为 pending）", async () => {
+		const { prisma, updated } = makePrisma([
+			rec({ metadata: JSON.stringify({ agentTurnNotifyAttempts: LATE_NOTIFY_MAX_ATTEMPTS - 1 }) }),
+		], { "canvas-1": "canvas-1:main" });
+		const handled = await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		expect(handled).toBe(1);
+		expect(updated).toEqual(["rec-1"]);
+	});
+
+	it("undeliverable 标记后 reaper 不再重试（marker 短路），L1 视角仍 pending", async () => {
+		const { prisma } = makePrisma([
+			rec({ metadata: JSON.stringify({ agentTurnNotified: "undeliverable:session-gone" }) }),
+		], { "canvas-1": "canvas-1:main" });
+		const client = { notifyGeneration: async () => ({ delivered: true }) };
+		let called = 0;
+		const spy = { notifyGeneration: async (...a: unknown[]) => { called += 1; return client.notifyGeneration(a[0] as string, a[1] as never); } };
+		const handled = await notifyLateGenerationTerminals(prisma, spy, silentLogger);
+		expect(handled).toBe(0);
+		expect(called).toBe(0);
+		const pendingStill = await notifyPendingForSession(prisma, spy, silentLogger, "canvas-1", { threadId: "canvas-1:main" });
+		expect(pendingStill).toBe(1);
+		expect(called).toBe(1);
+	});
+});
