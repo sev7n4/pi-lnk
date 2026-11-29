@@ -116,17 +116,17 @@ describe('DiscoverPane — 发现 = 社区精选', () => {
     expect(wrapper.findAllComponents(WorkCard)).toHaveLength(2)
   })
 
-  it('⑦ 预留位：专家/连接器仍置灰，技能已激活（M1-3）；社区流仍是主位', async () => {
+  it('⑦ 预留位：专家仍置灰；技能/连接器已激活；社区流仍是主位', async () => {
     const wrapper = await mountPane()
     const soon = wrapper.findAll('.soon .row-item')
     expect(soon).toHaveLength(3)
     expect(soon.map((b) => b.text()).join()).toContain('专家')
     expect(soon.map((b) => b.text()).join()).toContain('技能')
     expect(soon.map((b) => b.text()).join()).toContain('连接器')
-    // 专家/连接器仍 disabled；技能不再 disabled
+    // 专家仍 disabled；技能/连接器不再 disabled
     expect(wrapper.find('[data-testid="soon-experts"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="soon-connectors"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="soon-skills"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="soon-connectors"]').attributes('disabled')).toBeUndefined()
     // 结构上：作品流在「敬请期待」区块之前（社区是主叙事）
     const html = wrapper.html()
     expect(html.indexOf('discover-work-grid')).toBeLessThan(html.indexOf('soon-title'))
@@ -139,8 +139,15 @@ describe('DiscoverPane — 发现 = 社区精选', () => {
     await wrapper.find('[data-testid="soon-skills"]').trigger('click')
     await flushPromises()
     expect(wrapper.emitted('open-skill-center')).toHaveLength(1)
-    // 点其它预留位（禁用）不触发
+    // 点置灰的专家预留位不触发
     expect(wrapper.emitted('open-skill-center')).toHaveLength(1)
+  })
+
+  it('⑩ 点「连接器」入口 emit open-connector-sheet（壳层接 sheet，连接器已激活）', async () => {
+    const wrapper = await mountPane()
+    await wrapper.find('[data-testid="soon-connectors"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('open-connector-sheet')).toHaveLength(1)
   })
 
   it('⑧ IA v4：社区化后不再有「资料库」跨页签入口与项目空间行', async () => {

@@ -43,6 +43,8 @@ function baseProps(overrides: Record<string, unknown> = {}) {
     mobileAppTab: 'canvas' as const,
     // 规格 §6.4：顶栏项目名（chat + canvas 同构常驻渲染）
     projectName: '测试项目',
+    // 连接器 sheet（mcp-connector Task 6）：grant/revoke 载荷需要当前会话
+    sessionId: 's-test',
     saving: false,
     saveFailed: false,
     hasNodes: true,

@@ -35,6 +35,22 @@ describe('toolPresentation（P1 注册表）', () => {
     expect(presentToolStep(step({ meta: { toolName: 'mystery_tool' } })))
       .toEqual({ icon: '⚙', label: '调用 mystery_tool' })
   })
+  it('mcp__ 连接器工具：剥 mcp__ 与下一个 __，裸名下划线转空格（connector id 含下划线也不被吞）', () => {
+    // 常规：mcp__<connectorId>__<toolName>，id 为连字符风格
+    expect(presentToolStep(step({ status: 'done', meta: { toolName: 'mcp__filesystem-demo__read_file' } })))
+      .toEqual({ icon: '🔌', label: 'read file' })
+    // id 含下划线：只切 mcp__ 之后的第一个 __，不得贪婪吞掉 id 里的下划线段
+    expect(presentToolStep(step({ status: 'done', meta: { toolName: 'mcp__fs_bridge__list_dir' } })))
+      .toEqual({ icon: '🔌', label: 'list dir' })
+    // 裸名含多段下划线：整体转空格
+    expect(presentToolStep(step({ status: 'done', meta: { toolName: 'mcp__filesystem-demo__search_files_by_name' } })))
+      .toEqual({ icon: '🔌', label: 'search files by name' })
+    // fix round 1：失败/执行中带状态后缀（与未登记兜底同语义）
+    expect(presentToolStep(step({ status: 'failed', meta: { toolName: 'mcp__filesystem-demo__read_file' } })))
+      .toEqual({ icon: '🔌', label: 'read file（失败）' })
+    expect(presentToolStep(step({ status: 'running', meta: { toolName: 'mcp__fs_bridge__list_dir' } })))
+      .toEqual({ icon: '🔌', label: 'list dir（执行中）' })
+  })
   it('meta.args 缺失时从 label 后缀解析（reducer 只把 args 写进 label）', () => {
     expect(presentToolStep(step({ label: '调用 get_canvas_summary · 3 个节点', meta: { toolName: 'get_canvas_summary' } })))
       .toEqual({ icon: '🔍', label: '感知画布 · 3 个节点' })

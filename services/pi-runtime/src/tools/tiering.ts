@@ -62,7 +62,7 @@
  *     同进退**：要么一起常驻，要么一起延迟，不能留半个。
  */
 import { Type } from "typebox";
-import { toolSummary, type LnkpiTool } from "./types.js";
+import { toolSummary, type LnkpiTool, type LnkpiToolContext } from "./types.js";
 
 export const ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
 	// read（画布 / 生成 / 资产 / 模型 / web / 文档 / 记忆读）
@@ -204,6 +204,26 @@ export interface ToolEnsemble {
 }
 
 /**
+ * tool_search 的会话级可见性钩子。只收窄**候选池与目录**，不碰打分/阈值/激活语义：
+ * - `isToolVisible`：按 sessionId 过滤延迟工具（授权缓存未放行的工具既不进目录，也不参与匹配）；
+ * - `onBeforeSearch`：搜索前的可选钩子（宿主用来同步授权缓存），不传则无副作用。
+ *
+ * 默认值为空对象 ⇒ 老行为逐字节不变。宿主可在 bootstrap 期用 {@link setToolVisibility}
+ * 注册一次全局钩子（SessionManager 内部装配 ensemble，无法逐调用点传参）。
+ */
+export interface ToolVisibility {
+	isToolVisible?: (sessionId: string, toolName: string) => boolean;
+	onBeforeSearch?: (sessionId: string, userId?: string) => void | Promise<void>;
+}
+
+let defaultVisibility: ToolVisibility = {};
+
+/** bootstrap 期注册全局可见性钩子；传空对象即恢复「全部延迟工具可见」的旧行为。 */
+export function setToolVisibility(visibility: ToolVisibility): void {
+	defaultVisibility = visibility;
+}
+
+/**
  * 装配工具分层。注意与 0.0.30 前的 splitTools 的本质区别：
  * 延迟工具**留在 registered 里**（generation.ts 只发 active 的 schema，
  * 注册不等于下发；而 vendor ai 层的 deferred 机制要求工具在 config.tools 里才可能生效）。
@@ -215,6 +235,7 @@ export function buildToolEnsemble(
 	tools: LnkpiTool[],
 	enabled: boolean,
 	onSearch?: (outcome: "hit" | "miss" | "empty", activated: number) => void,
+	visibility: ToolVisibility = defaultVisibility,
 ): ToolEnsemble {
 	if (!enabled) {
 		return { registered: tools, activeToolNames: tools.map((t) => t.name) };
@@ -224,7 +245,7 @@ export function buildToolEnsemble(
 	if (deferred.length === 0) {
 		return { registered: tools, activeToolNames: alwaysNames };
 	}
-	const loader = createLoadToolsTool(deferred, onSearch);
+	const loader = createLoadToolsTool(deferred, onSearch, visibility);
 	return {
 		registered: [...tools, loader],
 		activeToolNames: [...alwaysNames, loader.name],
@@ -314,8 +335,8 @@ function scoreTool(tool: LnkpiTool, grams: string[]): number {
 export function createLoadToolsTool(
 	deferred: LnkpiTool[],
 	onSearch?: (outcome: "hit" | "miss" | "empty", activated: number) => void,
+	visibility: ToolVisibility = {},
 ): LnkpiTool {
-	const catalog = deferred.map((t) => `- ${t.name}：${toolSummary(t)}`).join("\n");
 	return {
 		tier: "skill",
 		name: "tool_search",
@@ -328,7 +349,14 @@ export function createLoadToolsTool(
 		parameters: Type.Object({
 			query: Type.String({ minLength: 1, description: "关键词（工具名片段或用途描述）" }),
 		}),
-		execute: async (_id, p: { query: string }) => {
+		execute: async (_id, p: { query: string }, _onUpdate, tc?: LnkpiToolContext) => {
+			const sessionId = tc?.sessionId ?? "";
+			await visibility.onBeforeSearch?.(sessionId, tc?.userId);
+			// 可见性只收窄候选池；打分/阈值/激活语义保持逐字不变。
+			const pool = visibility.isToolVisible
+				? deferred.filter((t) => visibility.isToolVisible!(sessionId, t.name))
+				: deferred;
+			const catalog = pool.map((t) => `- ${t.name}：${toolSummary(t)}`).join("\n");
 			const q = (p?.query ?? "").trim().toLowerCase();
 			// 空查询：不给激活，只给目录——模型据此换关键词或点名加载。
 			if (!q) {
@@ -343,7 +371,7 @@ export function createLoadToolsTool(
 				MATCH_MIN_SCORE,
 				Math.ceil(grams.length * MATCH_RELATIVE_RATIO),
 			);
-			const matches = deferred
+			const matches = pool
 				.map((t) => ({ tool: t, score: scoreTool(t, grams) }))
 				.filter((r) => r.score >= threshold)
 				.sort((a, b) => b.score - a.score)

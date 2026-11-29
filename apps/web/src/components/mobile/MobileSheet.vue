@@ -9,7 +9,9 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 withDefaults(
   defineProps<{
-    title: string
+    /** fix round 1（mcp-connector）：可缺省——内容组件自带头时（如 ConnectorSheet）
+     *  壳层不再传，避免双标题；缺省时标题行不渲染，关闭钮仍在。 */
+    title?: string
     subtitle?: string
     /** sheet 最大高度（CSS 长度），默认 62vh——新建宫格 10 项 + 资产库瓦片 */
     maxHeight?: string
@@ -92,7 +94,7 @@ function dismiss() {
         <div
           class="m-sheet"
           role="dialog"
-          :aria-label="title"
+          :aria-label="title || '底部面板'"
           :style="{ maxHeight, ...(dragOffset ? { transform: `translateY(${dragOffset}px)` } : {}) }"
           @touchstart.passive="swipeToDismiss && onTouchStart($event)"
           @touchmove="swipeToDismiss && onTouchMove($event)"
@@ -114,7 +116,7 @@ function dismiss() {
               </svg>
             </button>
             <div class="min-w-0">
-              <p class="m-sheet-title">{{ title }}</p>
+              <p v-if="title" class="m-sheet-title">{{ title }}</p>
               <p v-if="subtitle" class="m-sheet-subtitle">{{ subtitle }}</p>
             </div>
             <!-- 二级操作插槽（模型选择卡的设置齿轮）；缺省为空 ⇒ 存量调用点无差异 -->

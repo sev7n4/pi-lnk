@@ -10,7 +10,9 @@ import { assembleModel } from "./model-assembly.js";
 import { Metrics, VERSION } from "./metrics.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
 import { SkillRegistry, approxTokens } from "./skills/registry.js";
-import { resolveToolsWithClient } from "./tools/config.js";
+import { buildConnectorTools, resolveToolsWithClient, setConnectorManifests } from "./tools/config.js";
+import { ConnectorGrantCache, bindConnectorGrants } from "./connectors/enabled.js";
+import { setToolVisibility } from "./tools/tiering.js";
 import { GenerationGateStore, checkGenerationGate } from "./gate/generation-gate.js";
 import { clearPlanRunFlag } from "./gate/plan-gate.js";
 import { registerPlanGateHooks } from "./gate/plan-gate-wiring.js";
@@ -76,6 +78,40 @@ const { tools, client: nestClient } = resolveToolsWithClient(metrics, {
 	registry,
 	coordinator: subagentCoordinator,
 });
+
+// 连接器装配（CONNECTORS_ENABLED=true 且 Nest client 存在才生效；纯文本模式零工具/零网络）。
+// 必须在 SessionManager 构造之前完成：toolTiers / toolEnsemble 都从 tools 快照派生。
+if (nestClient && process.env.CONNECTORS_ENABLED === "true") {
+	try {
+		// C1-1：启动期 bootstrap 拉取仅用于构建工具目录（工具名/描述/schema 与 scope 无关）。
+		// C1-3：内部端点返回 envelope `{ manifest, resolvedRoot }`；目录构建只消费 manifest，
+		// 运行时 per-scope manifest 由 ConnectorScopeManifests 按会话懒加载。
+		const raw = await nestClient.post("/internal/connectors/manifest", {
+			connectorId: "filesystem-demo",
+			userId: "bootstrap",
+			sessionId: "bootstrap",
+		})
+		const envelope = raw as { manifest?: unknown }
+		if (typeof envelope !== "object" || envelope === null || !envelope.manifest) {
+			throw new Error("manifest endpoint did not return a { manifest } envelope")
+		}
+		const manifests = setConnectorManifests([envelope.manifest])
+		const grants = new ConnectorGrantCache(nestClient)
+		const connectorTools = await buildConnectorTools(nestClient, manifests, grants, registry)
+		tools.push(...connectorTools)
+		bindConnectorGrants(grants)
+		// 会话级可见性：tool_search 候选池按授权缓存过滤；搜索前同步缓存。
+		setToolVisibility({
+			isToolVisible: (sessionId, toolName) => grants.isToolVisible(sessionId, toolName),
+			onBeforeSearch: (sessionId, userId) => grants.refresh(sessionId, userId ?? ""),
+		})
+	} catch (err) {
+		console.warn(
+			"[pi-runtime] connector bootstrap failed (fail-closed, no connector tools):",
+			err instanceof Error ? err.message : String(err),
+		)
+	}
+}
 
 // D-η'：进程内扫描一次 skills 目录（缺省 ./skills；PI_RUNTIME_SKILLS_DIR 覆盖）。
 // 目录缺失/为空时 indexBlock=""、tools=[]，会话行为与未配置 skills 逐字节一致。

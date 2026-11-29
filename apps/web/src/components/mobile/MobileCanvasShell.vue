@@ -40,6 +40,7 @@ import MobileCreateSheet from './MobileCreateSheet.vue'
 import MobileTaskSheet from './MobileTaskSheet.vue'
 import MobileSheet from './MobileSheet.vue'
 import SkillDiscoverPanel from '@/components/skills/SkillDiscoverPanel.vue'
+import ConnectorSheet from '@/components/agent/ConnectorSheet.vue'
 import { useDockSkills } from '@/composables/useDockSkills'
 import MobileMultiSelectBar from './MobileMultiSelectBar.vue'
 import MobileNodeActionSheet, { type MobileNodeActionNode } from './MobileNodeActionSheet.vue'
@@ -176,6 +177,8 @@ const props = defineProps<{
   /** 会话级分享：chat 页签「分享会话」入口触发（可选，测试挂载可不传）。
    *  2026-11-05：勾选态/取消桥接已下线——对话页只有这一个入口，其余全在卡片内。 */
   onShare?: () => void
+  /** 连接器启用/停用要落在当前会话（mcp-connector Task 6），grant/revoke 载荷需要 */
+  sessionId: string
 }>()
 
 /**
@@ -281,6 +284,9 @@ const showMobileCreateSheet = ref(false)
 const showMobileTaskSheet = ref(false)
 /** F3（2026-11-17 P3 真机修复）：发现页「技能」入口 → 底部 sheet 承载技能中心（market tab）。 */
 const showSkillCenterSheet = ref(false)
+/** 连接器（mcp-connector Task 6）：发现页「连接器」入口 → 底部 sheet 承载 ConnectorSheet，
+ *  与技能中心同一 MobileSheet 基座（Teleport + 遮罩 + safe-area）。 */
+const showConnectorSheet = ref(false)
 // 二轮 R4（2026-11-18）：移动端技能中心补接内置技能区——与 AgentSideRail 同源 useDockSkills
 // （单一事实源，禁第二份加载逻辑）；不接则市场空目录时整层无可点卡（死胡同，规格 §1.1 P3）。
 const { dockSkills, loadDockSkills } = useDockSkills()
@@ -371,7 +377,11 @@ watch(
     @go-chat="onTabChange('chat')"
     @open-tasks="showMobileTaskSheet = true"
   />
-  <DiscoverPane v-if="mobileAppTab === 'discover'" @open-skill-center="showSkillCenterSheet = true" />
+  <DiscoverPane
+    v-if="mobileAppTab === 'discover'"
+    @open-skill-center="showSkillCenterSheet = true"
+    @open-connector-sheet="showConnectorSheet = true"
+  />
   <ProfilePane
     v-if="mobileAppTab === 'mine'"
     @open-membership="openMembership"
@@ -481,6 +491,20 @@ watch(
       :builtin-skills="dockSkills.map((s) => ({ id: s.id, label: s.label, desc: s.desc }))"
       @skills-changed="void loadDockSkills()"
       data-testid="skill-center-panel"
+    />
+  </MobileSheet>
+  <!-- 连接器（mcp-connector Task 6）：发现页「连接器」→ 底部 sheet 承载 ConnectorSheet。
+       fix round 1：壳层不传 title/subtitle——ConnectorSheet 自带头，避免双标题；
+       关闭入口唯一（ConnectorSheet 内部关闭钮，MobileSheet 把手/遮罩仍可关）。 -->
+  <MobileSheet
+    v-if="showConnectorSheet"
+    max-height="72vh"
+    @close="showConnectorSheet = false"
+  >
+    <ConnectorSheet
+      :open="true"
+      :session-id="props.sessionId"
+      @close="showConnectorSheet = false"
     />
   </MobileSheet>
   <!-- R1-T5：移动端长按动作 sheet（重命名/引用/副本/多选/编辑/删除） -->
