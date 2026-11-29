@@ -421,3 +421,46 @@ test('授权失效：refresh 请求失败 ⇒ 既有可见集全部驱逐', asyn
   assert.deepEqual(revoked, [['u1', 's1', 'filesystem-demo']], 'failed refresh must evict previously visible scopes')
   assert.equal(cache.isEnabled('s1', 'filesystem-demo'), false)
 })
+
+// 生产实证回归（2026-11-29）：ensureRoot 必须从 bootstrapRootOf（目录构建）与
+// scope.resolvedRoot（运行时调用）透传到 manager，供 createClient spawn 前 mkdir -p。
+
+test('ensureRoot 接线：bootstrapRootOf 传 toolsFor；scope.resolvedRoot 传 call', async () => {
+  const seen: { toolsFor?: unknown; call?: unknown } = {}
+  const f = fakeDeps({
+    // 双条件到 auto：manifest approval:'auto'（非 prompt/deny）+ readOnlyHint:true 注解
+    // （manifest 级 prompt 会压过只读注解——fail-closed 设计，见 policy.ts）。
+    manifests: () => [manifest({ toolPolicy: { approval: 'auto' } })],
+    bootstrapRootOf: (m: ConnectorManifestRuntime) => (m.id === 'filesystem-demo' ? '/tmp/r/bootstrap' : undefined),
+    manager: {
+      toolsFor: async (_m: ConnectorManifestRuntime, opts?: unknown) => {
+        seen.toolsFor = opts
+        return [readOnlyToolInfo]
+      },
+      call: async (_m: ConnectorManifestRuntime, _tool: string, _args: unknown, _scope?: unknown, opts?: unknown) => {
+        seen.call = opts
+        return { ok: true }
+      },
+    } as unknown as McpConnectorManager,
+  })
+  const [t] = await createConnectorTools(f.deps)
+  assert.deepEqual(seen.toolsFor, { ensureRoot: '/tmp/r/bootstrap' })
+  await exec(t)('c1', { path: 'a.txt' }, undefined, { sessionId: 's1', userId: 'u1' })
+  assert.ok(seen.call !== undefined, 'call 必须收到 opts')
+  assert.ok(typeof (seen.call as { ensureRoot?: string }).ensureRoot === 'string', 'ensureRoot 必须来自 scope.resolvedRoot')
+})
+
+test('ensureRoot 接线：未传 bootstrapRootOf ⇒ toolsFor 收到 { ensureRoot: undefined }', async () => {
+  const seen: { toolsFor?: unknown } = {}
+  const f = fakeDeps({
+    manager: {
+      toolsFor: async (_m: ConnectorManifestRuntime, opts?: unknown) => {
+        seen.toolsFor = opts
+        return [toolInfo]
+      },
+      call: async () => ({ ok: true }),
+    } as unknown as McpConnectorManager,
+  })
+  await createConnectorTools(f.deps)
+  assert.deepEqual(seen.toolsFor, { ensureRoot: undefined })
+})

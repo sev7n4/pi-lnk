@@ -17,6 +17,12 @@ export interface ConnectorAdapterDeps {
   isEnabled: (sessionId: string, connectorId: string) => boolean
   /** C1-2：按 scope 解析运行时 manifest；undefined ⇒ fail closed（无目录不调用）。 */
   resolveScope: (userId: string, sessionId: string, connectorId: string) => Promise<ConnectorScopeRuntime | undefined>
+  /**
+   * bootstrap 目录构建期各 manifest 的数据根目录（来自内部端点 envelope 的 resolvedRoot）。
+   * 生产实证（2026-11-29）：root 目录在 runtime 容器不存在 ⇒ stdio server 启动即退出
+   * ⇒ discover failed。不传/返回 undefined ⇒ 不做目录保证（纯 HTTP connector 无影响）。
+   */
+  bootstrapRootOf?: (manifest: ConnectorManifestRuntime) => string | undefined
   registry?: PendingToolRegistry
   audit: (dto: ConnectorAuditDto) => Promise<void>
 }
@@ -63,7 +69,7 @@ export async function createConnectorTools(deps: ConnectorAdapterDeps): Promise<
     // M2：目录构建失败必须留痕（warn + 审计 discover_failed），不得静默降级为空目录。
     let infos
     try {
-      infos = await deps.manager.toolsFor(manifest)
+      infos = await deps.manager.toolsFor(manifest, { ensureRoot: deps.bootstrapRootOf?.(manifest) })
     } catch (err) {
       console.warn(
         `[pi-runtime] connector ${manifest.id} discover failed (registered as empty):`,
@@ -161,8 +167,11 @@ export async function createConnectorTools(deps: ConnectorAdapterDeps): Promise<
             }
           }
           // C1-4：运行时调用走 per-scope client（scope manifest 的 transport 已解析到本会话目录）。
+          // ensureRoot：spawn 前 mkdir -p 会话数据目录（生产实证：目录缺失 ⇒ stdio server 启动即退出）。
           const callScope: ConnectorScope = { userId: tc.userId ?? "", sessionId: tc.sessionId }
-          const result = await deps.manager.call(scope.manifest, info.name, prepared, callScope)
+          const result = await deps.manager.call(scope.manifest, info.name, prepared, callScope, {
+            ensureRoot: scope.resolvedRoot,
+          })
           await deps.audit({
             ...base, connectorId: manifest.id, tool: info.name,
             decision: finalDecision, status: "succeeded", durationMs: Date.now() - started,
