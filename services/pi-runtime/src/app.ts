@@ -23,6 +23,7 @@ import {
 	type QueueContext,
 	InvalidInputError,
 	QueueRejectedError,
+	SessionTooLargeError,
 } from "./session-manager.js"
 import type { DirectImage } from "./direct-images.js";
 import type { PendingToolRegistry } from "./pending-registry.js";
@@ -199,6 +200,15 @@ export function buildApp(manager: SessionManager, deps: AppDeps): FastifyInstanc
 			return reply.code(result.status === "created" ? 201 : 200).send({ sessionId: threadKey, ...result });
 		} catch (err) {
 			if (err instanceof ConflictError) return reply.code(409).send({ error: err.message });
+			// OOM 止血（2026-11-29）：超大 transcript 拒绝 resume，明确 413 + 结构化错误码。
+			if (err instanceof SessionTooLargeError) {
+				return reply.code(413).send({
+					error: "session_too_large",
+					message: err.message,
+					bytes: err.bytes,
+					limit: err.limit,
+				});
+			}
 			// 模型凭据缺失等装配期错误：503（下游不可用）
 			return reply.code(503).send({ error: (err as Error).message });
 		}

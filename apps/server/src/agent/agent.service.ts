@@ -3744,6 +3744,13 @@ export class AgentService implements OnModuleInit {
         // ⚠️ 刻意**不**置 shadow：网络超时等场景下 run 可能其实已被接受，
         // 若把唯一写者误判成旁听 ⇒ 整轮消息彻底不落库（那比重复更糟）。
         this.piLogger.warn(`pi prompt failed (key=${sessionKey}): ${message}`)
+        // ⭐ 终态帧补齐（2026-11-29）：pi-runtime OOM/不可达时 prompt fetch failed，
+        // 此前只记日志+落库、无任何终态帧 ⇒ ack 模式 drain 丢弃 yield ⇒ 前端
+        // isPreparingPlaceholder 永远转圈。复用 turn_not_submitted 终态通道补投。
+        if (streamOpts?.bridgeSettledToBus === true) {
+          this.eventBus?.emitTurnNotSubmitted({ sessionId, reason: 'prompt_failed' })
+          yield { type: 'turn_not_submitted', data: { reason: 'prompt_failed' } } as AgentStreamEvent
+        }
         // ⭐ 回合连续性（2026-10-21）：prompt 未被接受 ⇒ **pi 侧整轮不存在**。
         // 而 Nest 侧 user 消息已落库（`streamConversation` 早于本方法落库）⇒ 双写分叉：
         // 用户在界面上看得见自己说了什么，模型却从未见过 ⇒ 下一轮说「继续」时

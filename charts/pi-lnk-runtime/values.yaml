@@ -64,6 +64,11 @@ env:
   PI_RUNTIME_SESSION_SWEEP_MS: "300000"
   PI_RUNTIME_SESSIONS_MAX_BYTES: "3221225472"
   PI_RUNTIME_SESSIONS_MAX_COUNT: "200"
+  # OOM 止血（2026-11-29）：resume 体积上限（字节）。超限先跑 host 侧 preflight
+  # 删「已终态瞬态巨行」，仍超限则 413 拒绝，绝不把大文件喂给上游整文件 parse。
+  PI_RUNTIME_MAX_RESUME_BYTES: "188743680"
+  # 最后防线（不是修复）：容器 limit 1536Mi，堆留 1024Mi，其余给非堆/缓冲。
+  NODE_OPTIONS: "--max-old-space-size=1024"
   # steering / followUp 队列消费模式（2026-10-02 接入，此前是 configmap 里的死配置）。
   #   all             = 每个 turn 边界把队列里全部 steer/followUp 一次性注入
   #   one-at-a-time   = 每轮只注入一条，其余留到下一轮（vendor 称 silent deferral）

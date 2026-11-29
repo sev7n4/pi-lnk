@@ -328,3 +328,89 @@ describe("会话复用路径的 thinkingLevel 换档（spec §5.5）", () => {
 		});
 	});
 });
+
+describe("磁盘 resume 体积守卫（OOM 止血）", () => {
+	/** 造一份真实磁盘会话；返回的 config 把 maxResumeBytes 压到极小以触发守卫。 */
+	async function seedDiskSession(root: string) {
+		const key = toSessionKey("s1:t1");
+		const cwd = join(root, key);
+		const env = new NodeExecutionEnv({ cwd });
+		const repo = new JsonlSessionRepo({ fileSystem: env, sessionsRoot: join(cwd, "sessions") });
+		const session = await repo.create({ cwd }, BACKGROUND_CONTEXT);
+		const branch = await session.createBranch("main", null, BACKGROUND_CONTEXT);
+		await branch.appendMessage({ role: "user", content: "上一轮说过的话" } as never, BACKGROUND_CONTEXT);
+		await repo.close(BACKGROUND_CONTEXT);
+		await writeFile(
+			join(cwd, "meta.json"),
+			JSON.stringify({ userId: "u1", provider: "agnes", model: process.env.AGNES_MODEL_ID ?? "agnes-2.5-pro" }),
+			"utf8",
+		);
+		return cwd;
+	}
+
+	it("transcript 超过 maxResumeBytes：抛 SessionTooLargeError，绝不调用 repo.open", async () => {
+		await withTempDataRoot(async (root) => {
+			await seedDiskSession(root);
+			const cfg = { ...baseConfig(root), maxResumeBytes: 32 };
+			const sm = new SessionManager([], "", undefined, makeHarnessFactory().factory, undefined, undefined, cfg);
+			await assert.rejects(
+				() => sm.create("s1:t1", { userId: "u1" }),
+				(err: unknown) => {
+					assert.equal((err as Error).name, "SessionTooLargeError");
+					assert.match((err as Error).message, /exceeds|too large|过大/i);
+					return true;
+				},
+			);
+		});
+	});
+
+	it("超阈值但含大块已终态瞬态行：preflight 删减后成功 resume（不是 413）", async () => {
+		await withTempDataRoot(async (root) => {
+			const cwd = await seedDiskSession(root);
+			// 在真实 transcript 尾部追加一个大块「已终态 preparation set + delete」。
+			// JSONL 是 append-only：上游回放本会被 delete 抵消，故 preflight 删 set 语义等价。
+			const sessionsDir = join(cwd, "sessions");
+			const { readdir, appendFile, stat } = await import("node:fs/promises");
+			const sub = (await readdir(sessionsDir))[0]!;
+			const txDir = join(sessionsDir, sub);
+			// 选目录里最大的 .jsonl（可能有 legacy 残留文件），确保改到真实 transcript。
+			const txFiles = (await readdir(txDir)).filter((f) => f.endsWith(".jsonl"));
+			let txPath = join(txDir, txFiles[0]!);
+			for (const f of txFiles) {
+				const p = join(txDir, f);
+				if ((await stat(p)).size > (await stat(txPath).catch(() => ({ size: 0 }))).size) txPath = p;
+			}
+			const big = "X".repeat(70_000); // 超过 preflight 默认 minSavedBytes(64KB) 才会触发压缩
+			const key = "terminal-op";
+			await appendFile(
+				txPath,
+				JSON.stringify([{ kind: "value", op: "set", seq: 90001, namespace: "pi.op.preparation", key, value: { blob: big } }]) +
+					"\n" +
+					JSON.stringify([{ kind: "value", op: "delete", seq: 90002, namespace: "pi.op.preparation", key }]) +
+					"\n",
+				"utf8",
+			);
+			const sizeBefore = (await import("node:fs/promises")).stat(txPath).then((s) => s.size);
+			assert.ok((await sizeBefore) > 50_000, "fixture 原文件必须超阈值，否则测试无意义");
+			// 阈值 50KB：原文件（~70KB，含巨行）超限，删掉巨行后（~800）低于阈值。
+			const cfg = { ...baseConfig(root), maxResumeBytes: 50_000 };
+			const { factory, seen } = makeHarnessFactory();
+			const sm = new SessionManager([], "", undefined, factory, undefined, undefined, cfg);
+			const out = await sm.create("s1:t1", { userId: "u1" });
+			assert.equal(out.status, "resumed");
+			assert.equal(seen.length, 1);
+		});
+	});
+
+	it("默认阈值下正常会话仍可磁盘 resume（守卫不误伤小会话）", async () => {
+		await withTempDataRoot(async (root) => {
+			await seedDiskSession(root);
+			const { factory, seen } = makeHarnessFactory();
+			const sm = new SessionManager([], "", undefined, factory, undefined, undefined, baseConfig(root));
+			const out = await sm.create("s1:t1", { userId: "u1" });
+			assert.equal(out.status, "resumed");
+			assert.equal(out.resumedFrom, "disk");
+			assert.equal(seen.length, 1);
+		});
+	});
+});

@@ -47,6 +47,15 @@ export interface RuntimeConfig {
 	sweepIntervalMs: number;
 	sessionsMaxBytes: number;
 	sessionsMaxCount: number;
+	/**
+	 * 磁盘 resume 可接受的最大 transcript 字节数（OOM 止血，2026-11-29）。
+	 * 上游 JsonlStorage.openV4 整文件读入 + 逐行 parse，单个 345MB 会话会撑爆 V8 堆。
+	 * 超限抛 SessionTooLargeError → app.ts 映射 413，不读文件、不 parse。
+	 * 默认 180MB：生产实测 preflight 删瞬态巨行后 345MB→163MB，整文件 parse 峰值
+	 * 仅 344MB（安全），2.9s；180MB 留余量且远低于 OOM 崩溃线。**必须 --set-string**。
+	 * env PI_RUNTIME_MAX_RESUME_BYTES。可选：缺省走 DEFAULT_RUNTIME_CONFIG.maxResumeBytes。
+	 */
+	maxResumeBytes?: number;
 	compaction: CompactionConfig;
 	/**
 	 * 工具渐进加载开关（审计 P0-④）。off = 全量常驻、无 load_tools、无延迟索引块
@@ -149,12 +158,16 @@ export interface RuntimeConfig {
 	queueFreshnessMs?: number;
 }
 
+/** 默认 resume 体积上限；独立常量保证可选字段的调用点拿到确定的 number。 */
+export const DEFAULT_MAX_RESUME_BYTES = 180 * 1024 * 1024;
+
 export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
 	dataRoot: process.env.PI_RUNTIME_DATA_DIR ?? join(process.cwd(), ".pi-runtime-data"),
 	sessionTtlMs: 1_800_000,
 	sweepIntervalMs: 300_000,
 	sessionsMaxBytes: 3_221_225_472,
 	sessionsMaxCount: 200,
+	maxResumeBytes: DEFAULT_MAX_RESUME_BYTES,
 	// 与 vendor DEFAULT_COMPACTION_SETTINGS 同值：显式化以便配置面可见可调。
 	// targetRatio 0.7：触发点 = 有效窗口 70%（agnes 与 BYOK 两渠道口径拉齐，审计 P0-①）。
 	compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000, targetRatio: 0.7 },
@@ -199,6 +212,7 @@ export function loadRuntimeConfig(env: Record<string, string | undefined>): Runt
 		sweepIntervalMs: parsePositiveInt(env.PI_RUNTIME_SESSION_SWEEP_MS, d.sweepIntervalMs),
 		sessionsMaxBytes: parsePositiveInt(env.PI_RUNTIME_SESSIONS_MAX_BYTES, d.sessionsMaxBytes),
 		sessionsMaxCount: parsePositiveInt(env.PI_RUNTIME_SESSIONS_MAX_COUNT, d.sessionsMaxCount),
+		maxResumeBytes: parsePositiveInt(env.PI_RUNTIME_MAX_RESUME_BYTES, DEFAULT_MAX_RESUME_BYTES),
 		compaction: (() => {
 			const enabled = parseBool(env.PI_RUNTIME_COMPACTION_ENABLED, d.compaction.enabled);
 			const reserveTokens = parsePositiveInt(env.PI_RUNTIME_COMPACTION_RESERVE_TOKENS, d.compaction.reserveTokens);
