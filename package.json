@@ -19,6 +19,7 @@
     "verify-tool-tiering": "npx tsx scripts/verify-tool-tiering.ts",
     "verify-u-i2v-phase3": "npx tsx scripts/verify-u-i2v-phase3.ts",
     "verify-spec-figures": "npx tsx scripts/verify-spec-figures.ts",
+    "verify-reference-slot-docs": "npx tsx scripts/verify-reference-slot-docs.ts",
     "verify-claims": "npx tsx scripts/verify-claims.ts",
     "verify-links": "npx tsx scripts/verify-links.ts",
     "verify-thread-unify": "npx tsx apps/server/verify-thread-unify.ts",

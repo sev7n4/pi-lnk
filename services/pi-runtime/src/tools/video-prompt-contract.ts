@@ -8,10 +8,10 @@ import { readStringField } from "../hook-contract.js";
  * 解释这一帧，是低质运动提示词的头号根因。
  */
 export const VIDEO_MOTION_CONTRACT_REMINDER =
-	"【图生视频 prompt 契约】该 video 节点挂有参考图：参考图已定义外观，prompt 必须只描述运动——" +
-	"① 一个运镜（带方向与速度）② 一个主体主导动作 ③ 仅必要的环境次运动（发丝/反光/烟尘）" +
-	"④ 禁止项（变形/新增物体/崩坏）。检查当前 prompt 是否复述了静帧外观（如「毛发细节」「高精度渲染」），" +
-	"若是请在 propose 前用 upsert_media_node 更新该节点改写为纯运动描述。";
+	"【图生视频 prompt 契约】有参考时先写对象引用段：每行 名称(refKey)=职责，一槽一职，例如 角色A(I1)=身份锚点/场景C(I3)=定场/参考视频(V1)=运镜；" +
+	"(I1) 是画布 refKey，@I1 是侧栏芯片 key，不要混写，T1 不进视频模型。" +
+	"随后只写运动：① 一个运镜（方向与速度）② 一个主体主导动作 ③ 必要环境次运动 ④ 禁止项（变形/新增物体/崩坏）。" +
+	"检查 prompt 是否复述静帧外观，若是请在 propose 前用 upsert_media_node 改写为纯运动描述。";
 
 /** upsert_media_node 落成 video 节点时返回纠偏文本；其余形态一律 null（不猜）。 */
 export function videoContractReminder(args: unknown): string | null {

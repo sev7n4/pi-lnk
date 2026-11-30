@@ -23,3 +23,9 @@ test('纠偏文本 ≤300 字且含六段式索引与铁律', () => {
 	assert.match(VIDEO_MOTION_CONTRACT_REMINDER, /运镜/)
 	assert.match(VIDEO_MOTION_CONTRACT_REMINDER, /只描述运动|只写运动/)
 })
+
+test('纠偏文本明确对象引用段、canonical 短标签与 @I1 区分', () => {
+	assert.match(VIDEO_MOTION_CONTRACT_REMINDER, /对象引用段/)
+	assert.match(VIDEO_MOTION_CONTRACT_REMINDER, /\(I1\)/)
+	assert.match(VIDEO_MOTION_CONTRACT_REMINDER, /@I1/)
+})
