@@ -240,9 +240,15 @@ async function openConnectorSheet(cdp, cfg) {
   const state = await waitFor(cdp, `(() => {
     const sheet = document.querySelector('[data-testid="connector-sheet"]');
     if (!sheet) return 'false';
+    // 行渲染有异步 load 延迟（store.load() 网络往返）：必须等到出现行或空态/错误态
+    // 再判定，避免把「加载中」误判成「空目录」。
+    const hasRow = sheet.querySelectorAll('.connector-row').length > 0;
+    const hasEmpty = !!sheet.querySelector('.sheet-empty');
+    const hasError = !!sheet.querySelector('[data-testid="connector-action-error"]');
+    if (!hasRow && !hasEmpty && !hasError) return 'false';
     const r = sheet.getBoundingClientRect();
     return JSON.stringify({ visible: r.width > 0 && r.height > 0, w: Math.round(r.width), h: Math.round(r.height) });
-  })()`, 10000)
+  })()`, 15000)
   return JSON.parse(state)
 }
 

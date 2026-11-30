@@ -974,3 +974,45 @@ describe("extractPlanProposedEvent（propose_plan details.plan → plan_proposed
 		expect(extractPlanProposedEvent(toolEnd({ details: { plan: { summary: "s", steps: [] } } }))).toBeNull();
 	});
 });
+
+// 2026-11-30 生产实证回归（MCP 连接器 P0）：waiting_user 白名单必须透传 questions——
+// mcp_connector_write 确认卡靠它建可交互 question part；漏字段 ⇒ 前端只出 notice
+// ⇒ 用户无批准入口 ⇒ 120s 超时 denied（connector_audits decision=denied 实证）。
+describe("waiting_user questions 透传（2026-11-30 连接器确认卡）", () => {
+  it("waiting 带 questions → 原样投影（含 options）", () => {
+    const out = mapPiEventToUiEvent({
+      type: "waiting_user",
+      ts: 3,
+      data: {
+        status: "waiting",
+        toolName: "mcp_connector_write",
+        callId: "conn-1",
+        timeoutMs: 120000,
+        questions: [
+          {
+            id: "approve",
+            question: "确认执行 mcp__filesystem-demo__list_directory？",
+            options: [
+              { label: "确认执行（推荐）", value: "yes" },
+              { label: "取消", value: "no" },
+            ],
+          },
+        ],
+      },
+    } as never);
+    expect(out.type).toBe("waiting_user");
+    const data = (out as { data: { questions?: Array<{ id: string; options: unknown[] }> } }).data;
+    expect(data.questions).toHaveLength(1);
+    expect(data.questions?.[0].id).toBe("approve");
+    expect(data.questions?.[0].options).toHaveLength(2);
+  });
+
+  it("waiting 无 questions → 不携带 questions 字段（既有形状零变更）", () => {
+    const out = mapPiEventToUiEvent({
+      type: "waiting_user",
+      ts: 4,
+      data: { status: "waiting", toolName: "propose_plan", callId: "c2" },
+    } as never);
+    expect((out as { data: Record<string, unknown> }).data.questions).toBeUndefined();
+  });
+});
