@@ -21,8 +21,17 @@ export const useConnectorStore = defineStore('connectors', () => {
     return res.json() as Promise<T>
   }
 
+  /** nest 包络解包（与 admin-api unwrap 同族约定）：GET /api/connectors 返回 {code,message,data}，
+   *  2026-11-30 生产 CDP 实证：漏解包 ⇒ items 被赋成整个包络对象 ⇒ v-for 零行
+   *  ⇒ 面板恒显「暂无可用连接器」（用户视角连接器入口全断）。 */
+  function unwrapList(body: unknown): ConnectorSummary[] {
+    if (Array.isArray(body)) return body
+    const data = (body as { data?: unknown } | null)?.data
+    return Array.isArray(data) ? data : []
+  }
+
   async function load() {
-    items.value = await request<ConnectorSummary[]>('/connectors')
+    items.value = unwrapList(await request<unknown>('/connectors'))
   }
 
   async function grant(id: string, sessionId: string) {

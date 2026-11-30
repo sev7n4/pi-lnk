@@ -4872,19 +4872,37 @@ defineExpose({
         :title="`对话·${props.projectName ?? '未命名项目'}`"
         :show-scope="false"
       />
-      <!-- 连接器面板（mcp-connector Task 6）：「＋」菜单连接器行 → 此处原地渲染。
-           外层 v-if 与移动端对齐：打开才挂载 ⇒ load 只在真正需要时发请求（fix round 1）。 -->
-      <ConnectorSheet
-        v-if="connectorSheetOpen"
-        :open="true"
-        :session-id="props.sessionId"
-        @close="connectorSheetOpen = false"
-      />
+      <!-- 连接器面板（mcp-connector Task 6）：「＋」菜单连接器行 → 悬浮卡。
+           外层 v-if 与移动端对齐：打开才挂载 ⇒ load 只在真正需要时发请求（fix round 1）。
+           2026-11-30 生产 CDP 实证（PC UX 缺陷）：原「无定位内联渲染」被 composer 弹性行
+           挤成 123px 宽 ⇒ 行内容不可读。改 rail 内锚定浮卡（skill-sheet-card 同族：
+           neo-popover 表面 + --lnk-* 令牌，禁新增裸色值）。 -->
+      <div v-if="connectorSheetOpen" class="connector-sheet-card neo-popover" data-testid="connector-sheet-card">
+        <ConnectorSheet
+          :open="true"
+          :session-id="props.sessionId"
+          @close="connectorSheetOpen = false"
+        />
+      </div>
     </div>
   </aside>
 </template>
 
 <style scoped>
+/* 连接器悬浮卡（skill-sheet-card 同族）：rail 内右下锚定，避免被 composer 弹性行挤压。 */
+.connector-sheet-card {
+  position: absolute;
+  right: 12px;
+  bottom: 112px;
+  z-index: 40;
+  width: min(340px, calc(100% - 24px));
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+}
+
 .agent-side-rail {
   position: relative;
   background: var(--lnk-surface-canvas);
