@@ -47,6 +47,31 @@ describe("archive-large-sessions", () => {
 		assert.ok(out[0]!.path.endsWith("transcript.jsonl"));
 	});
 
+	it("collectCandidates：嵌套 transcript（<key>/sessions/<inner>/x.jsonl）必须被扫到（生产实测两层深）", () => {
+		const root = join(TEST_ROOT, `c1n-${Math.random().toString(36).slice(2, 8)}`);
+		const inner = join(root, "sess-a", "sessions", "--data-sessions-sess-a--");
+		mkdirSync(inner, { recursive: true });
+		writeFileSync(join(inner, "2026-11-28T08-34-31-399Z_x.jsonl"), "x".repeat(70_000));
+		const out = collectCandidates(root, 50_000);
+		assert.equal(out.length, 1);
+		assert.equal(out[0]!.sessionKey, "sess-a");
+		assert.ok(out[0]!.path.endsWith(".jsonl"));
+		assert.ok(out[0]!.bytes > 50_000);
+	});
+
+	it("collectCandidates：archive 目录自身跳过（不回收已归档 .bak）", () => {
+		const root = join(TEST_ROOT, `c1a-${Math.random().toString(36).slice(2, 8)}`);
+		mkdirSync(join(root, "sess-a", "sessions"), { recursive: true });
+		writeFileSync(join(root, "sess-a", "sessions", "t.jsonl"), "x".repeat(70_000));
+		mkdirSync(join(root, "archive", "sess-a"), { recursive: true });
+		writeFileSync(join(root, "archive", "sess-a", "t.jsonl.2026.bak"), "x".repeat(70_000));
+		mkdirSync(join(root, "archive", "other"), { recursive: true });
+		writeFileSync(join(root, "archive", "other", "raw.jsonl"), "x".repeat(70_000));
+		const out = collectCandidates(root, 50_000);
+		assert.equal(out.length, 1);
+		assert.equal(out[0]!.sessionKey, "sess-a");
+	});
+
 	it("dry-run 零副作用：不产生 .bak / archive / 改文件", async () => {
 		const root = join(TEST_ROOT, `c2-${Math.random().toString(36).slice(2, 8)}`);
 		const dir = makeGiantSession(root, "sess-a");
