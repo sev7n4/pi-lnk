@@ -996,7 +996,11 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
       // replay 原本不建卡 ⇒ reconcile 安全网把卡补到整轮末尾（question 沉底 idx84，
       // 正文与产物卡之后）。live 的 ask_user 事件与此 upsert 同 id（question:${callId}），
       // 两路收敛不重复；resolved 分支既有逻辑原位翻终态。
-      if (d.toolName === 'ask_user' && d.callId) {
+      // 2026-11-30 生产实证（MCP 连接器）：泛化到「任何携带题面的等待」——
+      // mcp_connector_write 确认卡此前落到非交互 notice ⇒ 用户无批准入口 ⇒ 120s 超时
+      // denied（connector_audits decision=denied 实证）。runtime 现随 waiting_user
+      // 下发 questions，前端按 callId 建可交互卡，与 ask_user 同一渲染通道。
+      if ((d.toolName === 'ask_user' || (Array.isArray(d.questions) && d.questions.length > 0)) && d.callId) {
         const qid = `question:${d.callId}`
         const existingQ = timeline.parts.find(
           (p): p is Extract<TimelinePart, { kind: 'question' }> =>
