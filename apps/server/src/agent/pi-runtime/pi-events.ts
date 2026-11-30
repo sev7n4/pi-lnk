@@ -209,6 +209,9 @@ export function mapPiEventToUiEvent(event: PiRuntimeEvent): UiEvent | null {
 		case "waiting_user": {
 			// 阻塞等待可见化（2026-10-01）：透传给前端做状态行/确认提示。
 			// 不走 default 的 `pi_` 前缀——前端按 type 分支消费，加前缀会被静默丢弃。
+			// 2026-11-30 生产实证（MCP 连接器 P0）：questions 必须透传——
+			// mcp_connector_write 确认卡靠它建可交互 question part；白名单漏字段
+			// ⇒ 前端只出 notice ⇒ 用户无批准入口 ⇒ 120s 超时 denied。
 			const d = event.data as {
 				status?: string;
 				toolName?: string;
@@ -216,6 +219,12 @@ export function mapPiEventToUiEvent(event: PiRuntimeEvent): UiEvent | null {
 				timeoutMs?: number;
 				nodeId?: string;
 				reason?: string;
+				questions?: Array<{
+					id: string;
+					question: string;
+					options?: { label: string; value: string }[];
+					multiSelect?: boolean;
+				}>;
 			};
 			return ui("waiting_user", {
 				status: d.status === "resolved" ? "resolved" : "waiting",
@@ -224,6 +233,16 @@ export function mapPiEventToUiEvent(event: PiRuntimeEvent): UiEvent | null {
 				timeoutMs: d.timeoutMs,
 				nodeId: d.nodeId,
 				reason: d.reason,
+				...(Array.isArray(d.questions) && d.questions.length > 0
+					? {
+							questions: d.questions.map((q) => ({
+								id: q.id,
+								question: q.question,
+								options: (q.options ?? []).map((o) => ({ label: o.label, value: o.value })),
+								...(q.multiSelect ? { multiSelect: q.multiSelect } : {}),
+							})),
+						}
+					: {}),
 			});
 		}
 		case "node_status": {
