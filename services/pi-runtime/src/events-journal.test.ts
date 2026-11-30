@@ -127,3 +127,74 @@ describe("events-journal", () => {
 		assert.ok(raw.includes("\"seq\":3"));
 	});
 });
+
+// ── journal 有界化 / 轮转（spec 2026-11-29-session-lifecycle-cleanup-design §2）──
+describe("events-journal 有界化/轮转", () => {
+	let dir: string;
+	let cleanup: string[] = [];
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "ejournal-rot-"));
+		cleanup.push(dir);
+	});
+
+	afterEach(() => {
+		for (const d of cleanup) rmSync(d, { recursive: true, force: true });
+		cleanup = [];
+	});
+
+	const rotEv = (seq: number, fill = 200) =>
+		({ type: "turn_end", seq, id: `r${seq}`, payload: { blob: "x".repeat(fill) } }) as never;
+
+	it("超限触发轮转：文件 ≤ maxBytes + 单条余量，尾部记录保留", async () => {
+		const maxBytes = 4_000;
+		const j = await EventJournal.open(dir, { maxBytes });
+		for (let seq = 0; seq < 50; seq++) j.append({ seq, event: rotEv(seq) });
+		await j.flush();
+		const size = (await import("node:fs")).statSync(journalPath(dir)).size;
+		assert.ok(size <= maxBytes + 600, `size=${size} 应 ≤ ${maxBytes + 600}`);
+		await j.close();
+
+		// 尾部记录保留且 seq 游标连续：最大 seq 仍可恢复
+		const recs = await readJournal(dir);
+		assert.ok(recs.length > 0);
+		assert.equal(recoverNextSeq(recs), 50);
+		const seqs = recs.map((r) => r.seq);
+		assert.equal(Math.max(...seqs), 49, "最新 seq 必须在轮转后仍可读");
+	});
+
+	it("轮转后可继续 append 且 flush 正常", async () => {
+		const j = await EventJournal.open(dir, { maxBytes: 3_000 });
+		for (let seq = 0; seq < 30; seq++) j.append({ seq, event: rotEv(seq) });
+		await j.flush();
+		j.append({ seq: 30, event: rotEv(30) });
+		await j.flush();
+		await j.close();
+		const recs = await readJournal(dir);
+		assert.equal(recoverNextSeq(recs), 31);
+	});
+
+	it("maxBytes=0 关闭轮转：文件原样增长", async () => {
+		const j = await EventJournal.open(dir, { maxBytes: 0 });
+		for (let seq = 0; seq < 40; seq++) j.append({ seq, event: rotEv(seq) });
+		await j.flush();
+		await j.close();
+		const size = (await import("node:fs")).statSync(journalPath(dir)).size;
+		assert.ok(size > 40 * 240, `size=${size} 未轮转应持续增长`);
+		const recs = await readJournal(dir);
+		assert.equal(recs.length, 40);
+	});
+
+	it("预置超大存量文件：open 后首次 flush 即轮转收敛", async () => {
+		const big = rotEv(999, 8_000);
+		writeFileSync(journalPath(dir), JSON.stringify({ seq: 0, event: rotEv(0) }) + "\n" + JSON.stringify({ seq: 999, event: big }) + "\n");
+		const j = await EventJournal.open(dir, { maxBytes: 2_000 });
+		j.append({ seq: 1000, event: rotEv(1000) });
+		await j.flush();
+		await j.close();
+		const size = (await import("node:fs")).statSync(journalPath(dir)).size;
+		assert.ok(size <= 4_600, `size=${size} 存量巨文件应在首次 flush 收敛`);
+		const recs = await readJournal(dir);
+		assert.equal(recoverNextSeq(recs), 1001, "游标连续");
+	});
+});
