@@ -2697,6 +2697,17 @@ function handleEvent(event: { type: string; data: unknown }) {
         reason?: string
         /** 服务端 dispatchWaitingUser 透传的标题（resolved 时一并喂给时间线层） */
         title?: string
+        /**
+         * 2026-11-30（#1045）：任何携带题面的等待（mcp_connector_write 确认等）经
+         * pi-events 投影下发 questions——必须透传给 trackWaitingUser，否则时间线
+         * reducer 收不到题面 ⇒ 可交互确认卡不渲染 ⇒ 120s 超时 denied（生产实证）。
+         */
+        questions?: Array<{
+          id: string
+          question: string
+          options: { label: string; value: string }[]
+          multiSelect?: boolean
+        }>
       }
       if (d.status === 'resolved' || !d.toolName) {
         // ⭐ 2026-10-17 生产复测发现（PR #449 伴生）：resolved 只清状态行位、没喂时间线，
@@ -2731,6 +2742,7 @@ function handleEvent(event: { type: string; data: unknown }) {
           callId: d.callId,
           timeoutMs: d.timeoutMs,
           reason: d.reason,
+          questions: d.questions,
         })
       }
       break

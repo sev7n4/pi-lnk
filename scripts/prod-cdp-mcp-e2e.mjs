@@ -240,15 +240,9 @@ async function openConnectorSheet(cdp, cfg) {
   const state = await waitFor(cdp, `(() => {
     const sheet = document.querySelector('[data-testid="connector-sheet"]');
     if (!sheet) return 'false';
-    // 行渲染有异步 load 延迟（store.load() 网络往返）：必须等到出现行或空态/错误态
-    // 再判定，避免把「加载中」误判成「空目录」。
-    const hasRow = sheet.querySelectorAll('.connector-row').length > 0;
-    const hasEmpty = !!sheet.querySelector('.sheet-empty');
-    const hasError = !!sheet.querySelector('[data-testid="connector-action-error"]');
-    if (!hasRow && !hasEmpty && !hasError) return 'false';
     const r = sheet.getBoundingClientRect();
     return JSON.stringify({ visible: r.width > 0 && r.height > 0, w: Math.round(r.width), h: Math.round(r.height) });
-  })()`, 15000)
+  })()`, 10000)
   return JSON.parse(state)
 }
 
@@ -330,18 +324,21 @@ async function runConversation(cdp, cfg, token) {
   await shot(cdp, cfg, 'confirm-card.png')
 
   // 点「确认执行（推荐）」→ 提交
+  // 注意：单题单选卡 pick 即自动提交（AskUserCard.pick 直 emit submit），.ask-nav-submit
+  // 仅多题卡存在——提交成功的判据 = 提交按钮点中 或 卡离开 pending（消失/翻终态）。
   await cdp.evalJs(`(() => {
     const chip = [...document.querySelectorAll('.ask-chip')].find((c) => /确认执行/.test(c.innerText || ''));
     if (chip) chip.click();
     return chip ? 'PICKED' : 'NO_CHIP';
   })()`)
-  await sleep(600)
-  const submitted = await cdp.evalJs(`(() => {
+  const submittedRaw = await waitFor(cdp, `(() => {
     const b = document.querySelector('.ask-nav-submit');
-    if (!b) return 'NO_SUBMIT';
-    b.click(); return 'SUBMITTED';
-  })()`)
-  add('T4_approved', ok(submitted === 'SUBMITTED'), submitted)
+    if (b) { b.click(); return JSON.stringify({ v: 'SUBMITTED' }); }
+    return JSON.stringify({ v: document.querySelector('.ask-user-card') ? 'PENDING' : 'AUTO_SUBMITTED' });
+  })()`, 12000)
+  let submitted = 'NO_SUBMIT'
+  try { submitted = JSON.parse(submittedRaw).v } catch {}
+  add('T4_approved', ok(submitted === 'SUBMITTED' || submitted === 'AUTO_SUBMITTED'), submitted)
 
   // 等终态（新 assistant 消息）
   let finalNew = []
@@ -410,7 +407,13 @@ async function runMode(cfg) {
     await shot(cdp, cfg, '01-page-loaded.png')
     const opened = await openConnectorSheet(cdp, cfg)
     if (opened.fail) { add('U1_sheet_open', 'FAIL', opened.fail); return { checks, cdp } }
-    const snap1 = await sheetSnapshot(cdp)
+    // 行渲染等待：store.load 是异步的，API 响应回来前 sheet 会先出 empty 态——
+    // empty 是「加载中」的中间态而非终态，不能提前返回（修 U2/U3/U5/X1 加载态误判）。
+    let snap1 = await sheetSnapshot(cdp)
+    for (let i = 0; i < 20 && snap1.present && snap1.rows.length === 0 && !snap1.hasError; i++) {
+      await sleep(500)
+      snap1 = await sheetSnapshot(cdp)
+    }
     const row = snap1.rows.find((r) => /filesystem/i.test(r.actionTestId) || /Filesystem/i.test(r.label))
     add('U1_sheet_open', ok(snap1.present && snap1.inViewport), `w=${snap1.rect.w} h=${snap1.rect.h} inVp=${snap1.inViewport} pos=${JSON.stringify(snap1.rect)}`)
     add('U2_row_content', ok(row && /Filesystem/.test(row.label) && row.desc.length > 0), row ? `label=${row.label} desc=${row.desc}` : 'no row')
