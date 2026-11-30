@@ -1,6 +1,6 @@
 ---
 name: drama-qc-review
-version: "0.1.2"
+version: "0.2.0"
 description: 短剧/漫剧审片与一致性审计。当用户要求审片、质检、检查角色或风格漂移、跨集一致性核对、交付前复核、找哪几镜要重做，或提到审片、QC、质检报告、一致性、漂移、返工时使用。只做审查与派发修复；不重新生成、不改剧本。
 ---
 
@@ -34,6 +34,18 @@ description: 短剧/漫剧审片与一致性审计。当用户要求审片、质
 | L2 场景内 | 180° 轴线（双方视线是否对视）、视线匹配、屏幕方向、Match on Action、道具开合/位置状态、光向一致 | 镜头表的 Blocking 与连续性锚点列 |
 | L3 集内 | 情绪曲线是否按剧本落点、钩子强度、反转类型是否连着同类、镜号覆盖是否齐（有无漏镜） | 剧本分集梗概、镜头表 |
 | L4 跨集 | 角色是否逐集漂移、风格是否从 A 滑到 B、世界观规则是否被破坏、资产是否被重复生成成多份 | IP bible、各集基准图对比 |
+
+### L0 引用槽位契约（机器硬门，先于 L1–L4）
+
+视频节点提案前由 `proposeGeneration` 做确定性机检；它不是审美评分，失败时节点不进入 `pending_confirm`：
+
+| reason | 含义 | 派发 |
+|---|---|---|
+| `invalid_ref_slots` | 孤儿 refKey / 槽位类型错配 / `T1` 冒充视频引用 / 裸 `@I1` 或 `角色A@I1` | 回 drama-motion-video 或 drama-storyboard 修 prompt 与连线 |
+| `missing_object_slot_section` | 声称了槽位却没有对象引用段，或对象引用段缺职责 | 回 drama-motion-video 补 `对象名(refKey)=职责` |
+| `invalid_mode_or_capability` | refs 数量不足以支撑 `first_last_frame` / `reference_to_video` | 回 drama-motion-video 补参考或切模式；模型能力由 adapter/preflight 继续 fail-closed |
+
+L0 只能证明「引用接线与 prompt 一致」，不能证明脸没漂移；身份 / 光向 / 道具状态仍按 L1–L4 人工审片。
 
 **平台读能力**（2026-10-06 起读类工具默认不在工具列表，**开工前先 tool_search 搜「画布」加载**）：概览工具给节点清单；节点详情工具给单节点 data（含 prompt / status / 模型）；布局工具给 **nodes + groups + edges（source/target 节点 id 对）** → **引用关系（哪个分镜挂了哪张资产图）可直接审计**，错连还能用 edge id 走 `remove_edges` 修正；`update_node` 可改标题与模型芯片。
 
@@ -99,6 +111,7 @@ description: 短剧/漫剧审片与一致性审计。当用户要求审片、质
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.2.0** (2026-12-01)：**L0 引用槽位契约映射**——登记 `invalid_ref_slots` / `missing_object_slot_section` / `invalid_mode_or_capability` 三类机器硬拒与派发目标；明确 L0 不替代 L1–L4 人工审片。
 - **0.1.2** (2026-10-06)：**点名撤改**（配套 pi-runtime 工具分层：读类诊断工具下沉延迟集）——「平台读能力」段不再写读工具名，改为「先 tool_search 搜『画布』加载」；changelog 里的旧工具名一并改为能力描述，防止模型直调未加载工具。
 - **0.1.1** (2026-09-29)：**读能力订正**（回 origin/master 核实，PR #71 已合并）——布局读工具现返回 **edges（source/target id 对）**，引用关系可直接审计、错连可用 `remove_edges` 修正；`update_node` 可改标题与模型芯片。
 - **0.1.0** (2026-09-29)：初版。综合社区审片实践，为短剧/漫剧调优：

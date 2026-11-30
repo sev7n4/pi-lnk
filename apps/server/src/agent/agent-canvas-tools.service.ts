@@ -24,6 +24,7 @@ import {
   resolveDuplicateSourceIds,
   resolveNodeRefs,
   resolveCanonicalVideoRequest,
+  validateVideoPromptSlotContract,
   summarizePromptCompletion,
   validateWorkflow,
   GROUP_COLOR_KEYS,
@@ -396,8 +397,18 @@ export function validateGenerationParams(input: {
       continue
     }
     if (key === 'videoMode') {
-      if (value !== 'text_to_video' && value !== 'image_to_video') {
-        return { ok: false, reason: 'videoMode must be text_to_video|image_to_video', allowed }
+      const videoModes = [
+        'text_to_video',
+        'image_to_video',
+        'first_last_frame',
+        'reference_to_video',
+      ]
+      if (typeof value !== 'string' || !videoModes.includes(value)) {
+        return {
+          ok: false,
+          reason: `videoMode must be one of ${videoModes.join('|')}`,
+          allowed,
+        }
       }
       data.videoMode = value
       applied.push(key)
@@ -1389,6 +1400,11 @@ export class AgentCanvasToolsService {
       }
     | { confirmed: false; reason: 'missing_refs'; message: string }
     | {
+        confirmed: false
+        reason: 'invalid_ref_slots' | 'missing_object_slot_section' | 'invalid_mode_or_capability'
+        message: string
+      }
+    | {
         /** P1-D（spec 2026-11-02-p1d-approval-tiering-design §3.2）：tier=auto 直达。 */
         nodeId: string
         status: 'generating'
@@ -1422,6 +1438,36 @@ export class AgentCanvasToolsService {
           message:
             '参考图未绑定成功，请重试 apply_sidebar_attachments（只传 node_ids 与 mentioned_keys），或请用户在画布上手动添加参考图',
         }
+      }
+    }
+
+    // 引用槽位 QA 硬门（spec 2026-12-01-reference-slot-prompt-design R1-R6）：
+    // 只认 resolveNodeRefs 产出的 refKey 与 prompt 中的槽位声明，不做语义/画质评分。
+    if (node.type === 'video') {
+      const refs = resolveNodeRefs({
+        targetNodeId: node.id,
+        targetType: String(node.type),
+        nodes: canvas.nodes,
+        edges: canvas.edges,
+        localRefs: (node.data?.localRefs as LocalRefBinding[] | undefined) ?? [],
+        refOrder: (node.data?.refOrder as string[]) ?? [],
+      })
+        .filter((r) => !r.stale)
+        .map((r) => ({
+          refKey: r.refKey,
+          mediaType: r.mediaType,
+          label: r.label,
+          text: r.payload.text,
+          url: r.payload.url,
+        }))
+
+      const verdict = validateVideoPromptSlotContract({
+        prompt,
+        refs,
+        videoMode: typeof node.data?.videoMode === 'string' ? node.data.videoMode : undefined,
+      })
+      if (!verdict.ok && verdict.reason && verdict.message) {
+        return { confirmed: false, reason: verdict.reason, message: verdict.message }
       }
     }
 

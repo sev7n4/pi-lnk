@@ -313,7 +313,7 @@ export function createCanvasWriteTools(
 				video_duration: Type.Optional(Type.Number({ description: "video node: seconds (clamped to the model capability range)" })),
 				video_generate_audio: Type.Optional(Type.Boolean({ description: "video node: generate an audio track" })),
 				video_mode: Type.Optional(
-					Type.String({ description: "video node: text_to_video | image_to_video (derive from whether refs exist)" }),
+					Type.String({ description: "video node: text_to_video | image_to_video | first_last_frame | reference_to_video. first_last_frame needs two image refs; reference_to_video needs a model with reference support and at least one image/video/audio ref" }),
 				),
 				seed: Type.Optional(Type.Number({ description: "video node: integer seed for reproducibility" })),
 				negative_prompt: Type.Optional(Type.String({ description: "video node: what to avoid" })),

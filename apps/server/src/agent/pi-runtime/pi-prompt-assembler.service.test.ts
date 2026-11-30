@@ -507,10 +507,10 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 	// 全组合 3085→3111（余量 115→89）；todoTools 组合 3171→3197 逼近硬线，故正文压到 25 字符，
 	// 其余信号词（核对/联网查资料）移至 spawn_subagent description（L1，不占 prompt-registry 预算）。
 	const BASELINE: Record<string, number> = {
-		core: 719,
-		"core+writeTools": 2720,
-		"core+genTools": 1110,
-		"core+writeTools+genTools": 3111,
+		core: 752,
+		"core+writeTools": 2786,
+		"core+genTools": 1143,
+		"core+writeTools+genTools": 3177,
 	};
 
 	it("长度基线锁：四组合静态段长度与预算余量（规则正文改动 ⇒ 红灯）", () => {
@@ -541,9 +541,12 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 		// 第 19 条原把「对齐」并入 grid/along_edges（模型据此只会用 grid ⇒ 用户要左对齐却拿到网格重排），
 		// 现拆出 align/distribute 判据；初版 Δ=+44 ⇒ 最紧组合 3198（余量 2，几乎触线）⇒ 压到 Δ=+17：
 		// 3068→3085（余量 132→115），最紧组合 3154→3171（余量 46→29）。抬预算仍属人工决策，本次未抬。
+		// 2026-12-01 引用槽位契约：sidebar/media 规则各加一条 @I1/(I1) 消歧短句（每条 +33 字符）：
+		// core 719→752、core+writeTools 2720→2786、core+genTools 1110→1143、
+		// 全组合 3111→3177（余量 89→23）；短句已压到不撞 3200 硬线。
 		// **本断言不做"余量必须为正"的门禁**——那是 `prompt-lint` 的 L6 职责，
 		// 且抬预算属人工决策；这里只如实锁住实测值，避免文档/基线与实跑漂移。
-		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(89);
+		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(23);
 	});
 
 	// ── case 1：no_gen_claim.gen / .nogen 互斥（§8.1 表格 #1）──────────────

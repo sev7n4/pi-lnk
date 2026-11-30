@@ -84,6 +84,20 @@ describe('validateGenerationParams', () => {
     })
   })
 
+  it('videoMode 接受四种模式并写入 node.data', () => {
+    for (const mode of [
+      'text_to_video',
+      'image_to_video',
+      'first_last_frame',
+      'reference_to_video',
+    ] as const) {
+      const r = validateGenerationParams({ params: { videoMode: mode }, node: videoNode })
+      expect(r.ok).toBe(true)
+      if (!r.ok) continue
+      expect(r.data).toMatchObject({ videoMode: mode })
+    }
+  })
+
   it('video duration 非正数 / 非数字即拒', () => {
     for (const bad of [0, -3, '8']) {
       const r = validateGenerationParams({
