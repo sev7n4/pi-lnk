@@ -18,9 +18,11 @@ const store = useConnectorStore()
 const busyId = ref<string | null>(null)
 const errorText = ref('')
 // M4：初次加载失败必须行内报错（复用 errorText 通道），不得伪装成空目录。
+// #1046：load 带当前会话 id——grant/revoke 是会话级操作，状态展示必须同维度，
+// 否则其它会话的 grant 会污染本会话面板（显示停用且无法启用）。
 onMounted(async () => {
   try {
-    await store.load()
+    await store.load(props.sessionId)
   } catch (err) {
     errorText.value = err instanceof Error && err.message ? err.message : '连接器列表加载失败，请稍后再试'
   }
