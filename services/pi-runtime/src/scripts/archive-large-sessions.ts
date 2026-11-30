@@ -38,36 +38,46 @@ function parseArgs(argv: string[]): { apply: boolean; root: string; minBytes: nu
 	return { apply, root, minBytes };
 }
 
-/** 收集候选：会话目录内 > minBytes 的 transcript jsonl（跳过 journal/bak/中间产物）。 */
+/**
+ * 收集候选：递归扫描会话目录内 > minBytes 的 transcript jsonl
+ * （transcript 实际嵌套在 `<key>/sessions/<inner>/....jsonl`，生产实证两层深，
+ * 单层扫描会漏掉全部候选——2026-11-30 生产 dry-run 实测修正）。
+ * 跳过 journal/bak/中间产物与 archive 目录本身。
+ */
 export function collectCandidates(root: string, minBytes: number): Candidate[] {
 	const out: Candidate[] = [];
-	let entries: string[] = [];
-	try {
-		entries = readdirSync(root);
-	} catch {
-		return out;
-	}
-	for (const key of entries) {
-		const dir = join(root, key);
-		let files: string[] = [];
+	const walk = (dir: string, depth: number, key: string): void => {
+		if (depth > 4 || key === "archive") return;
+		let entries: string[] = [];
 		try {
-			if (!statSync(dir).isDirectory()) continue;
-			files = readdirSync(dir);
+			entries = readdirSync(dir);
 		} catch {
-			continue;
+			return;
 		}
-		for (const f of files) {
-			if (!f.endsWith(".jsonl")) continue;
-			if (f === "events.jsonl" || f.endsWith(".bak") || f.endsWith(".preflight") || f.endsWith(".tmp")) continue;
-			const p = join(dir, f);
+		for (const name of entries) {
+			const p = join(dir, name);
+			let st;
 			try {
-				const st = statSync(p);
-				if (st.isFile() && st.size > minBytes) out.push({ path: p, bytes: st.size, sessionKey: key });
+				st = statSync(p);
 			} catch {
 				continue;
 			}
+			if (st.isDirectory()) {
+				walk(p, depth + 1, key);
+				continue;
+			}
+			if (!name.endsWith(".jsonl")) continue;
+			if (name === "events.jsonl" || name.endsWith(".bak") || name.endsWith(".preflight") || name.endsWith(".tmp")) continue;
+			if (st.isFile() && st.size > minBytes) out.push({ path: p, bytes: st.size, sessionKey: key });
 		}
+	};
+	let roots: string[] = [];
+	try {
+		roots = readdirSync(root);
+	} catch {
+		return out;
 	}
+	for (const key of roots) walk(join(root, key), 0, key);
 	return out.sort((a, b) => b.bytes - a.bytes);
 }
 
