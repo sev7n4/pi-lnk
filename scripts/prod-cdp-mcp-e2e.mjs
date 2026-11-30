@@ -77,7 +77,13 @@ async function apiJson(base, token, path, method = 'GET', body) {
 // ---------------------------------------------------------------- chrome ----
 
 async function launchChrome(cfg) {
-  const profile = `/tmp/lnkpi-mcp-chrome-${cfg.mode}`
+  const api = `http://127.0.0.1:${cfg.cdpPort}`
+  // 残留实例自清理：上一轮 FATAL 退出可能留下 Chrome 占端口（Browser.close 不达）。
+  try {
+    await fetch(api + '/json/close-browser', { method: 'PUT' })
+    await sleep(1500)
+  } catch {}
+  const profile = `/tmp/lnkpi-mcp-chrome-${cfg.mode}-${Date.now()}`
   const child = spawn(CHROME_BIN, [
     '--headless=new', '--no-sandbox', '--disable-gpu',
     `--remote-debugging-port=${cfg.cdpPort}`,
@@ -86,7 +92,6 @@ async function launchChrome(cfg) {
     'about:blank',
   ], { stdio: 'ignore', detached: true })
   child.unref()
-  const api = `http://127.0.0.1:${cfg.cdpPort}`
   for (let i = 0; i < 20; i++) {
     try { await (await fetch(api + '/json/version')).json(); return api } catch { await sleep(500) }
   }
@@ -435,9 +440,10 @@ async function runMode(cfg) {
       return JSON.stringify({ text: b.innerText, w: Math.round(r.width) });
     })()`, 15000))
     add('G2_status_ready_ui', ok(readyRow && typeof readyRow === 'object' && /停用/.test(readyRow.text)), JSON.stringify(readyRow))
-    // 服务端回流
+    // 服务端回流（注意：用户态 GET /api/connectors 返回裸数组，非 nest 包络）
     const listR = await apiJson(cfg.base, token, '/api/connectors')
-    const fsDemo = (listR.json?.data ?? []).find((x) => x.id === 'filesystem-demo')
+    const connectorList = Array.isArray(listR.json) ? listR.json : Array.isArray(listR.json?.data) ? listR.json.data : []
+    const fsDemo = connectorList.find((x) => x.id === 'filesystem-demo')
     add('G3_status_ready_api', ok(fsDemo?.status === 'ready' && fsDemo?.toolCount > 0), JSON.stringify(fsDemo ?? listR.text.slice(0, 120)))
     await shot(cdp, cfg, '03-connector-sheet-ready.png')
 
@@ -466,7 +472,8 @@ async function runMode(cfg) {
       })()`, 15000))
       add('R1_revoke_ui', ok(revoked === 'CLICKED' && backRow && typeof backRow === 'object' && /启用/.test(backRow.text)), `${revoked} ${JSON.stringify(backRow)}`)
       const listR2 = await apiJson(cfg.base, token, '/api/connectors')
-      const fsDemo2 = (listR2.json?.data ?? []).find((x) => x.id === 'filesystem-demo')
+      const connectorList2 = Array.isArray(listR2.json) ? listR2.json : Array.isArray(listR2.json?.data) ? listR2.json.data : []
+      const fsDemo2 = connectorList2.find((x) => x.id === 'filesystem-demo')
       add('R2_status_available_api', ok(fsDemo2?.status === 'available'), JSON.stringify(fsDemo2 ?? listR2.text.slice(0, 100)))
     } else {
       add('R1_revoke_ui', 'FAIL', 'sheet reopen failed: ' + JSON.stringify(reOpened).slice(0, 80))

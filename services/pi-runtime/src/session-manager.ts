@@ -167,6 +167,16 @@ export interface WaitingUserData {
 	nodeId?: string;
 	/** resolved 的原因（answered / timeout / aborted）；waiting 时省略。 */
 	reason?: "answered" | "timeout" | "aborted";
+	/**
+	 * 题面透传（2026-11-30 生产实证）：mcp_connector_write 等非 ask_user 工具的确认卡。
+	 * waiting 时携带 ⇒ 前端按 callId 建可交互 question part；省略 ⇒ 保持 notice 兜底。
+	 */
+	questions?: Array<{
+		id: string;
+		question: string;
+		options: { label: string; value: string }[];
+		multiSelect?: boolean;
+	}>;
 }
 
 /** `node_status` 事件载荷：单个画布媒体节点的生成状态迁移（宿主侧合成）。

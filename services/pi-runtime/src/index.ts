@@ -53,9 +53,27 @@ const metrics = new Metrics();
 // 拿它反推「等待中」在本语义下恒不成立 → 整段等待期显示「生成回复中 · Ns」= 用户看到的卡死。
 // 派发按画布会话 id 定位会话（registry 键同域）；命中 0 个会话静默（会话可能在别的实例）。
 const registry = new PendingToolRegistry({
-	onWaitStart: ({ sessionId, callId, toolName, timeoutMs, meta }) => {
+	onWaitStart: ({ sessionId, callId, toolName, timeoutMs, meta, questions }) => {
 		const nodeId = typeof meta?.nodeId === "string" ? meta.nodeId : undefined;
-		manager.dispatchWaitingUser(sessionId, { status: "waiting", toolName, callId, timeoutMs, nodeId });
+		// 题面透传（2026-11-30 生产实证）：mcp_connector_write 确认卡依赖 waiting_user
+		// 携带 questions，前端才能渲染可交互卡（此前只下发 nodeId ⇒ 前端仅 notice 兜底，
+		// 用户无批准入口 ⇒ 120s 超时 denied）。spread 透传（保留 ask_user 的 multiSelect）。
+		const qs = Array.isArray(questions)
+			? questions.map((q) => ({
+					id: q.id,
+					question: q.question,
+					options: (q.options ?? []).map((o) => ({ label: o.label, value: o.value })),
+					...("multiSelect" in q && (q as { multiSelect?: boolean }).multiSelect ? { multiSelect: true } : {}),
+				}))
+			: undefined;
+		manager.dispatchWaitingUser(sessionId, {
+			status: "waiting",
+			toolName,
+			callId,
+			timeoutMs,
+			...(nodeId ? { nodeId } : {}),
+			...(qs && qs.length > 0 ? { questions: qs } : {}),
+		});
 	},
 	onSettled: ({ sessionId, callId, toolName, status }) => {
 		manager.dispatchWaitingUser(sessionId, { status: "resolved", toolName, callId, reason: status });

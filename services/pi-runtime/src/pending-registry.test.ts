@@ -134,9 +134,28 @@ describe("PendingToolRegistry 等待生命周期回调", () => {
 			onWaitStart: (info) => seen.push({ phase: "start", ...info }),
 		});
 		void reg.waitForUser("s1", "c1", "propose_generation", 60_000, { nodeId: "node-7" });
-		// 关键：还没 answer/超时，start 回调已经到了
+		// 关键：还没 answer/超时，start 回调已经到了。
+		// 2026-11-30：onWaitStart 透出 questions（无题面时为 undefined）。
 		assert.deepEqual(seen, [
-			{ phase: "start", sessionId: "s1", callId: "c1", toolName: "propose_generation", timeoutMs: 60_000, meta: { nodeId: "node-7" } },
+			{ phase: "start", sessionId: "s1", callId: "c1", toolName: "propose_generation", timeoutMs: 60_000, meta: { nodeId: "node-7" }, questions: undefined },
+		]);
+		reg.abortAll("s1");
+	});
+
+	// 2026-11-30 生产实证回归：mcp_connector_write 确认卡依赖 waiting_user 携带题面，
+	// onWaitStart 必须把 waitForUser 的 questions 透出（此前只透 meta ⇒ 前端零交互卡）。
+	it("waitForUser 带 questions ⇒ onWaitStart 透传题面（mcp_connector_write 确认卡）", () => {
+		const seen: Array<Record<string, unknown>> = [];
+		const reg = new PendingToolRegistry({
+			onWaitStart: (info) => seen.push({ ...info }),
+		});
+		void reg.waitForUser("s1", "c9", "mcp_connector_write", 60_000, { questionTitle: "确认执行 x" }, [
+			{ id: "approve", question: "确认执行 x？", options: [{ label: "确认执行（推荐）", value: "yes" }, { label: "取消", value: "no" }] },
+		]);
+		assert.equal(seen.length, 1);
+		assert.equal(seen[0].toolName, "mcp_connector_write");
+		assert.deepEqual(seen[0].questions, [
+			{ id: "approve", question: "确认执行 x？", options: [{ label: "确认执行（推荐）", value: "yes" }, { label: "取消", value: "no" }] },
 		]);
 		reg.abortAll("s1");
 	});

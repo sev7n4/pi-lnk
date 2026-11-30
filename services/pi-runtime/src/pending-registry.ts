@@ -93,6 +93,10 @@ export interface PendingHooks {
 		toolName: string;
 		timeoutMs: number;
 		meta?: Record<string, unknown>;
+		/** 题面透传（2026-11-30 生产实证）：mcp_connector_write 等非 ask_user 工具也带
+		 *  questions，host 需随 waiting_user 事件下发，前端才能渲染可交互确认卡——
+		 *  此前不下发 ⇒ 前端只出非交互 notice ⇒ 用户无批准入口 ⇒ 120s 超时 denied。 */
+		questions?: PendingQuestion[];
 	}) => void;
 	/** 等待结束（answered / timeout / aborted 任一）→ 广播 status="resolved"。 */
 	onSettled?: (info: {
@@ -208,7 +212,7 @@ export class PendingToolRegistry {
 			// 泄漏防护已由 settle 路径 clearTimeout + session 关闭 abortAll 覆盖。
 			if (!byCall) this.entries.set(sessionId, new Map([[callId, entry]]));
 			else byCall.set(callId, entry);
-			this.hooks.onWaitStart?.({ sessionId, callId, toolName, timeoutMs, meta });
+			this.hooks.onWaitStart?.({ sessionId, callId, toolName, timeoutMs, meta, questions: entry.questions });
 		});
 	}
 
