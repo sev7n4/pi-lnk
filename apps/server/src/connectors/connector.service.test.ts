@@ -19,6 +19,36 @@ describe('ConnectorService', () => {
     expect(list[0].status).toBe('available')
   })
 
+  it('listForUser 会话级过滤：其它会话的 grant 不污染本会话状态（#1046 生产实证）', async () => {
+    // 生产实证：面板 GET /connectors 曾不带 sessionId ⇒ 用户级聚合 ⇒ 会话 A 的陈旧 grant
+    // 让会话 B 显示「停用」且 grant 按钮不渲染 ⇒ 新会话无法启用连接器。
+    const seenWhere: Array<{ userId?: string; sessionId?: string }> = []
+    const fakePrisma = {
+      connectorGrant: {
+        findMany: async (args: { where: { userId: string; sessionId?: string } }) => {
+          seenWhere.push(args.where)
+          // 模拟 DB where 过滤：ready grant 属于会话 sess-A
+          if (args.where.sessionId && args.where.sessionId !== 'sess-A') return []
+          return [{ connectorId: 'filesystem-demo', status: 'ready' }]
+        },
+        upsert: async () => ({}),
+        updateMany: async () => ({ count: 1 }),
+      },
+      connectorAudit: { create: async () => ({}) },
+    } as never
+    const svc = new ConnectorService(fakePrisma)
+
+    // 带 sessionId ⇒ 过滤条件含该会话；该会话无 grant ⇒ available（其它会话的 ready 不泄漏）
+    const scoped = await svc.listForUser('u1', 'sess-B')
+    expect(seenWhere[0]).toEqual({ userId: 'u1', sessionId: 'sess-B' })
+    expect(scoped[0].status).toBe('available')
+
+    // 不带 sessionId ⇒ 用户级聚合（向后兼容），ready 回流
+    const userLevel = await svc.listForUser('u1')
+    expect(seenWhere[1]).toEqual({ userId: 'u1' })
+    expect(userLevel[0].status).toBe('ready')
+  })
+
   it('拒绝非法 sessionId 路径注入', () => {
     const svc = new ConnectorService(prisma)
     expect(() => svc.resolvedManifest('filesystem-demo', { userId: '../x', sessionId: 's1' })).toThrow('invalid scope')

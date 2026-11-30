@@ -34,6 +34,24 @@ describe('useConnectorStore 包络解包与统一鉴权实例（生产实证回�
     expect(store.items[0].id).toBe('filesystem-demo')
   })
 
+  it('load(sessionId) 带 sessionId 查询参数（#1046：状态与会话级 grant/revoke 同维度）', async () => {
+    mockedApi.get.mockResolvedValue(envelope([]) as never)
+    const store = useConnectorStore()
+    await store.load('sess-1')
+    expect(mockedApi.get).toHaveBeenCalledWith('/connectors?sessionId=sess-1')
+  })
+
+  it('grant/revoke 后的重拉同样带 sessionId（#1046：刷新不得回退用户级聚合）', async () => {
+    mockedApi.post.mockResolvedValue(envelope({}) as never)
+    mockedApi.delete.mockResolvedValue(envelope({}) as never)
+    mockedApi.get.mockResolvedValue(envelope([]) as never)
+    const store = useConnectorStore()
+    await store.grant('filesystem-demo', 's1')
+    await store.revoke('filesystem-demo', 's1')
+    expect(mockedApi.get).toHaveBeenNthCalledWith(1, '/connectors?sessionId=s1')
+    expect(mockedApi.get).toHaveBeenNthCalledWith(2, '/connectors?sessionId=s1')
+  })
+
   it('grant 走 api.post 后重拉清单并解包（状态翻转为 ready）', async () => {
     let status = 'available'
     mockedApi.post.mockResolvedValue(envelope({}) as never)
