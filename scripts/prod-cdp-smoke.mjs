@@ -82,7 +82,7 @@ export function assertPcViewport(probe, minWidth) {
 
 // -------------------------------------------------------------------- cdp ----
 
-class Cdp {
+export class Cdp {
   constructor(wsUrl) { this.wsUrl = wsUrl; this.events = []; this.seq = 0; this.pending = new Map() }
   async open() {
     this.ws = new WebSocket(this.wsUrl)
