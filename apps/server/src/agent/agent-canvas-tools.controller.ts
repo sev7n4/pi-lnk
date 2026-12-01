@@ -1,7 +1,7 @@
 import { Body, Controller, Inject, Post, UseGuards } from '@nestjs/common'
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Length, Min, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
-import { TEXT_NODE_FORMATS } from '@lnkpi/shared'
+import { TEXT_NODE_FORMATS, type VideoPromptPresetData } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { AgentCanvasToolsService, BATCH_NODES_MAX } from './agent-canvas-tools.service'
 import { CanvasService } from '../canvas/canvas.service'
@@ -502,6 +502,21 @@ export class SetNodeGenerationParamsDto {
    */
   @IsObject()
   params!: Record<string, unknown>
+}
+
+export class SetVideoPromptPresetDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  userId!: string
+
+  @IsString()
+  nodeId!: string
+
+  /** 六维 preset 结构由 shared contract 校验；此处保留原始对象以给出可行动 reason。 */
+  @IsObject()
+  preset!: Record<string, unknown>
 }
 
 export class ListGenerationScenesDto {
@@ -1464,6 +1479,17 @@ export class AgentCanvasToolsController {
   @Post('set-node-generation-params')
   async setNodeGenerationParams(@Body() dto: SetNodeGenerationParamsDto) {
     const data = await this.tools.setNodeGenerationParams(dto)
+    return { code: 0, message: 'ok', data }
+  }
+
+  @Post('set-video-prompt-preset')
+  async setVideoPromptPreset(@Body() dto: SetVideoPromptPresetDto) {
+    const data = await this.tools.setVideoPromptPreset({
+      sessionId: dto.sessionId,
+      userId: dto.userId,
+      nodeId: dto.nodeId,
+      preset: dto.preset as unknown as VideoPromptPresetData,
+    })
     return { code: 0, message: 'ok', data }
   }
 

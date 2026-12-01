@@ -282,6 +282,79 @@ export function createCanvasWriteTools(
 		},
 		{
 			...write,
+			name: "set_video_prompt_preset",
+			label: "设置视频提示词模板",
+			executionMode: "sequential",
+			description:
+				"Select professional prompt presets for a video node before propose_generation. Choose style/color/composition/rhythm (id + resolved label; id=auto requires resolved label) and camera body/lens/focal/aperture (concrete value or auto→concrete value). " +
+				"For duration>=8 with continuous_take=true provide time_segments that are continuous and cover the full duration. Returns expanded prompt blocks and markers; include every marker in the final node prompt.",
+			parameters: Type.Object({
+				node_id: Type.String({ description: "Canvas video node id" }),
+				style: Type.Object({ id: Type.String(), resolved: Type.String() }),
+				color: Type.Object({ id: Type.String(), resolved: Type.String() }),
+				composition: Type.Object({ id: Type.String(), resolved: Type.String() }),
+				rhythm: Type.Object({ id: Type.String(), resolved: Type.String() }),
+				camera: Type.Object({
+					body: Type.String(),
+					lens: Type.String(),
+					focal: Type.String(),
+					aperture: Type.String(),
+				}),
+				time_segments: Type.Optional(
+					Type.Array(
+						Type.Object({
+							start_sec: Type.Number(),
+							end_sec: Type.Number(),
+							action: Type.String(),
+						}),
+					),
+				),
+				continuous_take: Type.Optional(Type.Boolean()),
+			}),
+			execute: async (
+				_id,
+				p: {
+					node_id: string;
+					style: { id: string; resolved: string };
+					color: { id: string; resolved: string };
+					composition: { id: string; resolved: string };
+					rhythm: { id: string; resolved: string };
+					camera: { body: string; lens: string; focal: string; aperture: string };
+					time_segments?: Array<{ start_sec: number; end_sec: number; action: string }>;
+					continuous_take?: boolean;
+				},
+				_u,
+				tc: LnkpiToolContext,
+			) => {
+				if (!tc.userId) throw new Error("set_video_prompt_preset requires userId in toolContext");
+				const preset: Record<string, unknown> = {
+					style: p.style,
+					color: p.color,
+					composition: p.composition,
+					rhythm: p.rhythm,
+					camera: p.camera,
+				};
+				if (p.time_segments !== undefined) {
+					preset.timeSegments = p.time_segments.map((segment) => ({
+						startSec: segment.start_sec,
+						endSec: segment.end_sec,
+						action: segment.action,
+					}));
+				}
+				if (p.continuous_take !== undefined) preset.continuousTake = p.continuous_take;
+				return withWriteSignal(
+					await client.post("/agent/internal/set-video-prompt-preset", {
+						sessionId: tc.sessionId,
+						userId: tc.userId,
+						nodeId: p.node_id,
+						preset,
+					}),
+					1,
+				);
+			},
+		},
+		{
+			...write,
 			name: "set_node_generation_params",
 			label: "配生成参数",
 			executionMode: "sequential", // P1a（spec 2026-10-16）：与 upsert/propose 同批时按序执行

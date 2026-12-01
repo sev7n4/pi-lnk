@@ -73,6 +73,7 @@ const ALL_NAMES = [
 	"arrange_nodes",
 	// 生成参数预填：规则要求「建节点后落参数才叫完成」
 	"set_node_generation_params",
+	"set_video_prompt_preset",
 	// 出图后定位：8 个 skill 的「出图后 QA 闸门」第一步
 	"focus_node",
 	// 错连修正：drama-qc-review 引用审计步骤点名

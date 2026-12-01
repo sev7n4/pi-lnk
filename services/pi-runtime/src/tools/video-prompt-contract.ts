@@ -13,6 +13,15 @@ export const VIDEO_MOTION_CONTRACT_REMINDER =
 	"随后只写运动：① 一个运镜（方向与速度）② 一个主体主导动作 ③ 必要环境次运动 ④ 禁止项（变形/新增物体/崩坏）。" +
 	"检查 prompt 是否复述静帧外观，若是请在 propose 前用 upsert_media_node 改写为纯运动描述。";
 
+/**
+ * 专业模板语义质量提醒（2026-12-01）：机器只提醒，不判审美质量、
+ * 不改工具 args、不拦截 proposeGeneration。
+ */
+export const VIDEO_PRESET_QUALITY_REMINDER =
+	"【专业模板质量提醒】避免只写高级感/电影感/氛围感；风格与配色不要重复占位；" +
+	"只写变化不要重述静帧外观；相机要写景深/畸变/运动稳定性而非只列器材；" +
+	"one continuous take 不要塞入多动作抢注意力。";
+
 /** upsert_media_node 落成 video 节点时返回纠偏文本；其余形态一律 null（不猜）。 */
 export function videoContractReminder(args: unknown): string | null {
 	// ⚠️ 字段名是 target_type（canvas-write.ts 的参数 schema），不是 type。
@@ -39,5 +48,9 @@ export function appendVideoContract<T extends { type: string }>(
 	if (!reminder) return [...content];
 	// 文本块是合法 content block；T 是调用方（vendor ContentBlock）的元素类型，
 	// 此处受控收窄以保持调用侧零 as（TS 无法从 {type:string} 约束证明子类型，需双跳）。
-	return [...content, { type: "text", text: reminder } as unknown as T];
+	return [
+		...content,
+		{ type: "text", text: reminder } as unknown as T,
+		{ type: "text", text: VIDEO_PRESET_QUALITY_REMINDER } as unknown as T,
+	];
 }

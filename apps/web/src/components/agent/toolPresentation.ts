@@ -64,6 +64,7 @@ export const TOOL_PRESENTATION: Record<string, ToolPresentation> = {
   // 生产实证补登记（2026-10-14，36h tool_call 扫描：这 5 个全落「处理中」兜底，
   // set_node_generation_params 71 次最高频——正是「创建节点 → 提议生成」之间的那行）
   set_node_generation_params: { icon: '🎛', verb: '设置生成参数' },
+  set_video_prompt_preset: { icon: '🎛', verb: '设置视频模板' },
   list_generation_scenes: { icon: '🗂', verb: '查看生成场景' },
   render_canvas_view: { icon: '🖼️', verb: '渲染画布视图' },
   todo_write: { icon: '☑️', verb: '记录任务' },
