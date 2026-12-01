@@ -25,6 +25,9 @@ import {
   resolveNodeRefs,
   resolveCanonicalVideoRequest,
   validateVideoPromptSlotContract,
+  assertPromptHasPresetMarkers,
+  resolveVideoPromptPreset,
+  validateVideoPromptPreset,
   summarizePromptCompletion,
   validateWorkflow,
   GROUP_COLOR_KEYS,
@@ -38,6 +41,7 @@ import {
   type DuplicateCanvasNode,
   type LocalRefBinding,
   type NodeType,
+  type VideoPromptPresetData,
   type SidebarAttachment,
   parseAssetNodeData,
   parseMaterialMeta,
@@ -1401,7 +1405,14 @@ export class AgentCanvasToolsService {
     | { confirmed: false; reason: 'missing_refs'; message: string }
     | {
         confirmed: false
-        reason: 'invalid_ref_slots' | 'missing_object_slot_section' | 'invalid_mode_or_capability'
+        reason:
+          | 'invalid_ref_slots'
+          | 'missing_object_slot_section'
+          | 'invalid_mode_or_capability'
+          | 'invalid_prompt_preset'
+          | 'missing_prompt_preset_marker'
+          | 'invalid_time_segments'
+          | 'incompatible_preset_combination'
         message: string
       }
     | {
@@ -1468,6 +1479,19 @@ export class AgentCanvasToolsService {
       })
       if (!verdict.ok && verdict.reason && verdict.message) {
         return { confirmed: false, reason: verdict.reason, message: verdict.message }
+      }
+
+      const preset = node.data?.videoPromptPreset as VideoPromptPresetData | undefined
+      const rawDuration = (node.data?.videoSettings as { duration?: unknown } | undefined)?.duration
+      const presetDuration = typeof rawDuration === 'number' && Number.isFinite(rawDuration) ? rawDuration : undefined
+      const presetVerdict = validateVideoPromptPreset({ preset, duration: presetDuration })
+      if (!presetVerdict.ok && presetVerdict.reason && presetVerdict.message) {
+        return { confirmed: false, reason: presetVerdict.reason, message: presetVerdict.message }
+      }
+
+      const markerVerdict = assertPromptHasPresetMarkers({ prompt, preset: preset as VideoPromptPresetData })
+      if (!markerVerdict.ok && markerVerdict.reason && markerVerdict.message) {
+        return { confirmed: false, reason: markerVerdict.reason, message: markerVerdict.message }
       }
     }
 
@@ -2034,6 +2058,39 @@ export class AgentCanvasToolsService {
     ]
     await this.persist(input.sessionId, actions)
     return { nodeId: node.id, applied: validated.applied, actions }
+  }
+
+  /**
+   * 专业视频 prompt 模板写入：只写 node.data.videoPromptPreset，
+   * 不改 prompt 正文、不碰 videoSettings/provider 请求体。
+   */
+  async setVideoPromptPreset(input: {
+    sessionId: string
+    userId: string
+    nodeId: string
+    preset: VideoPromptPresetData
+  }): Promise<{ nodeId: string; actions: CanvasAction[]; markers: string[] }> {
+    const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
+    const node = canvas.nodes.find((n) => n.id === input.nodeId)
+    if (!node) throw new NotFoundException('节点不存在')
+    if (node.type !== 'video') throw new BadRequestException('videoPromptPreset only applies to video nodes')
+
+    const rawDuration = (node.data?.videoSettings as { duration?: unknown } | undefined)?.duration
+    const duration = typeof rawDuration === 'number' && Number.isFinite(rawDuration) ? rawDuration : undefined
+    const verdict = validateVideoPromptPreset({ preset: input.preset, duration })
+    if (!verdict.ok) {
+      throw new BadRequestException({
+        message: verdict.message ?? 'invalid video prompt preset',
+        reason: verdict.reason,
+      })
+    }
+
+    const resolved = resolveVideoPromptPreset(input.preset)
+    const actions: CanvasAction[] = [
+      { type: 'update_node', payload: { id: node.id, data: { videoPromptPreset: input.preset } } },
+    ]
+    await this.persist(input.sessionId, actions)
+    return { nodeId: node.id, actions, markers: resolved.markers }
   }
 
   /**

@@ -137,6 +137,8 @@ export const ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
 	// 「建节点后落参数才叫完成」，若进延迟集，模型在需要它时看不见 schema，
 	// 而 tool_search 触发率实测 0 ⇒ 延迟即不可达。
 	"set_node_generation_params",
+	// 专业视频提示词模板（2026-12-01）：三个 drama-* skills 点名，延迟即不可达。
+	"set_video_prompt_preset",
 	// 出图后定位（2026-10-03 生产取证）：focus_node 是 8 个 drama-* / ecommerce-* skill
 	// 共用的「出图后 QA 闸门」第一步（「出图后先 focus_node 定位到刚生成的节点」），
 	// 与 arrange_nodes 同性质 ⇒ 延迟即不可达。

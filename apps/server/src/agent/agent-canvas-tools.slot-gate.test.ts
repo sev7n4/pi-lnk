@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
-import type { CanvasData } from '@lnkpi/shared'
+import { expectedPresetMarkers, type CanvasData, type VideoPromptPresetData } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { PersistRemoteService } from '../assets/persist-remote.service'
 import { StudioService } from '../studio/studio.service'
@@ -10,6 +10,17 @@ import { VideoGenerationOrchestrator } from '../studio/video-generation.orchestr
 import { MaterialService } from '../canvas/material.service'
 import { ProviderService } from '../provider/provider.service'
 import { AgentCanvasToolsService } from './agent-canvas-tools.service'
+
+function validPreset(): VideoPromptPresetData {
+  return {
+    style: { id: 'style-05', resolved: '港风复古风' },
+    color: { id: 'color-11', resolved: '复古红绿色调' },
+    composition: { id: 'composition-01', resolved: '三分法构图' },
+    rhythm: { id: 'rhythm-01', resolved: '一镜到底' },
+    camera: { body: 'Sony Venice', lens: 'Cooke S4', focal: '35mm', aperture: 'f/4' },
+    continuousTake: true,
+  }
+}
 
 describe('AgentCanvasToolsService video slot QA gate', () => {
   let svc: AgentCanvasToolsService
@@ -154,7 +165,8 @@ describe('AgentCanvasToolsService video slot QA gate', () => {
   })
 
   it('allows ordinary prompt without slot claim', async () => {
-    videoNode({ prompt: '一只狼在雪地里奔跑。' })
+    const preset = validPreset()
+    videoNode({ prompt: expectedPresetMarkers(preset).join('\n'), videoPromptPreset: preset })
     const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
     expect('summary' in result).toBe(true)
   })
