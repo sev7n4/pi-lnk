@@ -98,9 +98,11 @@ describe("PiPromptAssembler 静态段（assembleStatic：规则组文本，会�
 			const prompt = await asm.assembleStatic({
 				ruleGroups: groups as Array<"core" | "writeTools" | "genTools">,
 			});
-			expect(prompt.includes("本会话没有工作流模板能力")).toBe(true);
-			// 2026-10-04 W4 压缩：「直接用节点 + 连线搭骨架来替代」→「直接用节点+连线搭骨架替代」
-			expect(prompt.includes("直接用节点+连线搭骨架替代")).toBe(true);
+			// 2026-12-01 根治 D5 消歧：工作流模板禁令与视频 prompt 模板能力概念分明
+			expect(prompt.includes("无工作流模板能力")).toBe(true);
+			expect(prompt.includes("用节点+连线替代")).toBe(true);
+			expect(prompt.includes("list_video_prompt_presets")).toBe(true);
+			expect(prompt.includes("set_video_prompt_preset")).toBe(true);
 			// 规则正文不得再引用 pi 侧不存在的 workflow 工具名
 			expect(prompt.includes("instantiate_workflow_template")).toBe(false);
 			expect(prompt.includes("import_workflow")).toBe(false);
@@ -507,10 +509,11 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 	// 全组合 3085→3111（余量 115→89）；todoTools 组合 3171→3197 逼近硬线，故正文压到 25 字符，
 	// 其余信号词（核对/联网查资料）移至 spawn_subagent description（L1，不占 prompt-registry 预算）。
 	const BASELINE: Record<string, number> = {
-		core: 752,
-		"core+writeTools": 2786,
-		"core+genTools": 1143,
-		"core+writeTools+genTools": 3177,
+		// 2026-12-01 根治 D5：规则 14 消歧改写（+21），四组合各 +21；全组合余量 3200−3198=2
+		core: 773,
+		"core+writeTools": 2807,
+		"core+genTools": 1164,
+		"core+writeTools+genTools": 3198,
 	};
 
 	it("长度基线锁：四组合静态段长度与预算余量（规则正文改动 ⇒ 红灯）", () => {
@@ -546,7 +549,7 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 		// 全组合 3111→3177（余量 89→23）；短句已压到不撞 3200 硬线。
 		// **本断言不做"余量必须为正"的门禁**——那是 `prompt-lint` 的 L6 职责，
 		// 且抬预算属人工决策；这里只如实锁住实测值，避免文档/基线与实跑漂移。
-		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(23);
+		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(2);
 	});
 
 	// ── case 1：no_gen_claim.gen / .nogen 互斥（§8.1 表格 #1）──────────────
