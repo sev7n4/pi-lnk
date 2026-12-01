@@ -109,25 +109,29 @@ function slotMarker(dimension: VideoPromptPresetDimension, slot: VideoPromptPres
   return `[${SLOT_NAMES[dimension]}=${value}]`
 }
 
+function allowedLabelsSuffix(dimension: VideoPromptPresetDimension): string {
+  return `（合法 label：${LABELS[dimension].join('、')}）`
+}
+
 function validateSlot(
   dimension: VideoPromptPresetDimension,
   slot: VideoPromptPresetSlot | undefined,
 ): string | null {
   if (!slot || typeof slot.id !== 'string' || typeof slot.resolved !== 'string') {
-    return `${SLOT_NAMES[dimension]} 模板缺失或格式错误`
+    return `${SLOT_NAMES[dimension]} 模板缺失或格式错误${allowedLabelsSuffix(dimension)}`
   }
 
   if (slot.id === VIDEO_PROMPT_AUTO) {
     if (!slot.resolved || !LABELS[dimension].includes(slot.resolved)) {
-      return `${SLOT_NAMES[dimension]} auto 必须解析为 catalog 中的具体值`
+      return `${SLOT_NAMES[dimension]} auto 必须解析为 catalog 中的具体值${allowedLabelsSuffix(dimension)}`
     }
     return null
   }
 
   const entry = getVideoPromptPresetById(dimension, slot.id)
-  if (!entry) return `${SLOT_NAMES[dimension]} 模板 ID 不在 catalog 中`
+  if (!entry) return `${SLOT_NAMES[dimension]} 模板 ID 不在 catalog 中${allowedLabelsSuffix(dimension)}`
   if (entry.label !== slot.resolved) {
-    return `${SLOT_NAMES[dimension]} 模板 resolved 必须等于 catalog label`
+    return `${SLOT_NAMES[dimension]} 模板 resolved 必须等于 catalog label${allowedLabelsSuffix(dimension)}`
   }
   return null
 }
@@ -137,15 +141,16 @@ function concreteCameraValues(values: readonly string[]): string[] {
 }
 
 function validateCameraValue(key: keyof VideoPromptPresetData['camera'], value: string | undefined): string | null {
-  if (typeof value !== 'string' || value.length === 0) return `相机 ${key} 缺失`
+  const allowedSuffix = `（合法值：${concreteCameraValues(CAMERA_VALUES[key]).join('|')}）`
+  if (typeof value !== 'string' || value.length === 0) return `相机 ${key} 缺失${allowedSuffix}`
   const allowed = concreteCameraValues(CAMERA_VALUES[key])
-  if (value === VIDEO_PROMPT_AUTO) return `相机 ${key} auto 必须写成 auto→具体值`
+  if (value === VIDEO_PROMPT_AUTO) return `相机 ${key} auto 必须写成 auto→具体值${allowedSuffix}`
   if (value.startsWith(`${VIDEO_PROMPT_AUTO}→`)) {
     const resolved = value.slice(`${VIDEO_PROMPT_AUTO}→`.length)
-    if (!allowed.includes(resolved)) return `相机 ${key} auto 解析值不在 catalog 中`
+    if (!allowed.includes(resolved)) return `相机 ${key} auto 解析值不在 catalog 中${allowedSuffix}`
     return null
   }
-  if (!allowed.includes(value)) return `相机 ${key} 值不在 catalog 中`
+  if (!allowed.includes(value)) return `相机 ${key} 值不在 catalog 中${allowedSuffix}`
   return null
 }
 
@@ -247,7 +252,7 @@ export function assertPromptHasPresetMarkers(input: {
   for (const marker of expected) {
     const count = input.prompt.split(marker).length - 1
     if (count === 0) {
-      return fail('missing_prompt_preset_marker', `prompt 缺少模板标记 ${marker}`)
+      return fail('missing_prompt_preset_marker', `prompt 缺少模板标记 ${marker}（期望 5 个模板标记逐行写入：${expected.join(' ')}）`)
     }
     if (count > 1) {
       return fail('missing_prompt_preset_marker', `prompt 中模板标记 ${marker} 重复`)

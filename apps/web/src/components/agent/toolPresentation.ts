@@ -65,6 +65,8 @@ export const TOOL_PRESENTATION: Record<string, ToolPresentation> = {
   // set_node_generation_params 71 次最高频——正是「创建节点 → 提议生成」之间的那行）
   set_node_generation_params: { icon: '🎛', verb: '设置生成参数' },
   set_video_prompt_preset: { icon: '🎛', verb: '设置视频模板' },
+  // 根治 P0/D2（2026-12-01）：权威 label 清单 discovery 工具，与 set 同批常驻
+  list_video_prompt_presets: { icon: '📋', verb: '查看视频模板清单' },
   list_generation_scenes: { icon: '🗂', verb: '查看生成场景' },
   render_canvas_view: { icon: '🖼️', verb: '渲染画布视图' },
   todo_write: { icon: '☑️', verb: '记录任务' },

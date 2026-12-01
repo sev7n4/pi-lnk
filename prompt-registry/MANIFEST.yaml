@@ -14,9 +14,9 @@ entries:
     order: 20
     contentHash: fd8d1b6b3867
   - id: sidebar_vision.tail
-    version: 1.3.0
+    version: 1.4.0
     order: 30
-    contentHash: 9ddfc80c92f9
+    contentHash: fab7007f0047
   - id: memory_scope.tail
     version: 1.0.0
     order: 35

@@ -8,6 +8,8 @@ import {
   VIDEO_PROMPT_COMPOSITION_PRESETS,
   VIDEO_PROMPT_RHYTHM_PRESETS,
   VIDEO_PROMPT_STYLE_PRESETS,
+  formatPresetCatalogForSystem,
+  resolvePresetSlotFromLabel,
 } from './videoPromptPresetCatalog'
 
 describe('video prompt preset catalog', () => {
@@ -47,5 +49,25 @@ describe('video prompt preset catalog', () => {
       expect(preset.example.length).toBeGreaterThan(4)
       expect(preset.marker).toBe(`[${preset.label}]`)
     }
+  })
+
+  it('resolves labels to canonical slots and rejects unknown labels', () => {
+    const style = resolvePresetSlotFromLabel('style', '港风复古风')
+    expect(style).toEqual({ id: 'style-05', resolved: '港风复古风' })
+    expect(resolvePresetSlotFromLabel('color', '复古红绿色调')).toEqual({ id: 'color-11', resolved: '复古红绿色调' })
+    expect(resolvePresetSlotFromLabel('style', '港风复古电影感')).toBeNull()
+    expect(resolvePresetSlotFromLabel('style', '')).toBeNull()
+  })
+
+  it('formats a compact system summary covering all dimensions and camera whitelists', () => {
+    const summary = formatPresetCatalogForSystem()
+    expect(summary).toContain('风格(14)')
+    expect(summary).toContain('配色(16)')
+    expect(summary).toContain('构图(12)')
+    expect(summary).toContain('节奏(9)')
+    expect(summary).toContain('港风复古风')
+    expect(summary).toContain('Sony Venice')
+    expect(summary).toContain('f/1.4')
+    expect(summary).not.toContain('promptScaffold')
   })
 })

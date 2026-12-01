@@ -229,5 +229,36 @@ export function createCanvasReadTools(client: NestClient): LnkpiTool[] {
 				);
 			},
 		},
+		{
+			...base,
+			name: "list_video_prompt_presets",
+			label: "视频模板清单",
+			description:
+				"List the authoritative video prompt preset catalog: style/color/composition/rhythm labels with descriptors, plus camera body/lens/focal/aperture whitelists. " +
+				"Call this BEFORE set_video_prompt_preset; pass labels/values EXACTLY as returned — do not invent or paraphrase labels, and do not guess ids. " +
+				"Optional dimension filter narrows one dimension in full detail.",
+			parameters: Type.Object({
+				dimension: Type.Optional(
+					Type.String({ description: "style | color | composition | rhythm (omit for the full catalog)" }),
+				),
+			}),
+			execute: async (_id, p: { dimension?: string }, _u, tc: LnkpiToolContext) => {
+				if (!tc.userId) throw new Error("list_video_prompt_presets requires userId in toolContext");
+				// 权威 catalog 在 @lnkpi/shared，pi-runtime 无该依赖（不能加：会改镜像构建链），
+				// 由 Nest 读 catalog 后返回——单一权威仍在 shared，pi 侧只是传输方（与 list_generation_scenes 同构）。
+				const data = await client.post("/agent/internal/video-prompt-preset-catalog", { userId: tc.userId });
+				if (p.dimension?.trim()) {
+					const dimension = p.dimension.trim();
+					const entry = (data as { dimensions?: Record<string, unknown> }).dimensions?.[dimension];
+					if (!entry) {
+						return textResult(
+							`unknown dimension ${dimension}; valid: style | color | composition | rhythm\n${JSON.stringify((data as { camera?: unknown }).camera ?? {})}`,
+						);
+					}
+					return textResult(JSON.stringify({ dimension, entries: entry }));
+				}
+				return textResult(trimData(data));
+			},
+		},
 	];
 }

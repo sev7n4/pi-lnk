@@ -13,6 +13,7 @@ const EXPECTED = new Set([
 	"list_user_assets",
 	"list_model_options",
 	"list_generation_scenes",
+	"list_video_prompt_presets",
 ]);
 
 /** @param data 每次 post 的返回值（缺省 {ok:true}，需要断言出参形状时传入）。 */
@@ -39,9 +40,9 @@ function call(
 	return tool.execute("call-1", params as never, () => {}, context, {} as never, undefined as never);
 }
 
-test("注册 9 个 read 工具且 tier 正确", () => {
+test("注册 10 个 read 工具且 tier 正确", () => {
 	const tools = buildCanvasReadTools(fakeClient() as never);
-	assert.equal(tools.length, 9);
+	assert.equal(tools.length, 10);
 	assert.deepEqual(new Set(tools.map((t) => t.name)), EXPECTED);
 	assert.ok(tools.every((t) => t.tier === "read"));
 });
@@ -83,6 +84,27 @@ test("list_generation_tasks：必带 userId；type 透传", async () => {
 	await assert.rejects(() => call(t!, {}, ctx("s1")), /userId/, "缺 userId 不得打 Nest");
 	assert.deepEqual(fake.calls[0].body, { sessionId: "s1", userId: "u1", type: "image" });
 	assert.equal(fake.calls.length, 1);
+});
+
+test("list_video_prompt_presets（根治 D2）：调 catalog 端点；dimension 过滤；缺 userId fail-closed", async () => {
+	// NestClient.post 解包 {code,message,data} → 工具拿到的就是 data 本体
+	const fake = fakeClient({
+		dimensions: { style: [{ id: "style-05", label: "港风复古风" }], rhythm: [] },
+		camera: { body: ["Sony Venice"], lens: [], focal: [], aperture: [] },
+		summary: "视频 prompt 模板 catalog",
+	});
+	const tools = buildCanvasReadTools(fake as never);
+	const t = tools.find((x) => x.name === "list_video_prompt_presets")!;
+	const full = await call(t!, {}, ctx("s1", "u1"));
+	assert.deepEqual(fake.calls[0], { path: "/agent/internal/video-prompt-preset-catalog", body: { userId: "u1" } });
+	assert.match((full.content[0] as { text: string }).text, /港风复古风/);
+	const filtered = await call(t!, { dimension: "style" }, ctx("s1", "u1"));
+	assert.match((filtered.content[0] as { text: string }).text, /style-05/);
+	const unknown = await call(t!, { dimension: "camera" }, ctx("s1", "u1"));
+	assert.match((unknown.content[0] as { text: string }).text, /valid: style/);
+	await assert.rejects(() => call(t!, {}, ctx("s1")), /userId/, "缺 userId 不得打 Nest");
+	assert.match(String(t.description), /BEFORE set_video_prompt_preset/);
+	assert.match(String(t.description), /do not invent/);
 });
 
 test("list_user_assets：仅 userId（必带）；get_canvas_summary 无参", async () => {

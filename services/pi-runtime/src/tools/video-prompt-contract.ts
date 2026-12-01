@@ -8,7 +8,7 @@ import { readStringField } from "../hook-contract.js";
  * 解释这一帧，是低质运动提示词的头号根因。
  */
 export const VIDEO_MOTION_CONTRACT_REMINDER =
-	"【图生视频 prompt 契约】有参考时先写对象引用段：每行 名称(refKey)=职责，一槽一职，例如 角色A(I1)=身份锚点/场景C(I3)=定场/参考视频(V1)=运镜；" +
+	"【图生视频 prompt 契约】有参考时 prompt 第一行必须是 header「对象引用段：」，其下每行 名称(refKey)=职责，一槽一职，例如 角色A(I1)=身份锚点/场景C(I3)=定场/参考视频(V1)=运镜；" +
 	"(I1) 是画布 refKey，@I1 是侧栏芯片 key，不要混写，T1 不进视频模型。" +
 	"随后只写运动：① 一个运镜（方向与速度）② 一个主体主导动作 ③ 必要环境次运动 ④ 禁止项（变形/新增物体/崩坏）。" +
 	"检查 prompt 是否复述静帧外观，若是请在 propose 前用 upsert_media_node 改写为纯运动描述。";
@@ -18,7 +18,8 @@ export const VIDEO_MOTION_CONTRACT_REMINDER =
  * 不改工具 args、不拦截 proposeGeneration。
  */
 export const VIDEO_PRESET_QUALITY_REMINDER =
-	"【专业模板质量提醒】避免只写高级感/电影感/氛围感；风格与配色不要重复占位；" +
+	"【专业模板质量提醒】label 必须逐字来自 list_video_prompt_presets 的权威清单，不得自造或改写；" +
+	"避免只写高级感/电影感/氛围感；风格与配色不要重复占位；" +
 	"只写变化不要重述静帧外观；相机要写景深/畸变/运动稳定性而非只列器材；" +
 	"one continuous take 不要塞入多动作抢注意力。";
 
@@ -27,7 +28,13 @@ export function videoContractReminder(args: unknown): string | null {
 	// ⚠️ 字段名是 target_type（canvas-write.ts 的参数 schema），不是 type。
 	const type = readStringField(args, "target_type", "after_tool.args");
 	if (!type.ok || type.value !== "video") return null;
-	return VIDEO_MOTION_CONTRACT_REMINDER;
+	// 根治 P2/D6：生产取证第 1 次 set_video_prompt_preset 报「节点不存在」——
+	// 调用顺序与 node_id 来源必须在此刻讲清，晚讲一轮多烧一次失败。
+	return (
+		VIDEO_MOTION_CONTRACT_REMINDER +
+		" 下一步：若 attach 了参考图先 apply-sidebar-attachments 绑定；然后先 list_video_prompt_presets 拿权威 label，" +
+		"再用 set_video_prompt_preset（node_id 用本次返回的节点 id）落模板，最后写全 prompt 并 propose_generation。"
+	);
 }
 
 /**

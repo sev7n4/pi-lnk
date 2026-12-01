@@ -6,6 +6,17 @@ import {
   validateVideoPromptPreset,
   type VideoPromptPresetData,
 } from './videoPromptPresetContract'
+import {
+  resolvePresetSlotFromLabel,
+  VIDEO_PROMPT_STYLE_LABELS,
+  VIDEO_PROMPT_COLOR_LABELS,
+  VIDEO_PROMPT_COMPOSITION_LABELS,
+  VIDEO_PROMPT_RHYTHM_LABELS,
+  VIDEO_PROMPT_CAMERA_BODIES,
+  VIDEO_PROMPT_CAMERA_LENSES,
+  VIDEO_PROMPT_CAMERA_FOCALS,
+  VIDEO_PROMPT_CAMERA_APERTURES,
+} from './videoPromptPresetCatalog'
 
 function preset(): VideoPromptPresetData {
   return {
@@ -148,5 +159,113 @@ describe('resolveVideoPromptPreset', () => {
     expect(resolved.blocks).toHaveLength(5)
     expect(resolved.markers).toHaveLength(5)
     expect(resolved.blocks[0]).toContain('港风复古风')
+  })
+})
+
+describe('preset errors carry allowed lists（根治 C3）', () => {
+  it('invalid slot id message lists the dimension labels', () => {
+    const value = preset()
+    value.style = { id: 'hong_kong_retro', resolved: '港风复古风' }
+    const verdict = validateVideoPromptPreset({ preset: value, duration: 5 })
+    expect(verdict.ok).toBe(false)
+    expect(verdict.message).toContain('风格')
+    expect(verdict.message).toContain('港风复古风')
+    expect(verdict.message).toContain('武侠江湖风')
+  })
+
+  it('auto without concrete label message lists the dimension labels', () => {
+    const value = preset()
+    value.color = { id: 'auto', resolved: '复古红绿色调x' }
+    const verdict = validateVideoPromptPreset({ preset: value, duration: 5 })
+    expect(verdict.message).toContain('auto')
+    expect(verdict.message).toContain('复古红绿色调')
+    expect(verdict.message).toContain('缤纷糖果色调')
+  })
+
+  it('resolved mismatch message lists the dimension labels', () => {
+    const value = preset()
+    value.composition = { id: 'composition-01', resolved: '中心对称构图' }
+    const verdict = validateVideoPromptPreset({ preset: value, duration: 5 })
+    expect(verdict.message).toContain('三分法构图')
+  })
+
+  it('invalid camera value message lists the camera whitelist', () => {
+    const value = preset()
+    value.camera.focal = '28mm'
+    const verdict = validateVideoPromptPreset({ preset: value, duration: 5 })
+    expect(verdict.message).toContain('35mm')
+    expect(verdict.message).toContain('focal')
+  })
+
+  it('missing marker message contains the expected marker text', () => {
+    const value = preset()
+    const markers = expectedPresetMarkers(value)
+    const prompt = markers.slice(1).join('\n')
+    const verdict = assertPromptHasPresetMarkers({ prompt, preset: value })
+    expect(verdict.ok).toBe(false)
+    expect(verdict.message).toContain(markers[0])
+  })
+})
+
+describe('golden 可达性（根治 P3/D7）：catalog 每个 label 必须走通 解析→校验→marker 全链路', () => {
+  it('style 全 14 个 label 可达', () => {
+    for (const label of VIDEO_PROMPT_STYLE_LABELS) {
+      const value = preset()
+      value.style = resolvePresetSlotFromLabel('style', label)!
+      const markers = expectedPresetMarkers(value)
+      const prompt = markers.join('\n')
+      expect(validateVideoPromptPreset({ preset: value, duration: 5 }).ok).toBe(true)
+      expect(assertPromptHasPresetMarkers({ prompt, preset: value }).ok).toBe(true)
+    }
+  })
+
+  it('color 全 16 个 label 可达', () => {
+    for (const label of VIDEO_PROMPT_COLOR_LABELS) {
+      const value = preset()
+      value.color = resolvePresetSlotFromLabel('color', label)!
+      expect(validateVideoPromptPreset({ preset: value, duration: 5 }).ok).toBe(true)
+      expect(assertPromptHasPresetMarkers({ prompt: expectedPresetMarkers(value).join('\n'), preset: value }).ok).toBe(true)
+    }
+  })
+
+  it('composition 全 12 个 label 可达', () => {
+    for (const label of VIDEO_PROMPT_COMPOSITION_LABELS) {
+      const value = preset()
+      value.composition = resolvePresetSlotFromLabel('composition', label)!
+      expect(validateVideoPromptPreset({ preset: value, duration: 5 }).ok).toBe(true)
+      expect(assertPromptHasPresetMarkers({ prompt: expectedPresetMarkers(value).join('\n'), preset: value }).ok).toBe(true)
+    }
+  })
+
+  it('rhythm 全 9 个 label 可达（快切族不配 continuousTake）', () => {
+    const conflict = ['蒙太奇快切', '交叉剪辑', '多景别交替', '正反交替']
+    for (const label of VIDEO_PROMPT_RHYTHM_LABELS) {
+      const value = preset()
+      value.rhythm = resolvePresetSlotFromLabel('rhythm', label)!
+      if (conflict.includes(label)) {
+        value.continuousTake = false
+        expect(validateVideoPromptPreset({ preset: value, duration: 5 }).ok).toBe(true)
+      } else {
+        value.continuousTake = true
+        value.timeSegments = [
+          { startSec: 0, endSec: 4, action: '前半动作' },
+          { startSec: 4, endSec: 8, action: '后半动作' },
+        ]
+        expect(validateVideoPromptPreset({ preset: value, duration: 8 }).ok).toBe(true)
+      }
+      expect(assertPromptHasPresetMarkers({ prompt: expectedPresetMarkers(value).join('\n'), preset: value }).ok).toBe(true)
+    }
+  })
+
+  it('camera 全白名单值可达（裸 auto 除外，按契约拒绝）', () => {
+    const keys = { body: VIDEO_PROMPT_CAMERA_BODIES, lens: VIDEO_PROMPT_CAMERA_LENSES, focal: VIDEO_PROMPT_CAMERA_FOCALS, aperture: VIDEO_PROMPT_CAMERA_APERTURES } as const
+    for (const [key, values] of Object.entries(keys)) {
+      for (const value of values) {
+        const p = preset()
+        ;(p.camera as Record<string, string>)[key] = value
+        const verdict = validateVideoPromptPreset({ preset: p, duration: 5 })
+        expect(verdict.ok).toBe(value !== 'auto')
+      }
+    }
   })
 })

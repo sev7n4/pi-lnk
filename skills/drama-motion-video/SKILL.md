@@ -25,7 +25,7 @@ description: 分镜静帧转视频（图生视频）与 motion 提示词设计�
 
 ## motion 提示词结构（模板段 + 七段，顺序固定）
 
-**模板段（必须先调用 `set_video_prompt_preset`）**：每次视频生成前，先在节点数据层写入五类基础 preset，并让 agent 按工具返回的 blocks 与 markers 写 prompt。marker 逐行写进正文，格式为 `[风格=港风复古风]`、`[配色=复古红绿色调]`、`[构图=三分法构图]`、`[节奏=一镜到底]`、`[相机=Sony Venice+Cooke S4+35mm+f/4]`；`auto` 必须写成 `auto→具体值`。`duration>=8` 且 `continuousTake=true` 时，必须补齐连续、不重叠、覆盖 `[0, duration]` 的时间分段；短镜禁止写时间分段。相机只写视觉意图（景深 / 畸变 / 运动稳定性），不伪造真实拍摄元数据。
+**模板段（先 `list_video_prompt_presets` 拿权威清单，再 `set_video_prompt_preset`）**：每次视频生成前，先调 `list_video_prompt_presets` 获取权威 label 清单，再把**逐字精确的 label** 传给 `set_video_prompt_preset`（style/color/composition/rhythm 各一个 label 字符串；相机 body/lens/focal/aperture 各一个白名单值），并让 agent 按工具返回的 blocks 与 markers 写 prompt。marker 逐行写进正文，格式为 `[风格=港风复古风]`、`[配色=复古红绿色调]`、`[构图=三分法构图]`、`[节奏=一镜到底]`、`[相机=Sony Venice+Cooke S4+35mm+f/4]`。label 不得自造或改写（错误提示会给出该维度全部合法 label，按清单改一个字重试即可）。`duration>=8` 且 `continuousTake=true` 时，必须补齐连续、不重叠、覆盖 `[0, duration]` 的时间分段；短镜禁止写时间分段。相机只写视觉意图（景深 / 畸变 / 运动稳定性），不伪造真实拍摄元数据。
 
 借鉴 Blyth 五层公式 + aicraft 的 frame lock / subject lock 框架，并接上规格《引用槽位 + 提示词指代》：
 

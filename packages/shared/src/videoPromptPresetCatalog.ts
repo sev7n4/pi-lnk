@@ -245,3 +245,33 @@ export function getVideoPromptPresetByLabel(
 ): VideoPromptPresetEntry | undefined {
   return PRESET_GROUPS[dimension].find((preset) => preset.label === label)
 }
+
+export interface VideoPromptPresetSlotResolution {
+  id: string
+  resolved: string
+}
+
+export function resolvePresetSlotFromLabel(
+  dimension: VideoPromptPresetDimension,
+  label: string,
+): VideoPromptPresetSlotResolution | null {
+  if (typeof label !== 'string' || label.length === 0) return null
+  const entry = getVideoPromptPresetByLabel(dimension, label)
+  if (!entry) return null
+  return { id: entry.id, resolved: entry.label }
+}
+
+export function formatPresetCatalogForSystem(): string {
+  const dimensionNames: Record<VideoPromptPresetDimension, string> = {
+    style: '风格',
+    color: '配色',
+    composition: '构图',
+    rhythm: '节奏',
+  }
+  const dimensionLines = (Object.keys(PRESET_GROUPS) as VideoPromptPresetDimension[]).map((dimension) => {
+    const entries = PRESET_GROUPS[dimension]
+    return `${dimensionNames[dimension]}(${entries.length})：${entries.map((entry) => entry.label).join('、')}`
+  })
+  const cameraLine = `相机：body=${VIDEO_PROMPT_CAMERA_BODIES.join('|')}；lens=${VIDEO_PROMPT_CAMERA_LENSES.join('|')}；focal=${VIDEO_PROMPT_CAMERA_FOCALS.join('|')}；aperture=${VIDEO_PROMPT_CAMERA_APERTURES.join('|')}`
+  return [`视频 prompt 模板 catalog（label 必须逐字精确）：`, ...dimensionLines, cameraLine].join('\n')
+}
