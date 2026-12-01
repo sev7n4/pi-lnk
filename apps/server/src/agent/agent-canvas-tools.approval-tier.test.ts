@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
-import type { CanvasData } from '@lnkpi/shared'
+import { expectedPresetMarkers, type CanvasData, type VideoPromptPresetData } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { PersistRemoteService } from '../assets/persist-remote.service'
 import { StudioService } from '../studio/studio.service'
@@ -118,10 +118,25 @@ describe('AgentCanvasToolsService approval tier（P1-D + 授权自动生成）',
     svc.pollTimeoutMs = 50
   })
 
+  // video 节点需满足 preset 结构硬门（本刀新增前置条件）；审批分级用例聚焦审批层级，
+  // 用合法 preset + marker prompt 让节点越过 preset 闸门，避免把审批语义测试变成 preset 校验测试。
+  const validVideoPreset = (): VideoPromptPresetData => ({
+    style: { id: 'style-05', resolved: '港风复古风' },
+    color: { id: 'color-11', resolved: '复古红绿色调' },
+    composition: { id: 'composition-01', resolved: '三分法构图' },
+    rhythm: { id: 'rhythm-01', resolved: '一镜到底' },
+    camera: { body: 'Sony Venice', lens: 'Cooke S4', focal: '35mm', aperture: 'f/4' },
+  })
   const mediaNode = (type: string, data: Record<string, unknown>) => {
+    const baseData: Record<string, unknown> = { prompt: '测试 prompt' }
+    if (type === 'video') {
+      const preset = validVideoPreset()
+      baseData.prompt = expectedPresetMarkers(preset).join('\n')
+      baseData.videoPromptPreset = preset
+    }
     canvas = {
       nodes: [
-        { id: 'n-1', type, position: { x: 0, y: 0 }, data: { prompt: '测试 prompt', ...data } },
+        { id: 'n-1', type, position: { x: 0, y: 0 }, data: { ...baseData, ...data } },
       ],
       edges: [],
     }
