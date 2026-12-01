@@ -28,6 +28,16 @@ import {
   assertPromptHasPresetMarkers,
   resolveVideoPromptPreset,
   validateVideoPromptPreset,
+  resolvePresetSlotFromLabel,
+  formatPresetCatalogForSystem,
+  VIDEO_PROMPT_STYLE_PRESETS,
+  VIDEO_PROMPT_COLOR_PRESETS,
+  VIDEO_PROMPT_COMPOSITION_PRESETS,
+  VIDEO_PROMPT_RHYTHM_PRESETS,
+  VIDEO_PROMPT_CAMERA_BODIES,
+  VIDEO_PROMPT_CAMERA_LENSES,
+  VIDEO_PROMPT_CAMERA_FOCALS,
+  VIDEO_PROMPT_CAMERA_APERTURES,
   summarizePromptCompletion,
   validateWorkflow,
   GROUP_COLOR_KEYS,
@@ -628,6 +638,64 @@ function assetKindFromNodeType(type: string): 'image' | 'video' | 'audio' | null
   if (type === 'video') return 'video'
   if (type === 'audio') return 'audio'
   return null
+}
+
+/**
+ * 视频 prompt 模板入参归一化（根治 P0/D1）。
+ * 两种形态互斥：
+ * - label 直传（新模型面）：style 为字符串 = catalog 精确 label；相机为白名单精确值；时间分段 snake_case。
+ * - canonical {id,resolved}（既有 DTO/落盘形态）：原样透传，shared contract 继续校验（含 auto 兼容分支）。
+ * label 非法时直接 400 并附该维度合法 label 清单，让模型一轮自纠；不做模糊匹配静默纠偏。
+ */
+export function normalizeVideoPromptPresetInput(raw: unknown): VideoPromptPresetData {
+  if (!raw || typeof raw !== 'object') return raw as VideoPromptPresetData
+  const input = raw as Record<string, unknown>
+  const firstDim = input.style
+  // canonical 形态：style 已是 {id,resolved} 对象（或缺席，交由 contract 报错）
+  if (!firstDim || typeof firstDim !== 'string') return raw as VideoPromptPresetData
+
+  const dimensions = ['style', 'color', 'composition', 'rhythm'] as const
+  const result: Record<string, unknown> = {}
+  for (const dimension of dimensions) {
+    const label = input[dimension]
+    const resolved =
+      typeof label === 'string' ? resolvePresetSlotFromLabel(dimension, label) : null
+    if (!resolved) {
+      const allowed =
+        dimension === 'style'
+          ? VIDEO_PROMPT_STYLE_PRESETS.map((e) => e.label)
+          : dimension === 'color'
+            ? VIDEO_PROMPT_COLOR_PRESETS.map((e) => e.label)
+            : dimension === 'composition'
+              ? VIDEO_PROMPT_COMPOSITION_PRESETS.map((e) => e.label)
+              : VIDEO_PROMPT_RHYTHM_PRESETS.map((e) => e.label)
+      throw new BadRequestException({
+        message: `${dimension} label 不在 catalog 中（合法 label：${allowed.join('、')}）；请先调用 list_video_prompt_presets 获取权威清单`,
+        reason: 'invalid_prompt_preset',
+      })
+    }
+    result[dimension] = resolved
+  }
+
+  const cameraRaw = (input.camera ?? {}) as Record<string, unknown>
+  result.camera = {
+    body: cameraRaw.body,
+    lens: cameraRaw.lens,
+    focal: cameraRaw.focal,
+    aperture: cameraRaw.aperture,
+  }
+
+  const segments = input.time_segments
+  if (Array.isArray(segments)) {
+    result.timeSegments = segments.map((segment) => {
+      const s = (segment ?? {}) as Record<string, unknown>
+      return { startSec: s.start_sec ?? s.startSec, endSec: s.end_sec ?? s.endSec, action: s.action }
+    })
+  }
+  if (input.timeSegments !== undefined) result.timeSegments = input.timeSegments
+  if (input.continuous_take !== undefined) result.continuousTake = input.continuous_take
+  if (input.continuousTake !== undefined) result.continuousTake = input.continuousTake
+  return result as unknown as VideoPromptPresetData
 }
 
 const WORKFLOW_FETCH_TIMEOUT_MS = 15_000
@@ -2069,15 +2137,16 @@ export class AgentCanvasToolsService {
     userId: string
     nodeId: string
     preset: VideoPromptPresetData
-  }): Promise<{ nodeId: string; actions: CanvasAction[]; markers: string[] }> {
+  }): Promise<{ nodeId: string; actions: CanvasAction[]; markers: string[]; blocks: string[] }> {
     const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
     const node = canvas.nodes.find((n) => n.id === input.nodeId)
     if (!node) throw new NotFoundException('节点不存在')
     if (node.type !== 'video') throw new BadRequestException('videoPromptPreset only applies to video nodes')
 
+    const preset = normalizeVideoPromptPresetInput(input.preset)
     const rawDuration = (node.data?.videoSettings as { duration?: unknown } | undefined)?.duration
     const duration = typeof rawDuration === 'number' && Number.isFinite(rawDuration) ? rawDuration : undefined
-    const verdict = validateVideoPromptPreset({ preset: input.preset, duration })
+    const verdict = validateVideoPromptPreset({ preset, duration })
     if (!verdict.ok) {
       throw new BadRequestException({
         message: verdict.message ?? 'invalid video prompt preset',
@@ -2085,12 +2154,41 @@ export class AgentCanvasToolsService {
       })
     }
 
-    const resolved = resolveVideoPromptPreset(input.preset)
+    const resolved = resolveVideoPromptPreset(preset)
     const actions: CanvasAction[] = [
-      { type: 'update_node', payload: { id: node.id, data: { videoPromptPreset: input.preset } } },
+      { type: 'update_node', payload: { id: node.id, data: { videoPromptPreset: preset } } },
     ]
     await this.persist(input.sessionId, actions)
-    return { nodeId: node.id, actions, markers: resolved.markers }
+    return { nodeId: node.id, actions, markers: resolved.markers, blocks: resolved.blocks }
+  }
+
+  /**
+   * 视频 prompt 模板权威 catalog（根治 P0/D2）。
+   * 与 listGenerationScenes 同构：权威在 @lnkpi/shared，pi-runtime 无该依赖（不能加：会改镜像构建链），
+   * 由 Nest 读 catalog 后返回——pi 侧只是传输方。模型面契约 = label 单值（见 spec D1）。
+   */
+  async videoPromptPresetCatalog(): Promise<{
+    dimensions: Record<'style' | 'color' | 'composition' | 'rhythm', Array<{ id: string; label: string; descriptor: string }>>
+    camera: { body: string[]; lens: string[]; focal: string[]; aperture: string[] }
+    summary: string
+  }> {
+    const toSlots = (entries: typeof VIDEO_PROMPT_STYLE_PRESETS) =>
+      entries.map((entry) => ({ id: entry.id, label: entry.label, descriptor: entry.promptScaffold }))
+    return {
+      dimensions: {
+        style: toSlots(VIDEO_PROMPT_STYLE_PRESETS),
+        color: toSlots(VIDEO_PROMPT_COLOR_PRESETS),
+        composition: toSlots(VIDEO_PROMPT_COMPOSITION_PRESETS),
+        rhythm: toSlots(VIDEO_PROMPT_RHYTHM_PRESETS),
+      },
+      camera: {
+        body: [...VIDEO_PROMPT_CAMERA_BODIES],
+        lens: [...VIDEO_PROMPT_CAMERA_LENSES],
+        focal: [...VIDEO_PROMPT_CAMERA_FOCALS],
+        aperture: [...VIDEO_PROMPT_CAMERA_APERTURES],
+      },
+      summary: formatPresetCatalogForSystem(),
+    }
   }
 
   /**

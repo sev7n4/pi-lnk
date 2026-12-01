@@ -1691,15 +1691,15 @@ describe("canvas-write: set_video_prompt_preset", () => {
 		}
 	});
 
-	it("posts camelCase preset body and returns write signal", async () => {
+	it("posts label-direct preset body and returns write signal（根治 D1：label 单值，解析在 Nest 侧）", async () => {
 		const { client, calls } = makeClient();
 		const tools = createCanvasWriteTools(client);
 		await run(findTool(tools, "set_video_prompt_preset"), {
 			node_id: "v1",
-			style: { id: "style-05", resolved: "港风复古风" },
-			color: { id: "color-11", resolved: "复古红绿色调" },
-			composition: { id: "composition-01", resolved: "三分法构图" },
-			rhythm: { id: "rhythm-01", resolved: "一镜到底" },
+			style: "港风复古风",
+			color: "复古红绿色调",
+			composition: "三分法构图",
+			rhythm: "一镜到底",
 			camera: { body: "Sony Venice", lens: "Cooke S4", focal: "35mm", aperture: "f/4" },
 			time_segments: [{ start_sec: 0, end_sec: 5, action: "one arc" }],
 			continuous_take: false,
@@ -1710,14 +1710,26 @@ describe("canvas-write: set_video_prompt_preset", () => {
 			userId: "u1",
 			nodeId: "v1",
 			preset: {
-				style: { id: "style-05", resolved: "港风复古风" },
-				color: { id: "color-11", resolved: "复古红绿色调" },
-				composition: { id: "composition-01", resolved: "三分法构图" },
-				rhythm: { id: "rhythm-01", resolved: "一镜到底" },
+				style: "港风复古风",
+				color: "复古红绿色调",
+				composition: "三分法构图",
+				rhythm: "一镜到底",
 				camera: { body: "Sony Venice", lens: "Cooke S4", focal: "35mm", aperture: "f/4" },
-				timeSegments: [{ startSec: 0, endSec: 5, action: "one arc" }],
-				continuousTake: false,
+				time_segments: [{ start_sec: 0, end_sec: 5, action: "one arc" }],
+				continuous_take: false,
 			},
 		});
+	});
+
+	it("schema：五维为单值字符串且 description 声明先 list 后 set、引用段 header（根治 D1/D6）", () => {
+		const { client } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		const tool = findTool(tools, "set_video_prompt_preset");
+		const props = (tool.parameters as { properties: Record<string, { type: string }> }).properties;
+		const style = props.style;
+		assert.equal(style.type, "string");
+		assert.match(String(tool.description), /list_video_prompt_presets/);
+		assert.match(String(tool.description), /对象引用段/);
+		assert.ok(!("id" in style));
 	});
 });

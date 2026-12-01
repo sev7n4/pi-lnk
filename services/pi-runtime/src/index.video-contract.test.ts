@@ -11,7 +11,8 @@ test('接线拼装：video + !isError → 两段纠偏在 content 末尾', () =>
 	const patched = appendVideoContract(content, 'upsert_media_node', false, { target_type: 'video' })
 	assert.equal(patched.length, 3)
 	assert.match(patched[1].text, /图生视频 prompt 契约/)
-	assert.equal(patched[1].text, VIDEO_MOTION_CONTRACT_REMINDER)
+	assert.ok(patched[1].text.startsWith(VIDEO_MOTION_CONTRACT_REMINDER))
+	assert.match(patched[1].text, /list_video_prompt_presets/)
 	assert.equal(patched[2].text, VIDEO_PRESET_QUALITY_REMINDER)
 })
 

@@ -1493,6 +1493,13 @@ export class AgentCanvasToolsController {
     return { code: 0, message: 'ok', data }
   }
 
+  /** 视频 prompt 模板权威 catalog（label 单值模型面）；与 list-generation-scenes 同构，Nest 读 shared。 */
+  @Post('video-prompt-preset-catalog')
+  async videoPromptPresetCatalog() {
+    const data = await this.tools.videoPromptPresetCatalog()
+    return { code: 0, message: 'ok', data }
+  }
+
   @Post('list-model-options')
   async listModelOptions(@Body() dto: UserOnlyDto) {
     const data = await this.tools.listNodeModelOptions(dto)

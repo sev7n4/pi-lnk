@@ -286,19 +286,23 @@ export function createCanvasWriteTools(
 			label: "设置视频提示词模板",
 			executionMode: "sequential",
 			description:
-				"Select professional prompt presets for a video node before propose_generation. Choose style/color/composition/rhythm (id + resolved label; id=auto requires resolved label) and camera body/lens/focal/aperture (concrete value or auto→concrete value). " +
-				"For duration>=8 with continuous_take=true provide time_segments that are continuous and cover the full duration. Returns expanded prompt blocks and markers; include every marker in the final node prompt.",
+				"Select professional prompt presets for a video node before propose_generation. " +
+				"Call list_video_prompt_presets first; pass each value EXACTLY as listed there (do not invent labels or ids). " +
+				"style/color/composition/rhythm take one catalog label string each; camera body/lens/focal/aperture take one whitelist value each. " +
+				"For duration>=8 with continuous_take=true provide time_segments that are continuous, start at 0 and cover the full duration. " +
+				"Returns expanded prompt blocks and markers; include every marker in the final node prompt. " +
+				"When reference images exist, the final prompt's first line must be the object-reference section header: 对象引用段：",
 			parameters: Type.Object({
-				node_id: Type.String({ description: "Canvas video node id" }),
-				style: Type.Object({ id: Type.String(), resolved: Type.String() }),
-				color: Type.Object({ id: Type.String(), resolved: Type.String() }),
-				composition: Type.Object({ id: Type.String(), resolved: Type.String() }),
-				rhythm: Type.Object({ id: Type.String(), resolved: Type.String() }),
+				node_id: Type.String({ description: "Canvas video node id (the id returned by upsert_media_node)" }),
+				style: Type.String({ description: "Catalog style label, exactly as returned by list_video_prompt_presets" }),
+				color: Type.String({ description: "Catalog color label, exactly as returned by list_video_prompt_presets" }),
+				composition: Type.String({ description: "Catalog composition label, exactly as returned by list_video_prompt_presets" }),
+				rhythm: Type.String({ description: "Catalog rhythm label, exactly as returned by list_video_prompt_presets" }),
 				camera: Type.Object({
-					body: Type.String(),
-					lens: Type.String(),
-					focal: Type.String(),
-					aperture: Type.String(),
+					body: Type.String({ description: "Camera body from the catalog whitelist (e.g. Sony Venice)" }),
+					lens: Type.String({ description: "Lens from the catalog whitelist (e.g. Cooke S4)" }),
+					focal: Type.String({ description: "Focal length from the catalog whitelist (e.g. 35mm)" }),
+					aperture: Type.String({ description: "Aperture from the catalog whitelist (e.g. f/4)" }),
 				}),
 				time_segments: Type.Optional(
 					Type.Array(
@@ -315,10 +319,10 @@ export function createCanvasWriteTools(
 				_id,
 				p: {
 					node_id: string;
-					style: { id: string; resolved: string };
-					color: { id: string; resolved: string };
-					composition: { id: string; resolved: string };
-					rhythm: { id: string; resolved: string };
+					style: string;
+					color: string;
+					composition: string;
+					rhythm: string;
 					camera: { body: string; lens: string; focal: string; aperture: string };
 					time_segments?: Array<{ start_sec: number; end_sec: number; action: string }>;
 					continuous_take?: boolean;
@@ -327,6 +331,8 @@ export function createCanvasWriteTools(
 				tc: LnkpiToolContext,
 			) => {
 				if (!tc.userId) throw new Error("set_video_prompt_preset requires userId in toolContext");
+				// label 直传（spec D1）：canonical {id,resolved} 解析在 Nest 侧（resolvePresetSlotFromLabel），
+				// 非法 label 由 Nest 返回带合法清单的错误，模型一轮自纠；pi 侧不做二次猜测。
 				const preset: Record<string, unknown> = {
 					style: p.style,
 					color: p.color,
@@ -334,14 +340,8 @@ export function createCanvasWriteTools(
 					rhythm: p.rhythm,
 					camera: p.camera,
 				};
-				if (p.time_segments !== undefined) {
-					preset.timeSegments = p.time_segments.map((segment) => ({
-						startSec: segment.start_sec,
-						endSec: segment.end_sec,
-						action: segment.action,
-					}));
-				}
-				if (p.continuous_take !== undefined) preset.continuousTake = p.continuous_take;
+				if (p.time_segments !== undefined) preset.time_segments = p.time_segments;
+				if (p.continuous_take !== undefined) preset.continuous_take = p.continuous_take;
 				return withWriteSignal(
 					await client.post("/agent/internal/set-video-prompt-preset", {
 						sessionId: tc.sessionId,
