@@ -14,6 +14,11 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  resolveChromeBinary,
+  buildChromeArgs,
+  closeChromeGracefully,
+} from './lib/chrome-lifecycle.mjs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,7 +53,7 @@ export function readConfig(env) {
     width: num('LNKPI_PC_VIEWPORT_WIDTH', 1440),
     height: num('LNKPI_PC_VIEWPORT_HEIGHT', 900),
     minPcWidth: num('LNKPI_MIN_PC_WIDTH', 767),
-    chrome: env.LNKPI_PC_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chrome: env.LNKPI_PC_CHROME ?? '',
   }
 }
 
@@ -149,19 +154,22 @@ class Cdp {
 
 function launchChrome(cfg) {
   const profile = mkdtempSync(join(tmpdir(), 'lnkpi-pc-visual-'))
-  const child = spawn(cfg.chrome, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--no-proxy-server',
-    '--hide-scrollbars',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--force-device-scale-factor=1',
-    '--remote-debugging-port=' + cfg.cdpPort,
-    '--user-data-dir=' + profile,
-    'about:blank',
-  ], { stdio: 'ignore' })
+  const resolved = cfg.chrome
+    ? { binary: cfg.chrome, kind: 'explicit' }
+    : resolveChromeBinary({ env: process.env })
+  const child = spawn(resolved.binary, buildChromeArgs({
+    port: cfg.cdpPort,
+    profileDir: profile,
+    width: cfg.width,
+    height: cfg.height,
+    extraArgs: [
+      '--no-proxy-server',
+      '--hide-scrollbars',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--force-device-scale-factor=1',
+    ],
+  }), { stdio: 'ignore' })
   return child
 }
 
@@ -336,7 +344,10 @@ export async function main() {
     process.exitCode = verdict.ok ? 0 : 1
   } finally {
     if (cdp) cdp.close()
-    chrome.kill('SIGTERM')
+    const result = await closeChromeGracefully({ child: chrome, port: cfg.cdpPort })
+    if (result.method !== 'browser.close' && result.method !== 'already-exited') {
+      console.error('[chrome-lifecycle] non-graceful exit: ' + JSON.stringify(result))
+    }
   }
 }
 
