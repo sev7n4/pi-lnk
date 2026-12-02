@@ -54,6 +54,68 @@ describe('mergeRefsToPrompt fallback concat', () => {
   })
 })
 
+describe('mergeRefsToPrompt verbatim strategy', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.OPENAI_API_KEY
+  })
+
+  // spec 2026-12-02-video-text-ref-verbatim：权威内容（分镜提示词）逐字保留，
+  // 不走 LLM 归纳——不可审计、不可复现。local prompt 排末尾（buildTextEntries 先序）。
+  it('concatenates deterministically without calling LLM and flags mergedVerbatim', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await mergeRefsToPrompt({
+      sources: [
+        { refKey: 'T1', label: '分镜提示词', text: '分镜全文 ABC' },
+        { refKey: 'T2', label: '台词', text: '台词全文 DEF' },
+      ],
+      localPrompt: '对象引用段\n镜头：MCU 固定机位。',
+      downstreamType: 'video',
+      strategy: 'verbatim',
+      apiKey: 'test-key',
+    })
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(result.mergedVerbatim).toBe(true)
+    expect(result.skippedMerge).toBe(false)
+    expect(result.mergeDegraded).toBe(false)
+    expect(result.mergedText).toContain('【T1·分镜提示词】\n分镜全文 ABC')
+    expect(result.mergedText).toContain('【T2·台词】\n台词全文 DEF')
+    expect(result.mergedText).toContain('【local·本节点】\n对象引用段')
+    // 顺序：T refs 在前、local prompt 在后
+    expect(result.mergedText.indexOf('T1')).toBeLessThan(result.mergedText.indexOf('local·本节点'))
+  })
+
+  it('single entry still skips regardless of strategy', async () => {
+    const result = await mergeRefsToPrompt({
+      sources: [],
+      localPrompt: 'only',
+      downstreamType: 'video',
+      strategy: 'verbatim',
+    })
+    expect(result).toEqual({ mergedText: 'only', skippedMerge: true, mergeDegraded: false })
+  })
+
+  it('default strategy stays LLM merge (image path regression guard)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'merged result' } }] }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await mergeRefsToPrompt({
+      sources: [{ refKey: 'T1', label: 'L1', text: 'A' }],
+      localPrompt: 'B',
+      downstreamType: 'image',
+      apiKey: 'test-key',
+    })
+    expect(result).toEqual({ mergedText: 'merged result', skippedMerge: false, mergeDegraded: false })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+})
+
 describe('mergeRefsToPrompt LLM merge', () => {
   afterEach(() => {
     vi.unstubAllGlobals()

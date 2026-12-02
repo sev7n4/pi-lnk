@@ -29,7 +29,7 @@ description: 分镜静帧转视频（图生视频）与 motion 提示词设计�
 
 借鉴 Blyth 五层公式 + aicraft 的 frame lock / subject lock 框架，并接上规格《引用槽位 + 提示词指代》：
 
-0. **对象引用段**：有参考时先写，格式 `对象名(refKey)=职责`，一槽一职（禁写 `(P1, image-xxx)` 逗号括号清单，门禁按 `missing_object_slot_section` 硬拒）；例：`角色A(I1)=身份锚点`、`场景C(I3)=定场`、`道具E(I4)=状态`、`V1=运镜参考（仅节奏）`、`A1=角色B台词音色`。`(I1)` 是画布连线 refKey；`@I1 是侧栏芯片 key`，不要混写；`T1 不进视频模型`，台词/说明要抄进 prompt 正文
+0. **对象引用段**：有参考时先写，格式 `对象名(refKey)=职责`，一槽一职（禁写 `(P1, image-xxx)` 逗号括号清单，门禁按 `missing_object_slot_section` 硬拒）；例：`角色A(I1)=身份锚点`、`场景C(I3)=定场`、`道具E(I4)=状态`、`V1=运镜参考（仅节奏）`、`A1=角色B台词音色`、`分镜提示词(T1)=内容来源`。`(I1)` 是画布连线 refKey；`@I1 是侧栏芯片 key`，不要混写；`T1=内容来源`：生成时 T 槽全文确定性并入最终提示词，台词/说明挂 T 槽连线即可，不必抄进正文
 1. **Frame lock**：以上传静帧为精确首帧，构图与画面内容不变
 2. **Subject lock（不变量）**：用 `(I1)/(I4)` 指代身份与道具状态，写“保持不变”，不重述长相
 3. **Camera（一个运动 + 速度）**：只写**一个**相机运动（见词表），带方向与速度（缓慢 / 匀速 / 轻微）
@@ -85,7 +85,7 @@ description: 分镜静帧转视频（图生视频）与 motion 提示词设计�
 
 ## QA 闸门
 
-- **Gate 0 引用槽位契约**：prompt 中出现的 refKey 必须 ⊆ 节点实际 refs 且类型匹配；裸 `@I1` / `角色A@I1` / `T1` 冒充模型引用，或缺对象引用段，均为硬拒（机器 reason：`invalid_ref_slots` / `missing_object_slot_section` / `invalid_mode_or_capability`）
+- **Gate 0 引用槽位契约**：prompt 中出现的 refKey 必须 ⊆ 节点实际 refs 且类型匹配（T 槽合法：内容随生成全文送达）；裸 `@I1` / `角色A@I1` 冒充模型引用，或孤儿 refKey、或缺对象引用段，均为硬拒（机器 reason：`invalid_ref_slots` / `missing_object_slot_section` / `invalid_mode_or_capability`）
 - **Gate 1 不变量**：主体身份 / 面部 / 服装 / 道具形状与状态 / 构图 / 背景是否与静帧一致；任何漂移即 REVISE
 - **Gate 2 运动契约**：相机运动是否与镜头表一致；主体动作是否单一可读；相机与主体是否在争注意力（争了就拆镜）
 - **Gate 3 生成缺陷**：无跳切、无新增物体、无文字变形、无手部与面部崩坏、无意外背景替换
@@ -113,7 +113,7 @@ description: 分镜静帧转视频（图生视频）与 motion 提示词设计�
 - 不虚构已生成；`propose_generation` 确认前不调用 `run_video_generation`
 - 生成耗时长（约 11 分钟/条），**批量与重出要有节制**：先便宜测试、再批量
 - 静帧未获批不上视频；本 skill 不负责改静帧（回 drama-storyboard）
-- 引用画布 ref 写 `(I1)`；`@I1` 只按侧栏芯片解释；`T1` 不进视频模型，台词必须写进 prompt 正文
+- 引用画布 ref 写 `(I1)`；`@I1` 只按侧栏芯片解释；`T1`=内容来源（生成时全文并入提示词），台词挂 T 槽连线即可
 - **成片剪辑、合成、发布、配乐生成不在本 skill 范围**
 
 ## 变更记录
@@ -121,7 +121,8 @@ description: 分镜静帧转视频（图生视频）与 motion 提示词设计�
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
 - **0.3.0** (2026-12-01)：**专业模板规范落地**——新增模板段，要求先调用 `set_video_prompt_preset` 写入五类基础 preset；prompt 必须包含五类 marker；长镜头时间分段与 `continuousTake` 绑定；相机只写视觉意图。
-- **0.2.0** (2026-12-01)：**引用槽位规范落地**——motion 六段扩为七段，前置对象引用段；明确 `(I1)` 画布 refKey、`@I1` 侧栏芯片 key、`T1` 不进视频模型；新增 Gate 0 引用槽位硬拒与模式选择补充。
+- **0.2.0** (2026-12-01)：**引用槽位规范落地**——motion 六段扩为七段，前置对象引用段；明确 `(I1)` 画布 refKey、`@I1` 侧栏芯片 key；新增 Gate 0 引用槽位硬拒与模式选择补充。
+- **0.3.0** (2026-12-02)：**T 槽语义修正**（spec 2026-12-02-video-text-ref-verbatim）——撤销「T1 不进视频模型」（#1047 判据读漏 prompt 合并层的假结论）：T 槽合法且内容在生成时确定性全文并入最终提示词（不走 LLM 归纳），对象引用段须声明 T 槽职责行。
 - **0.1.0** (2026-09-29)：初版。综合社区最佳实践，为短剧/漫剧图生视频调优：
   - 「图管外观、prompt 管时间」与五层公式（主体运动 / 相机运动 / 环境运动 / 节奏 / 不变量）借鉴 Blyth image-to-video prompt guide
   - Frame lock / Subject lock / Camera / Action / Secondary motion / Prohibitions 六段结构与「Motion Split」（相机与主体分开写、时长取最短）借鉴 aicraft.academy 的 image-to-video prompting 框架

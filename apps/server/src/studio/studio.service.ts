@@ -592,8 +592,9 @@ export class StudioService {
     credentials?: { apiKey?: string; baseUrl?: string },
     model?: string,
     videoImageRefs?: Array<{ refKey: string; label: string }>,
+    strategy?: 'verbatim' | 'merge',
   ) {
-    const { mergedText, skippedMerge, mergeDegraded } = await mergeRefsToPrompt({
+    const { mergedText, skippedMerge, mergeDegraded, mergedVerbatim } = await mergeRefsToPrompt({
       sources: extractTextSources(refs),
       localPrompt: localPrompt.trim() || undefined,
       downstreamType,
@@ -607,11 +608,13 @@ export class StudioService {
       apiKey: credentials?.apiKey ?? process.env.OPENAI_API_KEY,
       baseUrl: credentials?.baseUrl ?? process.env.OPENAI_BASE_URL,
       model: mergeChatModel(downstreamType, model),
+      strategy,
     })
     return {
       mergedText,
       skippedMerge,
       mergeDegraded,
+      mergedVerbatim,
       referenceImages: extractReferenceImages(refs),
     }
   }
@@ -2207,6 +2210,7 @@ export class StudioService {
       resolved.source === 'user' ? resolved.credentials : undefined,
       resolved.modelName,
       referenceBundle.images.map(({ refKey, label }) => ({ refKey, label })),
+      'verbatim',
     )
     const built = (() => {
       try {

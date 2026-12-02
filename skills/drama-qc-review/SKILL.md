@@ -41,7 +41,7 @@ description: 短剧/漫剧审片与一致性审计。当用户要求审片、质
 
 | reason | 含义 | 派发 |
 |---|---|---|
-| `invalid_ref_slots` | 孤儿 refKey / 槽位类型错配 / `T1` 冒充视频引用 / 裸 `@I1` 或 `角色A@I1` | 回 drama-motion-video 或 drama-storyboard 修 prompt 与连线 |
+| `invalid_ref_slots` | 孤儿 refKey / 槽位类型错配 / 裸 `@I1` 或 `角色A@I1` | 回 drama-motion-video 或 drama-storyboard 修 prompt 与连线 |
 | `missing_object_slot_section` | 声称了槽位却没有对象引用段，或对象引用段缺职责 | 回 drama-motion-video 补 `对象名(refKey)=职责` |
 | `invalid_mode_or_capability` | refs 数量不足以支撑 `first_last_frame` / `reference_to_video` | 回 drama-motion-video 补参考或切模式；模型能力由 adapter/preflight 继续 fail-closed |
 | `invalid_prompt_preset` | 缺 `videoPromptPreset` / 维度不齐 / label 非法（错误自带合法 label 清单） | 回 drama-motion-video 先 `list_video_prompt_presets` 查权威 label，再 `set_video_prompt_preset` 按清单逐字重传 |

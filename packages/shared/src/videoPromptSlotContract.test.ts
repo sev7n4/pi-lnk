@@ -47,6 +47,24 @@ describe('validateVideoPromptSlotContract', () => {
     expect(verdict.analysis.orphanSlots).toContain('I9')
   })
 
+  it('E3-form rejection teaches prefix whitelist and bound refKeys（EP 复测 E3 自纠连败回归锚）', () => {
+    // E3 前缀非法，连槽位正则都不匹配——真实落点是「对象引用段为空」分支
+    //（EP 会话 cmx4a7qh 生产复测同形态），消息必须直接给出合法前缀与绑定清单。
+    const prompt = '对象引用段\n分镜(E3)=定场\n镜头：缓慢推轨。'
+    const verdict = validateVideoPromptSlotContract({ prompt, refs: refs() })
+    expect(verdict.ok).toBe(false)
+    expect(verdict.reason).toBe('missing_object_slot_section')
+    expect(verdict.message).toContain('I/V/A/T')
+    expect(verdict.message).toContain('本节点当前绑定：I1(image)')
+    expect(verdict.message).toContain('T1(text)')
+  })
+
+  it('empty-bound message tells model to wire refs first', () => {
+    const verdict = validateVideoPromptSlotContract({ prompt: '镜头：I1 做动作。', refs: [] })
+    expect(verdict.ok).toBe(false)
+    expect(verdict.message).toContain('本节点当前无绑定 ref，请先在画布连线')
+  })
+
   it('rejects wrong media type slot', () => {
     const prompt = '对象引用段\n参考视频(V1)=运镜参考\n镜头：V1 运镜。'
     const malformed = [{ refKey: 'V1', mediaType: 'image' as const, label: '坏数据' }]
@@ -55,11 +73,18 @@ describe('validateVideoPromptSlotContract', () => {
     expect(verdict.analysis.wrongTypeSlots).toContain('V1')
   })
 
-  it('rejects T1 as model-visible reference', () => {
+  it('accepts T1 slot with object section row（主工作流：分镜提示词 T1 送达视频）', () => {
+    const prompt = `${objectSection}分镜提示词(T1)=内容来源：本镜分镜全文\n\n镜头：I1 把道具递给 I2，台词见 T1。`
+    const verdict = validateVideoPromptSlotContract({ prompt, refs: refs() })
+    expect(verdict.ok).toBe(true)
+  })
+
+  it('T1 slot claimed without object section row is rejected as missing section', () => {
     const prompt = `${objectSection}\n台词：参考文案(T1)。`
     const verdict = validateVideoPromptSlotContract({ prompt, refs: refs() })
     expect(verdict.ok).toBe(false)
-    expect(verdict.analysis.textSlots).toContain('T1')
+    expect(verdict.reason).toBe('missing_object_slot_section')
+    expect(verdict.message).toContain('T1')
   })
 
   it('rejects bare chip ref and name-at-key mix', () => {
@@ -107,14 +132,14 @@ describe('validateVideoPromptSlotContract', () => {
   })
 
   it('rejects reference_to_video with text ref only', () => {
-    const prompt = `${objectSection}\n台词：T1。`
+    const prompt = '对象引用段\n台词(T1)=内容来源\n镜头：T1 全文内容。'
     const verdict = validateVideoPromptSlotContract({
       prompt,
       refs: [{ refKey: 'T1', mediaType: 'text', label: '文案' }],
       videoMode: 'reference_to_video',
     })
     expect(verdict.ok).toBe(false)
-    expect(verdict.reason).toBe('invalid_ref_slots')
+    expect(verdict.reason).toBe('invalid_mode_or_capability')
   })
 
   it('rejects reference_to_video when no sendable refs', () => {

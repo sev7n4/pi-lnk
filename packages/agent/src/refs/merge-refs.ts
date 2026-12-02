@@ -89,11 +89,26 @@ export async function mergeRefsToPrompt(input: {
   apiKey?: string
   baseUrl?: string
   model?: string
-}): Promise<{ mergedText: string; skippedMerge: boolean; mergeDegraded: boolean }> {
+  /**
+   * 'verbatim'（默认 'merge'）：确定性拼接（fallbackConcat 格式），不走 LLM 归纳——
+   * 用于分镜提示词等权威内容：逐字保留、可审计、可复现（同一输入必产出同一 mergedText）。
+   */
+  strategy?: 'verbatim' | 'merge'
+}): Promise<{ mergedText: string; skippedMerge: boolean; mergeDegraded: boolean; mergedVerbatim?: boolean }> {
   const entries = buildTextEntries(input.sources, input.localPrompt)
 
   if (entries.length <= 1) {
     return { mergedText: entries[0]?.text ?? '', skippedMerge: true, mergeDegraded: false }
+  }
+
+  if (input.strategy === 'verbatim') {
+    // 与 LLM 成功 / 降级三态可区分（诊断 C2 教训）：mergedVerbatim=true 只出现在 verbatim 策略下。
+    return {
+      mergedText: fallbackConcat(entries),
+      skippedMerge: false,
+      mergeDegraded: false,
+      mergedVerbatim: true,
+    }
   }
 
   const key = input.apiKey ?? process.env.OPENAI_API_KEY
