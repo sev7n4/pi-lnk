@@ -138,16 +138,22 @@ export function validateVideoPromptSlotContract(input: {
     return fail('invalid_ref_slots', `${analysis.wrongTypeSlots.join('、')} 的槽位类型与真实 ref 不匹配`)
   }
   if (analysis.hasSlotClaim && !analysis.hasObjectSection) {
-    return fail('missing_object_slot_section', '缺少对象引用段，请写 对象名(refKey)=职责，一槽一职')
+    return fail(
+      'missing_object_slot_section',
+      '缺少对象引用段：prompt 先写「对象引用段：」header，其下每行 对象名(refKey)=职责（一槽一职，如 角色A(I1)=身份锚点）；(P1, image-xxx) 逗号括号清单不算职责行',
+    )
   }
   if (analysis.hasObjectSection && analysis.objectSectionSlots.length === 0) {
-    return fail('missing_object_slot_section', '对象引用段为空，请至少写一行 对象名(refKey)=职责')
+    return fail(
+      'missing_object_slot_section',
+      '对象引用段为空：每行必须是 对象名(refKey)=职责（如 角色A(I1)=身份锚点、场景C(I3)=定场）；(P1, image-xxx) 逗号括号清单不算合法行',
+    )
   }
   const missingFromSection = analysis.slots.filter((slot) => !analysis.objectSectionSlots.includes(slot))
   if (missingFromSection.length > 0) {
     return fail(
       'missing_object_slot_section',
-      `对象引用段缺少 ${missingFromSection.join('、')} 的职责说明`,
+      `对象引用段缺少 ${missingFromSection.join('、')} 的职责说明：补一行 ${missingFromSection[0]}(refKey)=职责；逗号括号清单 (P1, image-xxx) 不算合法行`,
     )
   }
 

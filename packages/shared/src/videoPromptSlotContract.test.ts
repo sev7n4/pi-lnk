@@ -75,6 +75,22 @@ describe('validateVideoPromptSlotContract', () => {
     const verdict = validateVideoPromptSlotContract({ prompt: '镜头：I1 做动作。', refs: refs() })
     expect(verdict.ok).toBe(false)
     expect(verdict.reason).toBe('missing_object_slot_section')
+    // P1 反模式命名（spec 2026-12-02-propose-gate-hardening §4.3）：消息必须点名
+    // (P1, image-xxx) 逗号括号清单非法，并给合法行式示例——EP 会话生产实证
+    // （cmx4a7qh，2026-12-02）：模型写 (P03, image-1796137867735-12) 被拒却无自纠线索。
+    expect(verdict.message).toContain('(P1, image-xxx)')
+    expect(verdict.message).toContain('对象名(refKey)=职责')
+  })
+
+  it('comma-parenthesized pair list in section header is not a legal slot line（EP 事故形态回归锚）', () => {
+    const verdict = validateVideoPromptSlotContract({
+      prompt: '对象引用段：\n(P03, image-1796137867735-12)\n镜头：缓慢推轨。',
+      refs: refs(),
+    })
+    expect(verdict.ok).toBe(false)
+    expect(verdict.reason).toBe('missing_object_slot_section')
+    expect(verdict.message).toContain('对象引用段为空')
+    expect(verdict.message).toContain('(P1, image-xxx)')
   })
 
   it('allows ordinary prompt without slot claim', () => {

@@ -523,6 +523,8 @@ function fakeNestClient(
 		waitImageResult?: Record<string, unknown>;
 		/** B2：wait-image-generation 抛错（模拟服务端等待失败 → 降级节点轮询）。 */
 		waitImageThrows?: boolean;
+		/** D2（spec 2026-12-02-propose-gate-hardening）：get-node 返回的节点真实 type（顶层）。缺省 = 无 type（不可解析）。 */
+		nodeType?: string;
 	} = {},
 ) {
 	let i = 0;
@@ -559,6 +561,7 @@ function fakeNestClient(
 					snapshotDone = true;
 					return {
 						id: "n1",
+						...(opts.nodeType ? { type: opts.nodeType } : {}),
 						data: {
 							status: "pending_confirm",
 							...(opts.snapshotRecordId ? { generationRecordId: opts.snapshotRecordId } : {}),
@@ -571,7 +574,7 @@ function fakeNestClient(
 				if (opts.failFirst && called++ < opts.failFirst) throw new Error("503 transient");
 				const read = pollReads[Math.min(i++, pollReads.length - 1)];
 				const data = typeof read === "string" ? { status: read } : read;
-				return { id: "n1", data };
+				return { id: "n1", ...(opts.nodeType ? { type: opts.nodeType } : {}), data };
 			}
 			return { ok: true }; // propose-generation 等
 		},
@@ -638,7 +641,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 		const reg = new PendingToolRegistry();
 		const client = fakeNestClient(
 			[{ status: "completed", generationRecordId: "rec-new", generationStartedAt: "2026-10-13T01:00:00Z" }],
-			{ snapshotRecordId: "rec-old" },
+			{ snapshotRecordId: "rec-old", nodeType: "image" },
 		);
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
@@ -653,7 +656,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 		const reg = new PendingToolRegistry();
 		const client = fakeNestClient(
 			[{ status: "completed", generationStartedAt: "2026-10-13T01:05:00Z" }],
-			{ snapshotStartedAt: "2026-10-13T01:00:00Z" },
+			{ snapshotStartedAt: "2026-10-13T01:00:00Z", nodeType: "image" },
 		);
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
@@ -678,7 +681,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 
 	it("确认路径 pending_confirm→generating（前端确认会清 pending_confirm 并自起生成）→ confirmed=true reason=generating 且文案不诱导 run_*", async () => {
 		const reg = new PendingToolRegistry();
-		const client = fakeNestClient(["pending_confirm", "generating"]);
+		const client = fakeNestClient(["pending_confirm", "generating"], { nodeType: "image" });
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
 		);
@@ -697,7 +700,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 		// get-node 恒 pending_confirm：若仍靠轮询判定，本用例只能跑到 30min 超时——
 		// answered 必须**自己**收口（2026-10-06 修：此前 answered 被映射成 timeout=
 		// 用户点了生成却被回「未在时限内确认」）。
-		const client = fakeNestClient(["pending_confirm"]);
+		const client = fakeNestClient(["pending_confirm"], { nodeType: "image" });
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
 		);
@@ -722,6 +725,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 	it("B1 job 化：确认后 start 返回 recordId ⇒ 即返 job handle，绝不调 wait-*", async () => {
 		const reg = new PendingToolRegistry();
 		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
 			startResult: { generationRecordId: "rec-new" },
 		});
 		const [propose] = createCanvasWriteTools(client, {
@@ -754,7 +758,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 
 	it("B1 job 化：start 未回传 recordId ⇒ 仍即返（绝不降级只读轮询）", async () => {
 		const reg = new PendingToolRegistry();
-		const client = fakeNestClient(["pending_confirm"]);
+		const client = fakeNestClient(["pending_confirm"], { nodeType: "image" });
 		const [propose] = createCanvasWriteTools(client, {
 			registry: reg,
 			pollMs: 5,
@@ -815,6 +819,7 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 		const calls: Array<{ sid: string; node: string; phase: string }> = [];
 		const nodeStatuses: Array<Record<string, unknown>> = [];
 		const client = fakeNestClient(["generating"], {
+			nodeType: "image",
 			startResult: { generationRecordId: "rec-new" },
 		});
 		const [propose] = createCanvasWriteTools(client, {
@@ -1111,7 +1116,9 @@ describe("propose_generation 确认即启动（P0-1）", () => {
 
 	it("answered → runtime 直调 start-image-generation（执行权收编服务端，body 三字段）", async () => {
 		const reg = new PendingToolRegistry();
-		const client = fakeNestClient(["pending_confirm"]);
+		// D2（spec 2026-12-02-propose-gate-hardening）：`??"image"` 兜底已退役——无 summary
+		// 时按 get-node 节点真实 type 兜底，测试显式注入 image。
+		const client = fakeNestClient(["pending_confirm"], { nodeType: "image" });
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
 		);
@@ -1135,6 +1142,7 @@ describe("propose_generation 确认即启动（P0-1）", () => {
 			payload: { id: "n1", data: { status: "generating", generationRecordId: "rec_live" } },
 		};
 		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
 			startResult: { generationRecordId: "rec_live", actions: [generating] },
 		});
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
@@ -1160,6 +1168,7 @@ describe("propose_generation 确认即启动（P0-1）", () => {
 	it("answered → start 响应缺 actions 时现造 generating 快照（旧 Nest 兼容，绝不缺席）", async () => {
 		const reg = new PendingToolRegistry();
 		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
 			startResult: { generationRecordId: "rec_syn" },
 		});
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
@@ -1231,7 +1240,7 @@ describe("propose_generation 确认即启动（P0-1）", () => {
 
 	it("启动失败（start 抛 500）→ fail 信号 + 明说未启动，绝不装「生成中」", async () => {
 		const reg = new PendingToolRegistry();
-		const client = fakeNestClient(["pending_confirm"], { startThrows: true });
+		const client = fakeNestClient(["pending_confirm"], { nodeType: "image", startThrows: true });
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
 		);
@@ -1266,6 +1275,7 @@ describe("propose_generation 确认即启动（P0-1）", () => {
 			payload: { id: "n1", data: { status: "generating", generationRecordId: "rec1" } },
 		};
 		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
 			startResult: { generationRecordId: "rec1", actions: [generating] },
 		});
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
@@ -1451,12 +1461,160 @@ describe("propose_generation RB-D5 门禁短路", () => {
 
 	it("Nest 正常放行（无 confirmed:false）→ 不短路，走既有路径（Review Focus 5 回归锚）", async () => {
 		const reg = new PendingToolRegistry();
-		const client = fakeNestClient(["generating"]);
+		const client = fakeNestClient(["generating"], { nodeType: "image" });
 		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
 			(t) => t.name === "propose_generation",
 		);
 		const result = await run(propose, { node_id: "n1" });
 		assert.equal((result.details as { confirmed?: boolean }).confirmed, true);
+	});
+});
+
+// ── propose_generation 通用门禁短路 + start 分派 fail-closed ──────────────────
+// 生产实证（EP 会话 cmx4a7qh001jkq601q0a6zq8z，2026-12-02）：
+// D1 = 旧代码只对 reason==='missing_refs' 短路，其余 confirmed:false 门禁短路
+//      （missing_object_slot_section 等）漏进 4 秒阻塞确认窗 → waiting_user 卡照发 →
+//      轮询见 draft×2 → 误判「用户取消」（8 次 propose 全部 4.05s 整点 rejected）。
+// D2 = start 分派 `summary?.type ?? "image"` 兜底把 video 节点派发成
+//      start-image-generation（agnes-image-2.1-flash 出 PNG 假视频，33 积分）。
+// spec：docs/superpowers/specs/2026-12-02-propose-gate-hardening-design.md
+describe("propose_generation 通用门禁短路 + start 分派 fail-closed（EP 会话双缺陷根治）", () => {
+	/** 轮询式等待（registry 挂载），超时即抛错防用例假绿（与阻塞确认 describe 同形）。 */
+	async function waitFor(cond: () => boolean, timeoutMs = 1000): Promise<void> {
+		const start = Date.now();
+		while (!cond()) {
+			if (Date.now() - start > timeoutMs) throw new Error("waitFor timeout");
+			await new Promise((r) => setTimeout(r, 2));
+		}
+	}
+
+	it("D1: confirmed:false reason=missing_object_slot_section → 通用短路返回，不进阻塞窗、零 get-node、registry 无 pending", async () => {
+		const reg = new PendingToolRegistry();
+		const outcomes: Array<[string, boolean]> = [];
+		const bind: string[] = [];
+		const client = fakeNestClient([], {
+			proposeResult: {
+				confirmed: false,
+				reason: "missing_object_slot_section",
+				message: "对象引用段为空，请至少写一行 对象名(refKey)=职责（不要写 (P1, image-xxx) 逗号清单）",
+			},
+		});
+		const [propose] = createCanvasWriteTools(client, {
+			registry: reg,
+			pollMs: 5,
+			onProposeOutcome: (reason, confirmed) => outcomes.push([reason, confirmed]),
+			onSidebarRefBind: (o) => bind.push(o),
+		}).filter((t) => t.name === "propose_generation");
+
+		const result = await run(propose, { node_id: "n1" });
+		const text = String((result.content as Array<{ text: string }>)[0].text);
+		assert.match(text, /missing_object_slot_section/);
+		assert.match(text, /对象名\(refKey\)=职责/);
+		const details = result.details as {
+			ok?: boolean;
+			confirmed?: boolean;
+			_signal?: { status?: string; retryable?: boolean; errorCode?: string };
+		};
+		assert.equal(details.ok, false);
+		assert.equal(details.confirmed, false);
+		assert.deepEqual(details._signal, {
+			status: "failed",
+			retryable: false,
+			errorCode: "missing_object_slot_section",
+		});
+		// 短路：只有 propose-generation 一次调用，无快照/轮询 get-node，registry 无 pending
+		assert.equal(client.posts.length, 1);
+		assert.equal(client.posts[0].path, "/agent/internal/propose-generation");
+		assert.equal(client.stats.getNodeCalls, 0);
+		assert.equal(reg.hasPending("s1"), false);
+		// 结算归因：门禁短路也是一次 propose 结算；missing_refs 专属观测不得误触发
+		assert.deepEqual(outcomes, [["missing_object_slot_section", false]]);
+		assert.deepEqual(bind, []);
+	});
+
+	it("D1: 未知门禁 reason（invalid_prompt_preset）→ 原样透传 reason/message，errorCode 同名", async () => {
+		const client = fakeNestClient([], {
+			proposeResult: { confirmed: false, reason: "invalid_prompt_preset", message: "预设与时长不兼容" },
+		});
+		const outcomes: Array<[string, boolean]> = [];
+		const [propose] = createCanvasWriteTools(client, {
+			onProposeOutcome: (reason, confirmed) => outcomes.push([reason, confirmed]),
+		}).filter((t) => t.name === "propose_generation");
+		const result = await run(propose, { node_id: "n1" });
+		const text = String((result.content as Array<{ text: string }>)[0].text);
+		assert.match(text, /invalid_prompt_preset/);
+		assert.match(text, /预设与时长不兼容/);
+		const details = result.details as { _signal?: { errorCode?: string } };
+		assert.equal(details._signal?.errorCode, "invalid_prompt_preset");
+		assert.deepEqual(outcomes, [["invalid_prompt_preset", false]]);
+	});
+
+	it("D1: confirmed:false 无 reason → reason=gate_rejected 兜底（fail-closed 绝不进阻塞窗）", async () => {
+		const client = fakeNestClient([], { proposeResult: { confirmed: false } });
+		const [propose] = createCanvasWriteTools(client, {
+			registry: new PendingToolRegistry(),
+			pollMs: 5,
+		}).filter((t) => t.name === "propose_generation");
+		const result = await run(propose, { node_id: "n1" });
+		const text = String((result.content as Array<{ text: string }>)[0].text);
+		assert.match(text, /gate_rejected/);
+		assert.equal(
+			(result.details as { confirmed?: boolean }).confirmed,
+			false,
+		);
+	});
+
+	it("D2: 无 summary + get-node type=video → 兜底派发 start-video-generation（绝不误派 image）", async () => {
+		const reg = new PendingToolRegistry();
+		const client = fakeNestClient(["pending_confirm"], { nodeType: "video" });
+		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
+			(t) => t.name === "propose_generation",
+		);
+		const pending = run(propose, { node_id: "n1" });
+		await waitFor(() => reg.hasPending("s1"));
+		reg.answer("s1", "tc1", {});
+		await pending;
+		assert.ok(
+			client.posts.some((p) => p.path === "/agent/internal/start-video-generation"),
+			"start-video-generation 未被调用",
+		);
+		assert.ok(
+			!client.posts.some((p) => p.path === "/agent/internal/start-image-generation"),
+			"video 节点被误派 start-image-generation（D2 事故形态）",
+		);
+	});
+
+	it("D2: 无 summary 且节点 type 不可解析 → fail-closed started:false，零 start-* 调用", async () => {
+		const reg = new PendingToolRegistry();
+		const client = fakeNestClient(["pending_confirm"]); // 无 nodeType ⇒ get-node 也无 type
+		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
+			(t) => t.name === "propose_generation",
+		);
+		const pending = run(propose, { node_id: "n1" });
+		await waitFor(() => reg.hasPending("s1"));
+		reg.answer("s1", "tc1", {});
+		const result = await pending;
+		const text = String((result.content as Array<{ text: string }>)[0].text);
+		assert.match(text, /生成未启动/);
+		assert.match(text, /不要声称正在出图/);
+		const details = result.details as {
+			ok?: boolean;
+			confirmed?: boolean;
+			started?: boolean;
+			_signal?: { status?: string; retryable?: boolean; errorCode?: string };
+		};
+		assert.equal(details.ok, false);
+		assert.equal(details.confirmed, true);
+		assert.equal(details.started, false);
+		assert.deepEqual(details._signal, {
+			status: "failed",
+			retryable: false,
+			errorCode: "start_type_unresolved",
+		});
+		assert.ok(
+			!client.posts.some((p) => p.path.startsWith("/agent/internal/start-")),
+			"类型不可解析时仍调用了 start-*（fail-closed 失守）",
+		);
 	});
 });
 
