@@ -1003,6 +1003,7 @@ export class MaterialService {
     credentials?: { apiKey?: string; baseUrl?: string },
     model?: string,
     videoImageRefs?: Array<{ refKey: string; label: string }>,
+    strategy?: 'verbatim' | 'merge',
   ) {
     const { mergedText, skippedMerge, mergeDegraded } = await mergeRefsToPrompt({
       sources: extractTextSources(refs),
@@ -1018,6 +1019,7 @@ export class MaterialService {
       apiKey: credentials?.apiKey ?? process.env.OPENAI_API_KEY,
       baseUrl: credentials?.baseUrl ?? process.env.OPENAI_BASE_URL,
       model: mergeChatModel(downstreamType, model),
+      strategy,
     })
     return {
       mergedText,
@@ -1252,6 +1254,7 @@ export class MaterialService {
       resolved.source === 'user' ? resolved.credentials : undefined,
       resolved.modelName,
       referenceBundle.images.map(({ refKey, label }) => ({ refKey, label })),
+      'verbatim',
     )
     this.logger.log(
       JSON.stringify({

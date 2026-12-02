@@ -164,6 +164,28 @@ describe('AgentCanvasToolsService video slot QA gate', () => {
     expect(result).toMatchObject({ confirmed: false, reason: 'invalid_mode_or_capability' })
   })
 
+  it('accepts T1 slot with object section row（spec 2026-12-02-video-text-ref-verbatim 主工作流）', async () => {
+    const preset = validPreset()
+    videoNode({
+      prompt: [
+        '对象引用段',
+        '分镜提示词(T1)=内容来源',
+        '角色A(I1)=身份锚点',
+        '',
+        ...expectedPresetMarkers(preset),
+        '',
+        '镜头：I1 做动作，台词见 T1。',
+      ].join('\n'),
+      videoPromptPreset: preset,
+      localRefs: [
+        imageRef('image-1'),
+        { id: 'text-1', mediaType: 'text', sourceKind: 'upload', label: '分镜提示词', text: '分镜全文' },
+      ],
+    })
+    const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
+    expect('summary' in result).toBe(true)
+  })
+
   it('allows ordinary prompt without slot claim', async () => {
     const preset = validPreset()
     videoNode({ prompt: expectedPresetMarkers(preset).join('\n'), videoPromptPreset: preset })
