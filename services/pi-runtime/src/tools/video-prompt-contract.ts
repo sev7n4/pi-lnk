@@ -9,7 +9,7 @@ import { readStringField } from "../hook-contract.js";
  */
 export const VIDEO_MOTION_CONTRACT_REMINDER =
 	"【图生视频 prompt 契约】有参考时 prompt 第一行必须是 header「对象引用段：」，其下每行 名称(refKey)=职责，一槽一职，例如 角色A(I1)=身份锚点/场景C(I3)=定场/参考视频(V1)=运镜；" +
-	"(I1) 是画布 refKey，@I1 是侧栏芯片 key，不要混写，T1 不进视频模型。" +
+	"(I1) 是画布 refKey，@I1 是侧栏芯片 key，不要混写，T1 不进视频模型；禁 (P1, image-xxx) 逗号括号清单（missing_object_slot_section 硬拒）。" +
 	"随后只写运动：① 一个运镜（方向与速度）② 一个主体主导动作 ③ 必要环境次运动 ④ 禁止项（变形/新增物体/崩坏）。" +
 	"检查 prompt 是否复述静帧外观，若是请在 propose 前用 upsert_media_node 改写为纯运动描述。";
 

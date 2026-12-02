@@ -547,11 +547,18 @@ export function createCanvasWriteTools(
 					sidebarImageCount,
 					...(hasParams ? { params } : {}),
 				});
-				// RB-D5 短路：Nest fail-closed ⇒ 不进阻塞等待，镜像同工具 not-confirmed 结果形状
-				// （Ruling 1：withWriteSignal 会包出 {ok:true,data} 与 fail-closed 语义矛盾）。
-				// 判定键严格双条件：confirmed === false 且 reason === 'missing_refs'（Review Focus 5）。
-				const gate = (base ?? null) as { confirmed?: unknown; reason?: unknown; message?: unknown } | null;
-				if (gate && gate.confirmed === false && gate.reason === "missing_refs") {
+			// RB-D5 短路：Nest fail-closed ⇒ 不进阻塞等待，镜像同工具 not-confirmed 结果形状
+			// （Ruling 1：withWriteSignal 会包出 {ok:true,data} 与 fail-closed 语义矛盾）。
+			// D1（spec 2026-12-02-propose-gate-hardening-design §4.1）：判定放宽为**任意**
+			// confirmed === false——生产实证（EP 会话 cmx4a7qh，2026-12-02）：旧代码只认
+			// reason==='missing_refs'，其余门禁短路（missing_object_slot_section 等）漏进
+			// 4 秒阻塞确认窗 → waiting_user 卡照发 → 轮询见 draft×2 → 误判「用户取消」。
+			const gate = (base ?? null) as { confirmed?: unknown; reason?: unknown; message?: unknown } | null;
+			if (gate && gate.confirmed === false) {
+				const reason =
+					typeof gate.reason === "string" && gate.reason ? gate.reason : "gate_rejected";
+				// missing_refs 保留专属观测（RB-D9 sidebar_ref_bind short_circuit + 计数）
+				if (reason === "missing_refs") {
 					// P2 结算归因：短路也是一次 propose 结算（分母不失真）
 					onProposeOutcome?.("missing_refs", false);
 					// RB-D9（#407）：门禁短路 = 一条 sidebar_ref_bind 的 short_circuit 观测 + 一次 missing_refs 短路累计
@@ -575,6 +582,27 @@ export function createCanvasWriteTools(
 							},
 						};
 				}
+				// 通用门禁短路（D1 根治）：结构化透传 reason/message 给模型自纠，绝不发
+				// waiting_user、绝不进阻塞窗。same-args 重试无意义（须先改 prompt/参考）⇒ retryable:false。
+				onProposeOutcome?.(reason, false);
+				const gateMessage =
+					typeof gate.message === "string" && gate.message
+						? gate.message
+						: "生成门禁拒绝了本次提议（prompt/参考不满足契约），未向用户弹出确认卡；请按上述原因修正节点内容后重试 propose_generation。";
+				return {
+					content: [
+						{
+							type: "text",
+							text: JSON.stringify({ ok: false, confirmed: false, reason, message: gateMessage }),
+						},
+					],
+					details: {
+						ok: false,
+						confirmed: false,
+						_signal: { status: "failed", retryable: false, errorCode: reason },
+					},
+				};
+			}
 				// P1-D（spec 2026-11-02-p1d-approval-tiering-design §3.2）：服务端 auto-approve
 				// 短路——Nest 已判 tier 并直调 start-*（节点已 generating），工具不进阻塞
 				// 等待/轮询；返回形态与 B-5 off 非阻塞路径一致（withWriteSignal）。
@@ -770,20 +798,62 @@ export function createCanvasWriteTools(
 				let startedRecordId: string | undefined;
 				let liveActions: Record<string, unknown>[] = [];
 				try {
-					// 节点类型取 propose-generation 返回的 summary（Nest 侧已算好，不二次 get-node
-					// ——二次读会吃掉测试与生产的轮询序列，summary.type 是既有字段）。
-					// P1-B B6（spec §4.1 幂等/epoch）：start 请求原样带回 propose 时的
-					// proposalEpoch，Nest 校验不等 ⇒ 409（撤回重提后迟到确认被拒）。
-					// run_* 工具无 propose 上下文 ⇒ 不带（Nest 缺省跳过校验，兼容面）。
-					const baseInfo = (base ?? null) as {
-						summary?: { type?: unknown; audioKind?: unknown; proposalEpoch?: unknown };
-					} | null;
-					const nodeType = String(baseInfo?.summary?.type ?? "image");
-					const startEndpoint =
-						nodeType === "video" ? "/agent/internal/start-video-generation"
-						: nodeType === "text" ? "/agent/internal/start-text-generation"
-						: nodeType === "audio" ? "/agent/internal/start-audio-generation"
-						: "/agent/internal/start-image-generation";
+				// 节点类型取 propose-generation 返回的 summary（Nest 侧已算好，不二次 get-node
+				// ——二次读会吃掉测试与生产的轮询序列，summary.type 是既有字段）。
+				// P1-B B6（spec §4.1 幂等/epoch）：start 请求原样带回 propose 时的
+				// proposalEpoch，Nest 校验不等 ⇒ 409（撤回重提后迟到确认被拒）。
+				// run_* 工具无 propose 上下文 ⇒ 不带（Nest 缺省跳过校验，兼容面）。
+				const baseInfo = (base ?? null) as {
+					summary?: { type?: unknown; audioKind?: unknown; proposalEpoch?: unknown };
+				} | null;
+				// D2（spec 2026-12-02-propose-gate-hardening-design §4.2）：`??"image"` 兜底已退役。
+				// 生产实证（EP 会话 cmx4a7qh，2026-12-02）：门禁短路响应无 summary ⇒ 兜底 image
+				// 把 video 节点派发成 start-image-generation（PNG 假视频）。summary.type 合法时
+				// 直用（现行为零改动）；缺失/未知时按 get-node 节点真实 type 二次确认；仍不可解析
+				// ⇒ fail-closed（started:false，绝不猜 image、绝不调 start-*）。
+				const KNOWN_START_TYPES = ["video", "text", "audio", "image"];
+				let nodeType: string | undefined;
+				const summaryType = baseInfo?.summary?.type;
+				if (typeof summaryType === "string" && KNOWN_START_TYPES.includes(summaryType)) {
+					nodeType = summaryType;
+				}
+				if (!nodeType) {
+					try {
+						const fallbackNode = (await client.post("/agent/internal/get-node", {
+							sessionId: tc.sessionId,
+							nodeId: p.node_id,
+						})) as { type?: unknown } | null;
+						const t = typeof fallbackNode?.type === "string" ? fallbackNode.type : "";
+						if (KNOWN_START_TYPES.includes(t)) nodeType = t;
+					} catch {
+						/* 读不回节点 ⇒ 落到下方 fail-closed */
+					}
+				}
+				if (!nodeType) {
+					return {
+						content: [{
+							type: "text",
+							text: JSON.stringify({
+								ok: false,
+								confirmed: true,
+								started: false,
+								message:
+									"生成确认已收到，但无法确定节点类型（propose 响应与节点数据均无合法 type），生成未启动。请如实告知用户生成未能启动，不要声称正在出图；向用户说明情况并等待用户指示，不要对该节点调用 run_*。",
+							}),
+						}],
+						details: {
+							ok: false,
+							confirmed: true,
+							started: false,
+							_signal: { status: "failed", retryable: false, errorCode: "start_type_unresolved" },
+						},
+					};
+				}
+				const startEndpoint =
+					nodeType === "video" ? "/agent/internal/start-video-generation"
+					: nodeType === "text" ? "/agent/internal/start-text-generation"
+					: nodeType === "audio" ? "/agent/internal/start-audio-generation"
+					: "/agent/internal/start-image-generation";
 					const startRes = (await client.post(
 						startEndpoint,
 						{
