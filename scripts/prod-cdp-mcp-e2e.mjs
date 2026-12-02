@@ -25,10 +25,15 @@ import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Cdp, mintJwt, dedupeTabs } from './prod-cdp-smoke.mjs'
+import {
+  resolveChromeBinary,
+  buildChromeArgs,
+  closeChromeGracefully,
+  waitForCdp,
+} from './lib/chrome-lifecycle.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const ok = (v) => (v ? 'PASS' : 'FAIL')
-const CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 // ---------------------------------------------------------------- config ----
 
@@ -78,29 +83,29 @@ async function apiJson(base, token, path, method = 'GET', body) {
 
 async function launchChrome(cfg) {
   const api = `http://127.0.0.1:${cfg.cdpPort}`
-  // 残留实例自清理：上一轮 FATAL 退出可能留下 Chrome 占端口（Browser.close 不达）。
-  try {
-    await fetch(api + '/json/close-browser', { method: 'PUT' })
-    await sleep(1500)
-  } catch {}
+  const { binary } = resolveChromeBinary({ env: process.env })
   const profile = `/tmp/lnkpi-mcp-chrome-${cfg.mode}-${Date.now()}`
-  const child = spawn(CHROME_BIN, [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
-    `--remote-debugging-port=${cfg.cdpPort}`,
-    `--window-size=${cfg.width},${cfg.height}`,
-    `--user-data-dir=${profile}`,
-    'about:blank',
-  ], { stdio: 'ignore', detached: true })
-  child.unref()
-  for (let i = 0; i < 20; i++) {
-    try { await (await fetch(api + '/json/version')).json(); return api } catch { await sleep(500) }
+  const child = spawn(binary, buildChromeArgs({
+    port: cfg.cdpPort,
+    profileDir: profile,
+    width: cfg.width,
+    height: cfg.height,
+  }), { stdio: 'ignore' })
+  try {
+    await waitForCdp({ port: cfg.cdpPort })
+  } catch (e) {
+    // 启动失败也必须回收子进程，否则重演孤儿 Chrome + code_sign_clone 泄漏。
+    child.kill('SIGTERM')
+    throw e
   }
-  throw new Error('headless chrome did not come up on ' + api)
+  return { api, child }
 }
 
-async function closeChrome(api) {
-  try { await fetch(api + '/json/close-browser', { method: 'PUT' }) } catch {}
-  await sleep(1000)
+async function closeChrome(api, child) {
+  const result = await closeChromeGracefully({ child, port: Number(api.split(':').pop()) })
+  if (result.method !== 'browser.close' && result.method !== 'already-exited') {
+    console.error('[chrome-lifecycle] non-graceful exit: ' + JSON.stringify(result))
+  }
 }
 
 // ------------------------------------------------------------- preflight ----
@@ -395,7 +400,7 @@ async function runMode(cfg) {
     console.log(`[session] created ${cfg.sessionId} (${r.status})`)
   }
 
-  const api = await launchChrome(cfg)
+  const { api, child } = await launchChrome(cfg)
   const checks = []
   const add = (id, status, detail) => checks.push({ id, status, detail })
   try {
@@ -488,7 +493,7 @@ async function runMode(cfg) {
       add('R1_revoke_ui', 'FAIL', 'sheet reopen failed: ' + JSON.stringify(reOpened).slice(0, 80))
     }
   } finally {
-    await closeChrome(api)
+    await closeChrome(api, child)
   }
   return { checks }
 }
