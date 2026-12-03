@@ -98,6 +98,7 @@ export {
 } from './studio/edit-adapter'
 export {
   buildVideoReferenceBundle,
+  deriveFrameAuthority,
   inferVideoScenario,
 } from './studio/video-refs'
 export type {

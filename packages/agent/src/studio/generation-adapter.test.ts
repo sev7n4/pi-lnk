@@ -1047,3 +1047,81 @@ describe('catalogRows 注入（B2 S2-1c）', () => {
     expect(out.meta.modelFallback).toBeUndefined()
   })
 })
+
+describe('meta.frameRoles 投影（P2 authority 生产者单一出处）', () => {
+  it('apimart FLF ∧ 恰 2 图 ⇒ first_last；FLF ∧ 3 图（通用参考 wire，无帧角色）⇒ 无 frameRoles', () => {
+    const two = buildVideoProviderOptions({
+      modelKey: 'seedance-2.0-min',
+      videoMode: 'first_last_frame',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/1.png' },
+        { refKey: 'I2', mediaType: 'image', url: 'https://cdn/2.png' },
+      ]),
+    })
+    expect(two.meta.frameRoles).toBe('first_last')
+    expect(two.meta.refWire).toBe('apimart_first_last')
+
+    const three = buildVideoProviderOptions({
+      modelKey: 'seedance-2.0-min',
+      videoMode: 'first_last_frame',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/1.png' },
+        { refKey: 'I2', mediaType: 'image', url: 'https://cdn/2.png' },
+        { refKey: 'I3', mediaType: 'image', url: 'https://cdn/3.png' },
+      ]),
+    })
+    expect(three.meta.frameRoles).toBeUndefined()
+    expect(three.meta.refWire).toBe('apimart_multimodal')
+  })
+
+  it('seedance 单图 i2v ⇒ first；agnes2.5 单图（reference 模式，无帧角色）⇒ 无 frameRoles', () => {
+    const seedance = buildVideoProviderOptions({
+      modelKey: 'seedance-2.0-min',
+      videoMode: 'image_to_video',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      ]),
+    })
+    expect(seedance.meta.frameRoles).toBe('first')
+
+    const agnes = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'image_to_video',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      ]),
+    })
+    expect(agnes.meta.frameRoles).toBeUndefined()
+  })
+
+  it('fal_h3_max 双图（含非 FLF 模式）⇒ first_last；单图 ⇒ first', () => {
+    const pair = buildVideoProviderOptions({
+      modelKey: 'h3-max',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+        { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+      ]),
+    })
+    expect(pair.meta.frameRoles).toBe('first_last')
+
+    const single = buildVideoProviderOptions({
+      modelKey: 'h3-max',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      ]),
+    })
+    expect(single.meta.frameRoles).toBe('first')
+  })
+})
+
+  it('I1 负例：seedance 单图 i2v + 音频参考 ⇒ seedanceSingleI2v 门不满足 ⇒ 无 frameRoles（防门条件改动静默回归）', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'seedance-2.0-min',
+      videoMode: 'image_to_video',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+        { refKey: 'A1', mediaType: 'audio', url: 'https://cdn/v.mp3' },
+      ]),
+    })
+    expect(r.meta.frameRoles).toBeUndefined()
+  })
