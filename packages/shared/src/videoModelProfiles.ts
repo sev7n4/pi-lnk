@@ -121,6 +121,151 @@ export function resolveAgnesNativeMode(input: {
   }
 }
 
+/**
+ * 统一视频选模判据（A.4 五级，2026-12-03 第1刀）。
+ *
+ * 输入信号优先级（高→低，显式意图 fail-closed 不被降级）：
+ *   1. 显式模式（UI chip / videoMode）：过能力门；不支持 → supported:false + 可操作 error
+ *   2. role hints（first_frame/last_frame/reference_*）：首尾与参考互斥
+ *   3. 语义 hints（对象引用段/一致性/过渡/音频参考）：过能力门
+ *   4. 数量兜底：0→text；1 图按 capabilities.singleImageNativeMode；2+→reference
+ *   5. 能力门：最终模式必须由 capabilities 支持
+ *
+ * agnes 2.5 家族委托 {@link resolveAgnesNativeMode}（单一真相源，#1054 已生产验证）；
+ * 其余模型族由本函数按 capabilities 判定。输出 nativeMode 供 adapter 写 meta.effectiveNativeMode，
+ * reason 写 meta.modeReason，让 agent 与用户可复算「为什么选了这个模式」。
+ */
+export type NativeVideoMode =
+  | 'text'
+  | 'i2v'
+  | 'first_last'
+  | 'keyframe'
+  | 'reference'
+  | 'audio_ref'
+
+export interface NativeVideoModeDecision {
+  nativeMode: NativeVideoMode
+  reason: string
+  supported: boolean
+  error?: string
+}
+
+export interface NativeVideoModeCapabilities {
+  supportsFirstLastFrame: boolean
+  supportsVideoRef: boolean
+  supportsAudioRef: boolean
+  supportsReferenceToVideo: boolean
+  supportsFirstFrame: boolean
+  singleImageNativeMode: 'i2v' | 'reference'
+}
+
+export function resolveNativeVideoMode(input: {
+  capabilities: NativeVideoModeCapabilities
+  explicitMode?: 'text_to_video' | 'image_to_video' | 'first_last_frame' | 'reference_to_video'
+  roleHints?: { firstFrame?: boolean; lastFrame?: boolean; reference?: boolean }
+  semanticHints?: { referenceConsistency?: boolean; transition?: boolean; audioReference?: boolean }
+  counts: { images: number; videos: number; audios: number }
+}): NativeVideoModeDecision {
+  const { capabilities: cap, counts } = input
+  const total = counts.images + counts.videos + counts.audios
+  const ok = (nativeMode: NativeVideoMode, reason: string): NativeVideoModeDecision =>
+    ({ nativeMode, reason, supported: true })
+  const reject = (error: string, reason: string): NativeVideoModeDecision =>
+    ({ nativeMode: 'text', reason, supported: false, error })
+
+  // agnes 2.5 家族：委托既有判据（保持 #1054 生产行为逐字段一致）。
+  // 识别标志：singleImageNativeMode==='reference' 且 supportsFirstFrame（只有 agnes2.5 满足）。
+  const isAgnes25Cap = cap.singleImageNativeMode === 'reference' && cap.supportsFirstFrame
+  const hasExtraHints = Boolean(
+    input.roleHints && Object.values(input.roleHints).some(Boolean)
+    || input.semanticHints && Object.values(input.semanticHints).some(Boolean),
+  )
+  // 仅在无 role/semantic hints 时委托（#1054 已生产验证的 explicit/count 判据）；
+  // 有 hints 时走统一 L2/L3 能力门，避免 fail-closed 被委托绕过。
+  if (isAgnes25Cap && !hasExtraHints) {
+    const explicit = input.explicitMode ?? (total === 0 ? 'text_to_video' : 'image_to_video')
+    const delegated = resolveAgnesNativeMode({ videoMode: explicit, imageCount: counts.images })
+    const mapped = delegated.nativeMode === 'keyframe' ? 'keyframe' as const
+      : delegated.nativeMode === 'reference' ? 'reference' as const
+        : 'text' as const
+    return ok(mapped, delegated.reason)
+  }
+
+  // L1 显式模式
+  if (input.explicitMode === 'text_to_video') return ok('text', 'explicit:text_to_video')
+  if (input.explicitMode === 'first_last_frame') {
+    if (!cap.supportsFirstLastFrame && !cap.supportsFirstFrame) {
+      return reject('当前模型不支持首尾帧/关键帧模式', 'explicit:first_last_frame')
+    }
+    return ok(cap.supportsFirstLastFrame ? 'first_last' : 'i2v', 'explicit:first_last_frame')
+  }
+  if (input.explicitMode === 'reference_to_video') {
+    if (!cap.supportsReferenceToVideo) {
+      return reject('当前模型不支持参考生成模式', 'explicit:reference_to_video')
+    }
+    return ok('reference', 'explicit:reference_to_video')
+  }
+
+  // L2 role hints
+  const roles = input.roleHints
+  if (roles?.reference && (roles.firstFrame || roles.lastFrame)) {
+    return reject('首帧/末帧角色与参考角色互斥，不能同时出现', 'role:conflict')
+  }
+  if (roles?.firstFrame && roles.lastFrame) {
+    return ok(cap.supportsFirstLastFrame ? 'first_last' : 'i2v', 'role:first_last_frame')
+  }
+  if (roles?.reference) {
+    if (!cap.supportsReferenceToVideo) {
+      return reject('当前模型不支持参考生成模式', 'role:reference')
+    }
+    return ok('reference', 'role:reference')
+  }
+  if (roles?.firstFrame || roles?.lastFrame) {
+    return ok(cap.supportsFirstFrame ? 'i2v' : 'text', 'role:single_frame')
+  }
+
+  // L3 语义 hints
+  const hints = input.semanticHints
+  if (hints?.audioReference) {
+    if (!cap.supportsAudioRef) {
+      return reject('当前模型不支持音频参考模式', 'semantic:audio_reference')
+    }
+    return ok('audio_ref', 'semantic:audio_reference')
+  }
+  if (hints?.referenceConsistency) {
+    if (!cap.supportsReferenceToVideo) {
+      return reject('参考图一致性语义需要模型的参考生成能力，当前模型不支持', 'semantic:reference_consistency')
+    }
+    return ok('reference', 'semantic:reference_consistency')
+  }
+  if (hints?.transition) {
+    if (!cap.supportsFirstLastFrame && !cap.supportsFirstFrame) {
+      return reject('过渡/定格语义需要首尾帧模式，当前模型不支持', 'semantic:transition')
+    }
+    return ok('first_last', 'semantic:transition')
+  }
+
+  // L4 数量兜底
+  if (total === 0) return ok('text', 'count:empty')
+  if (counts.images === 1 && counts.videos === 0 && counts.audios === 0) {
+    return ok(cap.singleImageNativeMode === 'reference' ? 'reference' : 'i2v', 'count:single_image')
+  }
+  if (counts.videos > 0) {
+    if (!cap.supportsVideoRef) return reject('当前模型不支持视频参考', 'count:video_ref')
+    return ok('reference', 'count:video_ref')
+  }
+  if (counts.images >= 2) {
+    if (cap.supportsReferenceToVideo) return ok('reference', 'count:multi_image')
+    if (cap.supportsFirstLastFrame) return ok('first_last', 'count:multi_image')
+    return ok('i2v', 'count:multi_image')
+  }
+  if (counts.audios > 0) {
+    if (!cap.supportsAudioRef) return reject('当前模型不支持音频参考', 'count:audio_ref')
+    return ok('audio_ref', 'count:audio_ref')
+  }
+  return ok('text', 'count:empty')
+}
+
 function isOfficialMiniMaxH3VideoModel(modelKey: string, gatewayModelId: string): boolean {
   return /^minimax-h3$/i.test(modelKey) || /^minimax-h3$/i.test(gatewayModelId)
 }

@@ -527,6 +527,57 @@ describe('AgnesVideoProvider', () => {
     expect(body.size).toBe('720P')
   })
 
+  it('consumes effectiveNativeMode=keyframe even without refWire (第1刀：消除双通道)', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ video_id: 'vid-25kf2' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'completed', url: 'https://example.com/kf25b.mp4' }) })
+
+    const provider = new AgnesVideoProvider(
+      'test-key',
+      'https://apihub.agnes-ai.com/v1',
+      'https://apihub.agnes-ai.com',
+      'agnes-video-2.5-flash',
+      0,
+    )
+    await provider.generate('turn', {
+      model: 'agnes-video-2.5-flash',
+      referenceImages: ['https://cdn/a.png', 'https://cdn/b.png'],
+      aspectRatio: '16:9',
+      // 关键：无 refWire、无 videoMode，仅靠统一判据透传字段
+      effectiveNativeMode: 'keyframe',
+    })
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as Record<string, unknown>
+    expect(body.mode).toBe('keyframe')
+    expect(body.first_frame).toBe('https://cdn/a.png')
+    expect(body.last_frame).toBe('https://cdn/b.png')
+    expect(body).not.toHaveProperty('aspect_ratio')
+  })
+
+  it('effectiveNativeMode=reference keeps aspect_ratio (第1刀：防过度修正)', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ video_id: 'vid-25ref2' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'completed', url: 'https://example.com/ref25b.mp4' }) })
+
+    const provider = new AgnesVideoProvider(
+      'test-key',
+      'https://apihub.agnes-ai.com/v1',
+      'https://apihub.agnes-ai.com',
+      'agnes-video-2.5-flash',
+      0,
+    )
+    await provider.generate('turn', {
+      model: 'agnes-video-2.5-flash',
+      referenceImages: ['https://cdn/a.png', 'https://cdn/b.png'],
+      aspectRatio: '16:9',
+      effectiveNativeMode: 'reference',
+    })
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as Record<string, unknown>
+    expect(body.mode).toBe('reference')
+    expect(body.aspect_ratio).toBe('16:9')
+  })
+
   it('maps a single reference image to 2.5 flash reference mode', async () => {
     fetchMock
       .mockResolvedValueOnce({

@@ -643,6 +643,88 @@ describe('buildVideoProviderOptions', () => {
   })
 })
 
+// 第1刀：统一选模判据接线（Seedance 单图首帧 / H3 混合≤12 回归锁 / effectiveNativeMode 透传 / fail-closed）
+describe('buildVideoProviderOptions 统一选模判据（第1刀）', () => {
+  it('Seedance 单图 image_to_video → first_frame role（不再误走 reference_images）', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+    ])
+    const r = buildVideoProviderOptions({
+      modelKey: 'seedance-2.0',
+      gatewayModelHint: 'doubao-seedance-2.0',
+      videoMode: 'image_to_video',
+      referenceBundle: bundle,
+    })
+    expect(r.providerOptions.imageWithRoles).toEqual([
+      { url: 'https://cdn/a.png', role: 'first_frame' },
+    ])
+    expect(r.meta.nativeParams.image_with_roles).toEqual([
+      { url: 'https://cdn/a.png', role: 'first_frame' },
+    ])
+    // 向后兼容：referenceImages 仍保留（server 层既有契约），provider 优先消费 imageWithRoles
+    expect(r.providerOptions.referenceImages).toEqual(['https://cdn/a.png'])
+  })
+
+  it('H3 reference_to_video 混合 12 个文件（9图+3视频）接受', () => {
+    const bundle = buildVideoReferenceBundle([
+      ...Array.from({ length: 9 }, (_, i) => ({
+        refKey: `I${i + 1}`, mediaType: 'image' as const, url: `https://cdn/${i + 1}.png`,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        refKey: `V${i + 1}`, mediaType: 'video' as const, url: `https://cdn/v${i + 1}.mp4`,
+      })),
+    ])
+    expect(() => buildVideoProviderOptions({
+      modelKey: 'minimax-h3',
+      videoMode: 'reference_to_video',
+      referenceBundle: bundle,
+    })).not.toThrow()
+  })
+
+  it('H3 reference_to_video 混合 13 个文件（9图+3视频+1音频）拒绝', () => {
+    const bundle = buildVideoReferenceBundle([
+      ...Array.from({ length: 9 }, (_, i) => ({
+        refKey: `I${i + 1}`, mediaType: 'image' as const, url: `https://cdn/${i + 1}.png`,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        refKey: `V${i + 1}`, mediaType: 'video' as const, url: `https://cdn/v${i + 1}.mp4`,
+      })),
+      { refKey: 'A1', mediaType: 'audio', url: 'https://cdn/a1.mp3' },
+    ])
+    expect(() => buildVideoProviderOptions({
+      modelKey: 'minimax-h3',
+      videoMode: 'reference_to_video',
+      referenceBundle: bundle,
+    })).toThrow('参考文件合计最多 12 个')
+  })
+
+  it('agnes 2.5 透传 effectiveNativeMode 给 providerOptions', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+    ])
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'image_to_video',
+      referenceBundle: bundle,
+    })
+    expect(r.providerOptions.effectiveNativeMode).toBe('reference')
+    expect(r.meta.effectiveNativeMode).toBe('reference')
+  })
+
+  it('显式不支持的 reference_to_video → fail-closed（不静默降级）', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+    ])
+    expect(() => buildVideoProviderOptions({
+      modelKey: 'agnes-video-v2.0',
+      videoMode: 'reference_to_video',
+      referenceBundle: bundle,
+    })).toThrow(/不支持.*参考/)
+  })
+})
+
 describe('buildImageProviderOptions', () => {
   it('passes modelId size n with none refImageMode when no references', () => {
     const r = buildImageProviderOptions({

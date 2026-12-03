@@ -20,6 +20,10 @@ export interface VideoModelCapabilities {
   maxAudioRefs: number
   firstLastFrameLabel: string
   keyframesLabel: string
+  /** 单图能否锁定为 first_frame（Seedance/H3/agnes2.5=true；agnes2.0/fal 走 legacy wire）。 */
+  supportsFirstFrame: boolean
+  /** 单图 i2v 的原生模式：agnes2.5 单图仍走 reference，H3/Seedance 走 i2v。 */
+  singleImageNativeMode: 'i2v' | 'reference'
 }
 
 export function resolveVideoModelCapabilities(
@@ -59,5 +63,8 @@ export function resolveVideoModelCapabilities(
       ? '关键帧过渡'
       : supportsFirstLastFrame ? '严格首尾帧' : '关键帧过渡',
     keyframesLabel: isAgnes ? '关键帧过渡' : '多图参考',
+    // 第1刀：单图首帧能力与单图原生模式语义（agnes2.5 reference vs 其余 i2v）。
+    supportsFirstFrame: isSeedance || isOfficialH3 || isAgnes25,
+    singleImageNativeMode: isAgnes25 ? 'reference' : 'i2v',
   }
 }

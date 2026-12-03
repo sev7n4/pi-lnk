@@ -8,6 +8,8 @@ import {
   resolveVideoModelProfile,
   isAgnesVideo25Family,
   resolveAgnesNativeMode,
+  resolveNativeVideoMode,
+  resolveVideoModelCapabilities,
   videoModeForbidsAspectRatio,
   usesNativeImageRefs,
   isApimartBackedImageModel,
@@ -616,6 +618,8 @@ export interface VideoProviderGenerateOptions {
   referenceAudios?: string[]
   imageWithRoles?: Array<{ url: string; role: string }>
   videoMode?: VideoMode
+  /** 统一选模判据结果（第1刀）：provider 优先消费，消除 refWire 未传的隐性双通道。 */
+  effectiveNativeMode?: string
   returnLastFrame?: boolean
   pollIntervalMs?: number
   maxPollMs?: number
@@ -843,6 +847,21 @@ export function buildVideoProviderOptions(input: {
     ? resolveAgnesNativeMode({ videoMode, imageCount })
     : undefined
 
+  // 第1刀：统一选模判据（A.4 五级 + fail-closed）。agnes2.5 仍以既有判据为准（#1054 生产行为不变），
+  // 统一判据负责：① 显式不支持模式 fail-closed；② 给 provider 透传 effectiveNativeMode。
+  const capabilities = resolveVideoModelCapabilities(resolvedKey, catalogGateway)
+  const unifiedMode = resolveNativeVideoMode({
+    capabilities,
+    explicitMode: videoMode,
+    counts: { images: imageCount, videos: videoCount, audios: audioCount },
+  })
+  if (!unifiedMode.supported) {
+    throw new Error(unifiedMode.error ?? `当前模型不支持所选视频模式（${videoMode ?? '未指定'}）`)
+  }
+  // agnes2.5 用既有判据值（保持 #1054 reason 口径），其余用统一判据结果。
+  const effectiveNativeMode: string = resolvedMode?.nativeMode ?? unifiedMode.nativeMode
+  providerOptions.effectiveNativeMode = effectiveNativeMode
+
   if (profile.refWire === 'agnes_single_image') {
     // v2.0 无 reference 能力，保留「图数≥2 → keyframes」旧 wire。
     if (isAgnes25ForMode && resolvedMode) {
@@ -911,10 +930,23 @@ export function buildVideoProviderOptions(input: {
       refVideoMode = clampedBundle.videos.length ? 'metadata_only' : 'none'
       refAudioMode = clampedBundle.audios.length ? 'metadata_only' : 'none'
     } else {
+      // 第1刀：Seedance 单图 i2v 走 first_frame role（官方语义：单图 i2v 应锁定首帧）。
+      // 仅「单图 + image_to_video + 模型支持首帧 + 判据判为 i2v」时启用，多图参考/视频/音频路径不变。
+      const seedanceSingleI2v =
+        imageCount === 1 && videoCount === 0 && audioCount === 0
+        && videoMode === 'image_to_video'
+        && capabilities.supportsFirstFrame
+        && effectiveNativeMode === 'i2v'
       if (imageCount) {
+        // referenceImages 保持既有契约（server 层与既有测试依赖它），
+        // provider 端 imageWithRoles 优先消费 → first_frame 语义生效且向后兼容。
         providerOptions.referenceImages = bundle.images.map((ref) => ref.url)
         nativeParams.image_urls = providerOptions.referenceImages
         refImageMode = 'native'
+      }
+      if (seedanceSingleI2v) {
+        providerOptions.imageWithRoles = [{ url: bundle.images[0].url, role: 'first_frame' }]
+        nativeParams.image_with_roles = providerOptions.imageWithRoles
       }
       if (videoCount) {
         providerOptions.referenceVideos = bundle.videos.map((ref) => ref.url)
@@ -1082,7 +1114,7 @@ export function buildVideoProviderOptions(input: {
       scenario,
       ...(resolvedMode
         ? { effectiveNativeMode: resolvedMode.nativeMode, modeReason: resolvedMode.reason }
-        : {}),
+        : { effectiveNativeMode: unifiedMode.nativeMode, modeReason: unifiedMode.reason }),
       ...(profile.variantTag ? { variantTag: profile.variantTag } : {}),
       ...(catalogFallback ? { modelFallback: true } : {}),
     },
