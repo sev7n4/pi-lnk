@@ -34,6 +34,8 @@ export interface VideoGenerateOptions {
   referenceAudios?: string[]
   imageWithRoles?: Array<{ url: string; role: string }>
   refWire?: VideoRefWire
+  /** 统一选模判据结果（第1刀）：优先消费，消除 refWire 未传 provider 的隐性双通道。 */
+  effectiveNativeMode?: string
   pollIntervalMs?: number
   maxPollMs?: number
 }
@@ -211,9 +213,12 @@ function buildAgnes25VideoBody(
   // 2026-12-03 根治：改为正向判据。原来 `videoMode !== 'reference_to_video'`
   // 的负向兜底把用户默认的 image_to_video + 2 图（S4 多图参考）错塞进 keyframe。
   // 现在只有显式 keyframes wire / first_last_frame 才走关键帧，其余有图走 reference。
-  const useKeyframe =
-    images.length >= 2 &&
-    (options?.refWire === 'agnes_keyframes' || options?.videoMode === 'first_last_frame')
+  // 第1刀：优先消费 adapter 透传的统一判据结果（消除 refWire 未传的隐性双通道）；
+  // 无该字段时回退原正向判据（#1054 生产行为，向后兼容）。
+  const useKeyframe = options?.effectiveNativeMode
+    ? options.effectiveNativeMode === 'keyframe'
+    : images.length >= 2 &&
+      (options?.refWire === 'agnes_keyframes' || options?.videoMode === 'first_last_frame')
 
   const body: Record<string, unknown> = {
     model,
