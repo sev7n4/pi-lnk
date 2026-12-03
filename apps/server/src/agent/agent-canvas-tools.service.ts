@@ -185,15 +185,29 @@ export function computeNodeContentHash(data: Record<string, unknown> | null | un
  * 「前端 saveCanvas 整份覆盖抹掉服务端写的 stale/version」）。action 载荷里携带的这些
  * 字段在进 applier 前剥除——更新走浅合并，不剥会把服务端刚写的标记一键抹掉。
  */
-const SERVER_OWNED_ASSET_FIELDS: ReadonlySet<string> = new Set(['stale', 'contentHash', 'version'])
+const SERVER_OWNED_ASSET_FIELDS: ReadonlySet<string> = new Set([
+  'stale', 'contentHash', 'version',
+  // P1：身份 / 钉版 / 血统只能由服务端单一写者投影，模型自报一律剥除（spec §5.2）
+  'assetId', 'pinnedVersion', 'derivedFrom',
+])
 
-export function stripServerOwnedAssetFields(actions: CanvasAction[]): CanvasAction[] {
+/** P1：三键只由服务端两处已验证写点投影；agent 入口一律剥除。
+ *  用一个显式开关区分「服务端投影」与「模型自报」，避免把服务端自己写的事实也剥掉。 */
+const SERVER_PROJECTED_IDENTITY_FIELDS: ReadonlySet<string> = new Set([
+  'assetId', 'pinnedVersion', 'derivedFrom',
+])
+
+export function stripServerOwnedAssetFields(
+  actions: CanvasAction[],
+  opts: { allowServerProjection?: boolean } = {},
+): CanvasAction[] {
   return actions.map((action) => {
     if (action.type !== 'update_node' && action.type !== 'add_node') return action
     const data = (action.payload as { data?: unknown }).data
     if (!data || typeof data !== 'object' || Array.isArray(data)) return action
     const owned = Object.keys(data as Record<string, unknown>).filter((k) =>
-      SERVER_OWNED_ASSET_FIELDS.has(k),
+      SERVER_OWNED_ASSET_FIELDS.has(k) &&
+      !(opts.allowServerProjection === true && SERVER_PROJECTED_IDENTITY_FIELDS.has(k)),
     )
     if (owned.length === 0) return action
     const cleaned = { ...(data as Record<string, unknown>) }
@@ -2258,7 +2272,7 @@ export class AgentCanvasToolsService {
     nodeId: string
     refOrder: string[]
   }): Promise<{ actions: CanvasAction[] }> {
-    const { canvas } = await this.loadSession(input.sessionId)
+    const { canvas, userId } = await this.loadSession(input.sessionId)
     if (!canvas.nodes.some((n) => n.id === input.nodeId)) {
       throw new NotFoundException('节点不存在')
     }
@@ -2279,12 +2293,26 @@ export class AgentCanvasToolsService {
       })
     }
 
+    // P1：血统只从源节点的服务端 assetId 派生（不是 prompt / 标题解析）；
+    // 历史画布可能残留伪造 / 陈旧 assetId ⇒ 必须再经 UserAsset / PUBLIC_ASSETS 查证；
+    // 多源取首个已验证身份，零事实则不写该键（禁造数）。
+    let derivedFrom: string | undefined
+    for (const sourceId of input.refOrder) {
+      const candidate = (canvas.nodes.find((n) => n.id === sourceId)?.data as Record<string, unknown> | undefined)?.assetId
+      if (typeof candidate !== 'string' || candidate.length === 0) continue
+      const verified = PUBLIC_ASSETS.some((a) => a.id === candidate) ||
+        Boolean(await this.prisma.userAsset.findFirst({ where: { id: candidate, userId } }))
+      if (verified) { derivedFrom = candidate; break }
+    }
     actions.push({
       type: 'update_node',
-      payload: { id: input.nodeId, data: { refOrder: edgeIds } },
+      payload: {
+        id: input.nodeId,
+        data: { refOrder: edgeIds, ...(derivedFrom ? { derivedFrom } : {}) },
+      },
     })
 
-    await this.persist(input.sessionId, actions)
+    await this.persist(input.sessionId, actions, true) // P1：derivedFrom 由服务端从源节点 assetId 投影
     return { actions }
   }
 
@@ -3609,11 +3637,14 @@ export class AgentCanvasToolsService {
             url,
             status: 'completed',
             label: label || nodeTitle(node),
+            // P1：assetId 已在上方由 userAsset.findFirst / PUBLIC_ASSETS 查证；
+            // 这是唯一服务端写入点，模型自报的同名键已被 stripServerOwnedAssetFields 剥除。
+            assetId: input.assetId,
           },
         },
       },
     ]
-    await this.persist(input.sessionId, actions)
+    await this.persist(input.sessionId, actions, true) // P1：assetId 来自上方 findFirst / PUBLIC_ASSETS 查证
     return {
       actions,
       canvasCommands: [{ type: 'focus_node', nodeId: input.nodeId }],
@@ -4879,6 +4910,7 @@ export class AgentCanvasToolsService {
   private async persist(
     sessionId: string,
     actions: CanvasAction[],
+    serverProjection = false,
   ): Promise<CanvasData> {
     await this.expireStaleStage(sessionId)
     if (actions.length === 0) {
@@ -4901,7 +4933,9 @@ export class AgentCanvasToolsService {
       }
       const current = parseCanvas(session.canvasData)
       // D-1 Review Focus 1：server 专属资产字段进 applier 前剥除（见 stripServerOwnedAssetFields）。
-      const safeActions = stripServerOwnedAssetFields(actions)
+      const safeActions = stripServerOwnedAssetFields(actions, {
+        allowServerProjection: serverProjection,
+      })
       const updated = this.applier.apply(current, safeActions, {
         onGuardReject: (nodeId) =>
           this.logger.warn(`terminal_regen_rejected sessionId=${sessionId} nodeId=${nodeId}`),

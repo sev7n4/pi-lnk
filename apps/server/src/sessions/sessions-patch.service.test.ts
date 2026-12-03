@@ -94,6 +94,46 @@ describe('sanitizeClientOps（C1a 纯函数）', () => {
     warn.mockRestore()
   })
 
+  it('P1：assetId / pinnedVersion / derivedFrom 只由服务端投影 ⇒ PATCH 伪造键被剥除', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { sanitized, strippedKeys } = sanitizeClientOps([
+      {
+        type: 'update_node',
+        payload: {
+          id: 'n1',
+          data: { assetId: 'forged', pinnedVersion: 999, derivedFrom: 'ghost', title: '保留' },
+        },
+      },
+    ])
+    expect(strippedKeys).toBe(3)
+    const data = (sanitized[0] as { payload: { data: Record<string, unknown> } }).payload.data
+    expect(data).toEqual({ title: '保留' })
+    for (const key of ['assetId', 'pinnedVersion', 'derivedFrom']) {
+      expect(CLIENT_FORBIDDEN_NODE_DATA_KEYS.has(key)).toBe(true)
+      expect(key in data).toBe(false)
+    }
+    warn.mockRestore()
+  })
+
+  it('P1 fix：add_node 携带同名伪造键同样被剥除（堵住 update_node-only 绕过）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { sanitized, strippedKeys } = sanitizeClientOps([
+      {
+        type: 'add_node',
+        payload: {
+          id: 'n2',
+          nodeType: 'image',
+          position: { x: 0, y: 0 },
+          data: { assetId: 'forged', pinnedVersion: 9, derivedFrom: 'ghost', title: '保留' },
+        },
+      },
+    ])
+    expect(strippedKeys).toBe(3)
+    const data = (sanitized[0] as { payload: { data: Record<string, unknown> } }).payload.data
+    expect(data).toEqual({ title: '保留' })
+    warn.mockRestore()
+  })
+
   it('双端 ratchet：web canvasDiff 与服务端禁写键名单逐字一致（防单侧放宽）', () => {
     const webSrc = readFileSync(
       fileURLToPath(new URL('../../../web/src/utils/canvasDiff.ts', import.meta.url)),

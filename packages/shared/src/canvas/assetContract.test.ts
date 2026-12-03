@@ -43,6 +43,25 @@ describe("MaterialMeta", () => {
     const bad = JSON.stringify({ authority: { face: { level: "best" } } });
     expect(parseMaterialMeta(bad).ok).toBe(false);
   });
+  it("P1：真实 metadata（诊断键）不再被 strict parser 全盘拒收，且只摘取 authority", () => {
+    const real = JSON.stringify({
+      model: "agnes-2.5-flash",
+      chargedPoints: 12,
+      referenceImages: ["https://x/1.png"],
+      mediaInfo: { width: 1280, height: 720 },
+      authority: { face: { level: "primary", pinnedVersion: 3 } },
+    });
+    const r = parseMaterialMeta(real);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value).toEqual({ authority: { face: { level: "primary", pinnedVersion: 3 } } });
+      expect("model" in r.value).toBe(false);
+    }
+  });
+  it("P1：诊断键存在但 authority 非法仍拒绝（放行未知键 ≠ 放宽语义门）", () => {
+    const bad = JSON.stringify({ model: "m", authority: { face: { level: "best" } } });
+    expect(parseMaterialMeta(bad).ok).toBe(false);
+  });
 });
 
 describe("枚举闭集", () => {
