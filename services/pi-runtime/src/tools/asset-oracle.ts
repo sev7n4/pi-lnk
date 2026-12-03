@@ -8,6 +8,9 @@ const CHARS_PER_SEC = 4.5; // spec §6.1-3：中文口播 4–5 字/秒，取 4.
 
 export function judgeIdClosure(input: { registeredIds: readonly string[]; referencedIds: readonly string[] }): OracleVerdict {
   const registered = input.registeredIds;
+  if (registered.length === 0 && input.referencedIds.length === 0) {
+    return { verdict: "reject", reason: "insufficient_registry", evidence: { registered: 0, referenced: 0 } };
+  }
   const dupes = registered.filter((id, i) => registered.indexOf(id) !== i);
   if (dupes.length > 0) {
     return { verdict: "reject", reason: "一名多实体", evidence: { duplicateIds: [...new Set(dupes)] } };
@@ -23,6 +26,9 @@ export function judgeIdClosure(input: { registeredIds: readonly string[]; refere
 export function judgeAuthorityRef(input: {
   authorities: ReadonlyArray<{ dimension: string; materialId: string; accepted: boolean; pinned: boolean }>;
 }): OracleVerdict {
+  if (input.authorities.length === 0) {
+    return { verdict: "reject", reason: "insufficient_authority", evidence: { authorities: 0 } };
+  }
   const byDim = new Map<string, number>();
   for (const a of input.authorities) {
     if (!a.accepted || !a.pinned) {
@@ -40,6 +46,9 @@ export function judgeAuthorityRef(input: {
 export function judgeDurationBudget(input: {
   rows: ReadonlyArray<{ shotId: string; durationMs?: number; dialogueChars?: number }>;
 }): OracleVerdict {
+  if (input.rows.length === 0) {
+    return { verdict: "reject", reason: "insufficient_rows", evidence: { rows: 0 } };
+  }
   const overshoot: Array<Record<string, unknown>> = [];
   const missing: string[] = [];
   for (const r of input.rows) {
