@@ -41,6 +41,10 @@ export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
   'stale',
   'contentHash',
   'version',
+  // P1：与 SERVER_OWNED_ASSET_FIELDS 双端 ratchet，客户端不得伪造身份 / 钉版 / 血统
+  'assetId',
+  'pinnedVersion',
+  'derivedFrom',
 ])
 
 /** plain object 判定（侧车 op 载荷校验用；null/数组/标量均非）。 */
@@ -91,7 +95,9 @@ export function sanitizeClientOps(raw: unknown): SanitizeClientOpsResult {
       droppedOps += 1
       continue
     }
-    if (type === 'update_node') {
+    // P1 fix：add_node 与 update_node 都承载 node.data；只剥 update_node 会让
+    // 客户端用 add_node（含 merge 到既有 id）伪造身份 / 钉版 / 血统绕过单一写者。
+    if (type === 'update_node' || type === 'add_node') {
       const payload = (op as { payload?: Record<string, unknown> }).payload
       const data = payload?.data
       if (data && typeof data === 'object') {
@@ -104,7 +110,7 @@ export function sanitizeClientOps(raw: unknown): SanitizeClientOpsResult {
         }
         if (strippedKeys > 0) {
           console.warn(
-            `[canvas_patch] stripped server-owned keys from update_node (count=${strippedKeys})`,
+            `[canvas_patch] stripped server-owned keys from ${type} (count=${strippedKeys})`,
           )
         }
         out.push({

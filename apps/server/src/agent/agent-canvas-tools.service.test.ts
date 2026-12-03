@@ -10,7 +10,7 @@ import { ImageSliceService } from '../studio/image-slice.service'
 import { VideoGenerationOrchestrator } from '../studio/video-generation.orchestrator'
 import { MaterialService } from '../canvas/material.service'
 import { ProviderService } from '../provider/provider.service'
-import { AgentCanvasToolsService } from './agent-canvas-tools.service'
+import { AgentCanvasToolsService, stripServerOwnedAssetFields } from './agent-canvas-tools.service'
 
 // B2 S2-1e：audioKind 派生走 DB 目录缓存。默认实现返回种子常量
 // （与真实缓存的初值/无 DB 环境行为一致），用例内可注入 DB-only 条目。
@@ -50,6 +50,7 @@ describe('AgentCanvasToolsService', () => {
   const getMaterialDiagnostic = vi.fn()
   const confirmPlatformFallbackMaterial = vi.fn()
   const materialFindFirst = vi.fn()
+  const userAssetFindFirst = vi.fn()
   const persistRemote = vi.fn()
   const sliceImage = vi.fn()
   const userWorkflowRecipeCreate = vi.fn()
@@ -204,6 +205,7 @@ describe('AgentCanvasToolsService', () => {
             session: { findUnique: sessionFindUnique, update: sessionUpdate },
             userAiPreferences: { findUnique: prefsFindUnique },
             material: { findFirst: materialFindFirst },
+            userAsset: { findFirst: userAssetFindFirst },
             userWorkflowRecipe: { create: userWorkflowRecipeCreate },
             $transaction,
           },
@@ -600,6 +602,81 @@ describe('AgentCanvasToolsService', () => {
       expect.arrayContaining([expect.stringContaining('src')]),
     )
     expect(result.actions.length).toBeGreaterThan(0)
+  })
+
+  it('P1：attachRefs 从源节点服务端 assetId 派生 derivedFrom，不读 prompt 自报', async () => {
+    canvas = {
+      nodes: [
+        { id: 'src', type: 'image', position: { x: 0, y: 0 }, data: { assetId: 'asset-1', prompt: 'forged' } },
+        { id: 'img-1', type: 'image', position: { x: 280, y: 0 }, data: {} },
+      ],
+      edges: [],
+    }
+    userAssetFindFirst.mockResolvedValue({ id: 'asset-1' })
+    await svc.attachRefs({ sessionId: 's1', nodeId: 'img-1', refOrder: ['src'] })
+    expect(canvas.nodes.find((n) => n.id === 'img-1')?.data.derivedFrom).toBe('asset-1')
+  })
+
+  it('P1：源节点无 assetId 时不造 derivedFrom（零事实不写字段）', async () => {
+    canvas = {
+      nodes: [
+        { id: 'src', type: 'prompt', position: { x: 0, y: 0 }, data: { content: 'plan' } },
+        { id: 'img-1', type: 'image', position: { x: 280, y: 0 }, data: {} },
+      ],
+      edges: [],
+    }
+    await svc.attachRefs({ sessionId: 's1', nodeId: 'img-1', refOrder: ['src'] })
+    expect('derivedFrom' in (canvas.nodes.find((n) => n.id === 'img-1')?.data ?? {})).toBe(false)
+  })
+
+  it('P1 负例：源节点残留伪造 assetId 不被查证 ⇒ 不传播 derivedFrom', async () => {
+    canvas = {
+      nodes: [
+        { id: 'src', type: 'image', position: { x: 0, y: 0 }, data: { assetId: 'ghost' } },
+        { id: 'img-1', type: 'image', position: { x: 280, y: 0 }, data: {} },
+      ],
+      edges: [],
+    }
+    userAssetFindFirst.mockResolvedValue(null)
+    await svc.attachRefs({ sessionId: 's1', nodeId: 'img-1', refOrder: ['src'] })
+    expect('derivedFrom' in (canvas.nodes.find((n) => n.id === 'img-1')?.data ?? {})).toBe(false)
+  })
+
+  it('P1：applyAssetToNode 只写入经 findFirst 验证的 UserAsset.id', async () => {
+    canvas = {
+      nodes: [{ id: 'img-1', type: 'image', position: { x: 0, y: 0 }, data: {} }],
+      edges: [],
+    }
+    userAssetFindFirst.mockResolvedValue({
+      id: 'asset-1', url: 'https://x/a.png', label: '英雄', kind: 'image',
+    })
+    await svc.applyAssetToNode({
+      sessionId: 's1', userId: 'u1', nodeId: 'img-1', assetId: 'asset-1', source: 'user',
+    })
+    expect(canvas.nodes.find((n) => n.id === 'img-1')?.data.assetId).toBe('asset-1')
+  })
+
+  it('P1 负例：UserAsset 未命中 ⇒ 硬拒且不写 assetId（禁伪造身份）', async () => {
+    canvas = {
+      nodes: [{ id: 'img-1', type: 'image', position: { x: 0, y: 0 }, data: {} }],
+      edges: [],
+    }
+    userAssetFindFirst.mockResolvedValue(null)
+    await expect(svc.applyAssetToNode({
+      sessionId: 's1', userId: 'u1', nodeId: 'img-1', assetId: 'ghost', source: 'user',
+    })).rejects.toThrow(/资产不存在/)
+    expect('assetId' in (canvas.nodes.find((n) => n.id === 'img-1')?.data ?? {})).toBe(false)
+  })
+
+  it('P1：public 资产走 PUBLIC_ASSETS 查证后才写入 assetId', async () => {
+    canvas = {
+      nodes: [{ id: 'img-1', type: 'image', position: { x: 0, y: 0 }, data: {} }],
+      edges: [],
+    }
+    await svc.applyAssetToNode({
+      sessionId: 's1', userId: 'u1', nodeId: 'img-1', assetId: 'pub-img-001', source: 'public',
+    })
+    expect(canvas.nodes.find((n) => n.id === 'img-1')?.data.assetId).toBe('pub-img-001')
   })
 
   it('runImageGeneration calls Studio, writes url, returns actions', async () => {
@@ -3649,5 +3726,24 @@ describe('AgentCanvasToolsService', () => {
         } as never),
       ).rejects.toThrow(/plain, markdown, html/)
     })
+  })
+})
+
+describe('stripServerOwnedAssetFields（P1 单一写者白名单）', () => {
+  it('模型载荷伪造 assetId / pinnedVersion / derivedFrom ⇒ 进 applier 前剥除，普通字段保留', () => {
+    const [out] = stripServerOwnedAssetFields([
+      {
+        type: 'update_node',
+        payload: {
+          id: 'n1',
+          data: {
+            assetId: 'forged', pinnedVersion: 99, derivedFrom: 'ghost',
+            stale: false, contentHash: 'fake', version: 7, title: '保留',
+          },
+        },
+      } as never,
+    ])
+    const data = (out as { payload: { data: Record<string, unknown> } }).payload.data
+    expect(data).toEqual({ title: '保留' })
   })
 })

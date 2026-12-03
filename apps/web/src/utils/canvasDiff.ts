@@ -49,6 +49,10 @@ export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
   'stale',
   'contentHash',
   'version',
+  // P1：身份 / 钉版 / 血统只由服务端单一写者投影，前端不得自报（与服务端名单 ratchet）
+  'assetId',
+  'pinnedVersion',
+  'derivedFrom',
 ])
 
 interface DiffNode {

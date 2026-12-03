@@ -43,9 +43,13 @@ const AuthorityEntrySchema = z.object({
   pinnedVersion: z.number().int().positive().optional(),
 }).strict();
 
-export const MaterialMetaSchema = z.object({
-  authority: z.record(z.enum(AUTHORITY_DIMENSIONS), AuthorityEntrySchema).optional(),
-}).strict();
+export const MaterialMetaSchema = z
+  .object({
+    authority: z.record(z.enum(AUTHORITY_DIMENSIONS), AuthorityEntrySchema).optional(),
+  })
+  // 真实 metadata 同时承载 model / chargedPoints / referenceImages / mediaInfo 等诊断键；
+  // strict 会把它们全盘拒收（P1 根因），此处只放行未知键，语义门仍由 authority 子 schema 把守。
+  .passthrough();
 
 export type MaterialMeta = z.infer<typeof MaterialMetaSchema>;
 
@@ -55,7 +59,8 @@ export function parseMaterialMeta(meta: string | null):
   let raw: unknown;
   try { raw = JSON.parse(meta); } catch { return { ok: false, reason: "metadata 不是合法 JSON", allowedKeys: ["authority"] }; }
   const r = MaterialMetaSchema.safeParse(raw);
-  if (r.success) return { ok: true, value: r.data };
+  // 只摘取 authority：未知诊断键放行解析，但不进入 oracle 输入（禁把自由文本当权威事实）。
+  if (r.success) return { ok: true, value: r.data.authority === undefined ? {} : { authority: r.data.authority } };
   const first = r.error.issues[0];
   return { ok: false, reason: first ? `${first.path.join(".")}: ${first.message}` : "invalid", allowedKeys: ["authority"] };
 }
