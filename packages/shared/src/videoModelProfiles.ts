@@ -70,6 +70,21 @@ export function isAgnesVideo25Family(modelKey: string, gatewayModelId = ''): boo
   return /agnes-video-2\.5/i.test(modelKey) || /agnes-video-2\.5/i.test(gatewayModelId)
 }
 
+/**
+ * Agnes Video 2.5 的 mode × 参数兼容性（单一真相源）。
+ *
+ * 上游文档 https://www.agnes-ai.com/doc/agnes-video-25-flash 明确：
+ * `aspect_ratio` 仅适用于 text / reference 模式；keyframe 模式的输出画幅跟随输入图片，
+ * 传 `aspect_ratio` 会得到 400 `keyframe mode cannot set aspect_ratio; output follows the input image`
+ * （`data.param:"aspect_ratio"`）。生产取证：2026-12-03 会话 cmx6a6uws01x8o801z4wksnh2
+ * 连续 7 条同型失败。调用方应先判 2.5 family，再用本谓词决定是否 drop 该参数。
+ */
+export function videoModeForbidsAspectRatio(
+  mode: 'text' | 'reference' | 'keyframe',
+): boolean {
+  return mode === 'keyframe'
+}
+
 function isOfficialMiniMaxH3VideoModel(modelKey: string, gatewayModelId: string): boolean {
   return /^minimax-h3$/i.test(modelKey) || /^minimax-h3$/i.test(gatewayModelId)
 }

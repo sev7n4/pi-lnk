@@ -184,6 +184,18 @@ export function translateUpstreamFailure(message: string): string | undefined {
   if (matchesProviderPattern('model_unavailable', text)) {
     return '平台暂未开通该模型（上游无可用渠道），请换个模型或联系管理员'
   }
+  // 2026-12-03 生产取证：agnes-video-2.5-flash 关键帧任务连续 7 条
+  // `400 invalid_request: keyframe mode cannot set aspect_ratio; output follows the input image`。
+  // 必须排在通用 invalid_input 文案之前——后者为 agnes-image `n must be 1` 编写，
+  // 复用会误导用户去改「张数」，而真正要改的是画幅设置。
+  const keyframeParam = text.match(/keyframe mode cannot set\s+([a-z_]+)/i)?.[1]?.toLowerCase()
+  if (keyframeParam) {
+    if (keyframeParam === 'aspect_ratio') {
+      return '关键帧模式下输出画幅由输入参考图决定，不支持设置宽高比；请移除宽高比设置，或改用文生视频/图片参考模式'
+    }
+    return `关键帧模式不支持设置 ${keyframeParam}，请移除该参数后重试`
+  }
+
   // 参数类 4xx（与 mapMessageToErrorCode 的 invalid_input 规则同字面量族）：
   // 主要是 agnes-image 的 `n must be 1` —— 用户可见文案要说明是模型张数限制，
   // 而不是把上游技术原文直接抛给用户。

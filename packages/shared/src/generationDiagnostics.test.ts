@@ -232,4 +232,17 @@ describe('translateUpstreamFailure · invalid_request 文案', () => {
     expect(copy).toBeDefined()
     expect(copy).toMatch(/参数|张数|模型/)
   })
+
+  // 2026-12-03 生产取证：会话 cmx6a6uws01x8o801z4wksnh2，7 条 agnes-video-2.5-flash
+  // 关键帧任务全失败于 keyframe mode cannot set aspect_ratio；旧文案复用生图 n=1 的
+  // 「一次只能生成 1 张」，对用户完全不可操作。
+  it('keyframe mode cannot set aspect_ratio 生产原文 → 精确可操作文案（不误用生图张数文案）', () => {
+    const msg =
+      'Agnes video create 400: {"code":"invalid_request","message":"keyframe mode cannot set aspect_ratio; output follows the input image (request id: 20261203101448974255375fZJVYq5V)","data":{"param":"aspect_ratio"}}'
+    expect(mapMessageToErrorCode(msg)).toBe('invalid_input')
+    const copy = translateUpstreamFailure(msg)
+    expect(copy).toBeDefined()
+    expect(copy).toMatch(/关键帧|画幅|输入参考图/)
+    expect(copy).not.toMatch(/一次只能生成/)
+  })
 })

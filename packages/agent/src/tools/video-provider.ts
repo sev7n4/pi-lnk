@@ -2,6 +2,7 @@ import type { VideoGenerationMode, VideoRefWire } from '@lnkpi/shared'
 import {
   isAgnesVideo25Family,
   isAgnesVideo25FlashModel,
+  videoModeForbidsAspectRatio,
   VIDEO_CREATE_RETRY_BASE_DELAY_MS,
   VIDEO_POLL_DEADLINE_MS,
 } from '@lnkpi/shared'
@@ -219,7 +220,6 @@ function buildAgnes25VideoBody(
     seconds: agnes25Seconds(options?.duration),
     mode: 'text',
     size: agnes25Size(model, options?.resolution),
-    aspect_ratio: options?.aspectRatio?.trim() || '16:9',
   }
 
   if (useKeyframe) {
@@ -230,6 +230,13 @@ function buildAgnes25VideoBody(
     body.mode = 'reference'
     const max = isAgnesVideo25FlashModel(model) ? 5 : images.length
     body.images = images.slice(0, max)
+  }
+
+  // 2026-12-03 生产取证：上游 keyframe 模式禁止 aspect_ratio
+  //（400 keyframe mode cannot set aspect_ratio; output follows the input image）。
+  // text / reference 模式仍需要该字段，交由 shared 的 mode×参数谓词单一裁决。
+  if (!videoModeForbidsAspectRatio(body.mode as 'text' | 'reference' | 'keyframe')) {
+    body.aspect_ratio = options?.aspectRatio?.trim() || '16:9'
   }
 
   if (options?.seed != null) body.seed = options.seed
