@@ -558,6 +558,38 @@ describe('AgnesVideoProvider', () => {
     // reference 模式仍允许 aspect_ratio（防过度修正）
     expect(body.aspect_ratio).toBe('9:16')
   })
+
+  it('maps two default image_to_video refs to 2.5 flash reference mode (not keyframe)', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ video_id: 'vid-25ref' }),
+    }).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: 'completed', url: 'https://example.com/ref25.mp4' }),
+    })
+    const provider = new AgnesVideoProvider(
+      'test-key',
+      'https://apihub.agnes-ai.com/v1',
+      'https://apihub.agnes-ai.com',
+      'agnes-video-2.5-flash',
+      0,
+    )
+    await provider.generate('保持主体身份一致', {
+      model: 'agnes-video-2.5-flash',
+      referenceImages: ['https://cdn/char.png', 'https://cdn/scene.png'],
+      videoMode: 'image_to_video',
+      aspectRatio: '16:9',
+    })
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as Record<string, unknown>
+    // 生产缺陷根治：默认 2 图走 reference，不再隐式塞进 keyframe 首尾帧
+    expect(body.mode).toBe('reference')
+    expect(body.images).toEqual(['https://cdn/char.png', 'https://cdn/scene.png'])
+    expect(body).not.toHaveProperty('first_frame')
+    expect(body).not.toHaveProperty('last_frame')
+    // reference 允许 aspect_ratio
+    expect(body.aspect_ratio).toBe('16:9')
+  })
 })
 
 // 回归锁：生产 374 条 video 失败样本里 171 条（46%）是可重试的

@@ -85,6 +85,42 @@ export function videoModeForbidsAspectRatio(
   return mode === 'keyframe'
 }
 
+/**
+ * Agnes Video 2.5 的原生模式判据（单真相源，adapter / provider 共同消费）。
+ *
+ * 2026-12-03 生产缺陷根治：原实现在 provider 里用负向兜底
+ * `useKeyframe = images>=2 && videoMode !== 'reference_to_video'`，把用户默认的
+ * `image_to_video` + 2 图（S4 多图参考：身份锚点 + 定场）错塞进 `keyframe` 首尾帧通道
+ * ——中间参考图被丢弃、画幅被强制跟随首帧。
+ *
+ * 判据优先级（显式意图 fail-closed，不被图数覆盖）：
+ *   1. 显式 `first_last_frame` → keyframe（容量 2 由 UI 门禁，判据保留意图）
+ *   2. 显式 `reference_to_video` → reference
+ *   3. 无图 → text
+ *   4. 有图（image_to_video 默认 / 未知模式）→ reference（1 图 count:single_image，
+ *      ≥2 图 count:multi_image）
+ *
+ * `reason` 落 GenerationRecord.metadata.modeReason，让 agent 与用户可复算选模依据。
+ */
+export function resolveAgnesNativeMode(input: {
+  videoMode?: 'text_to_video' | 'image_to_video' | 'first_last_frame' | 'reference_to_video'
+  imageCount: number
+}): { nativeMode: 'text' | 'reference' | 'keyframe'; reason: string } {
+  if (input.videoMode === 'first_last_frame') {
+    return { nativeMode: 'keyframe', reason: 'explicit:first_last_frame' }
+  }
+  if (input.videoMode === 'reference_to_video') {
+    return { nativeMode: 'reference', reason: 'explicit:reference_to_video' }
+  }
+  if (input.imageCount <= 0) {
+    return { nativeMode: 'text', reason: 'fallback:text' }
+  }
+  return {
+    nativeMode: 'reference',
+    reason: input.imageCount === 1 ? 'count:single_image' : 'count:multi_image',
+  }
+}
+
 function isOfficialMiniMaxH3VideoModel(modelKey: string, gatewayModelId: string): boolean {
   return /^minimax-h3$/i.test(modelKey) || /^minimax-h3$/i.test(gatewayModelId)
 }

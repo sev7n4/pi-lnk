@@ -7,6 +7,7 @@ import {
   resolveImageModelProfile,
   resolveVideoModelProfile,
   isAgnesVideo25Family,
+  resolveAgnesNativeMode,
   videoModeForbidsAspectRatio,
   usesNativeImageRefs,
   isApimartBackedImageModel,
@@ -47,6 +48,10 @@ export interface AdapterMeta {
   refAudioMode?: 'native' | 'metadata_only' | 'none'
   referenceVideoCount?: number
   referenceAudioCount?: number
+  /** 上游原生模式（text/reference/keyframe…），供 agent 与用户复算选模依据。 */
+  effectiveNativeMode?: string
+  /** 命中哪一级选模判据（显式/语义/数量/兜底）。 */
+  modeReason?: string
   modelFallback?: boolean
   variantTag?: SeedanceVariantTag
 }
@@ -832,9 +837,31 @@ export function buildVideoProviderOptions(input: {
   let refAudioMode: AdapterMeta['refAudioMode'] = 'none'
   let image: string | undefined
   let effectivePromptSuffix: string | undefined
+  // 2026-12-03 根治：agnes 2.5 的原生模式由 shared 单一判据决定，落 meta 供复算。
+  const isAgnes25ForMode = isAgnesVideo25Family(resolvedKey, catalogGateway)
+  const resolvedMode = isAgnes25ForMode
+    ? resolveAgnesNativeMode({ videoMode, imageCount })
+    : undefined
 
   if (profile.refWire === 'agnes_single_image') {
-    if (imageCount >= 2) {
+    // v2.0 无 reference 能力，保留「图数≥2 → keyframes」旧 wire。
+    if (isAgnes25ForMode && resolvedMode) {
+      // 所有图都通过 referenceImages 送达 provider（provider 的 reference 分支最多取 5 张）。
+      // 仅显式 first_last_frame 才切 keyframes wire。
+      providerOptions.videoMode = videoMode
+      if (resolvedMode.nativeMode === 'keyframe') {
+        refWire = 'agnes_keyframes'
+        providerOptions.referenceImages = clamped.referenceImages
+        nativeParams.image = clamped.referenceImages
+        nativeParams.mode = 'keyframes'
+      } else if (resolvedMode.nativeMode === 'reference') {
+        providerOptions.referenceImages = clamped.referenceImages
+        nativeParams.image = clamped.referenceImages
+        nativeParams.mode = 'reference'
+      }
+      if (imageCount > 0) refImageMode = 'native'
+    } else if (imageCount >= 2) {
+      // agnes v2.0 legacy：无 reference 能力，图数≥2 仍走 keyframes
       refWire = 'agnes_keyframes'
       providerOptions.referenceImages = clamped.referenceImages
       nativeParams.image = clamped.referenceImages
@@ -1053,6 +1080,9 @@ export function buildVideoProviderOptions(input: {
       refWire,
       responseMode: profile.responseMode,
       scenario,
+      ...(resolvedMode
+        ? { effectiveNativeMode: resolvedMode.nativeMode, modeReason: resolvedMode.reason }
+        : {}),
       ...(profile.variantTag ? { variantTag: profile.variantTag } : {}),
       ...(catalogFallback ? { modelFallback: true } : {}),
     },

@@ -163,18 +163,46 @@ describe('buildVideoProviderOptions', () => {
     expect(r.image).toBeUndefined()
   })
 
-  it('uses agnes keyframes for 2+ images on agnes-video-2.5-flash', () => {
+  it('uses agnes reference for 2+ default images on agnes-video-2.5-flash (S4 root fix)', () => {
     const bundle = buildVideoReferenceBundle([
       { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
       { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
     ])
     const r = buildVideoProviderOptions({
       modelKey: 'agnes-video-2.5-flash',
+      aspectRatio: '16:9',
+      videoMode: 'image_to_video',
+      referenceBundle: bundle,
+    })
+    // 生产缺陷根治：默认 2 图走 reference，不再隐式塞进 keyframe
+    expect(r.meta.refWire).not.toBe('agnes_keyframes')
+    expect(r.providerOptions.referenceImages).toHaveLength(2)
+    expect(r.providerOptions.aspectRatio).toBe('16:9')
+    expect(r.providerOptions.duration).toBeGreaterThanOrEqual(4)
+    expect(r.meta.effectiveNativeMode).toBe('reference')
+    expect(r.meta.modeReason).toBe('count:multi_image')
+  })
+
+  it('uses agnes keyframes only with explicit first_last_frame on agnes-video-2.5-flash', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+    ])
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      aspectRatio: '16:9',
+      videoMode: 'first_last_frame',
       referenceBundle: bundle,
     })
     expect(r.meta.refWire).toBe('agnes_keyframes')
     expect(r.providerOptions.referenceImages).toHaveLength(2)
-    expect(r.providerOptions.duration).toBeGreaterThanOrEqual(4)
+    // 显式关键帧仍 drop aspectRatio 并可观测（#1053 契约不变）
+    expect(r.providerOptions.aspectRatio).toBeUndefined()
+    expect(r.meta.droppedFields).toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: 'aspectRatio' })]),
+    )
+    expect(r.meta.effectiveNativeMode).toBe('keyframe')
+    expect(r.meta.modeReason).toBe('explicit:first_last_frame')
   })
 
   // 2026-12-03 生产取证：2.5 关键帧模式上游禁止 aspect_ratio；
@@ -187,6 +215,7 @@ describe('buildVideoProviderOptions', () => {
     const r = buildVideoProviderOptions({
       modelKey: 'agnes-video-2.5-flash',
       aspectRatio: '16:9',
+      videoMode: 'first_last_frame',
       referenceBundle: bundle,
     })
     expect(r.meta.refWire).toBe('agnes_keyframes')
