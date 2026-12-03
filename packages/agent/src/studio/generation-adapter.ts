@@ -937,14 +937,16 @@ export function buildVideoProviderOptions(input: {
         && videoMode === 'image_to_video'
         && capabilities.supportsFirstFrame
         && effectiveNativeMode === 'i2v'
-      if (seedanceSingleI2v) {
-        providerOptions.imageWithRoles = [{ url: bundle.images[0].url, role: 'first_frame' }]
-        nativeParams.image_with_roles = providerOptions.imageWithRoles
-        refImageMode = 'native'
-      } else if (imageCount) {
+      if (imageCount) {
+        // referenceImages 保持既有契约（server 层与既有测试依赖它），
+        // provider 端 imageWithRoles 优先消费 → first_frame 语义生效且向后兼容。
         providerOptions.referenceImages = bundle.images.map((ref) => ref.url)
         nativeParams.image_urls = providerOptions.referenceImages
         refImageMode = 'native'
+      }
+      if (seedanceSingleI2v) {
+        providerOptions.imageWithRoles = [{ url: bundle.images[0].url, role: 'first_frame' }]
+        nativeParams.image_with_roles = providerOptions.imageWithRoles
       }
       if (videoCount) {
         providerOptions.referenceVideos = bundle.videos.map((ref) => ref.url)

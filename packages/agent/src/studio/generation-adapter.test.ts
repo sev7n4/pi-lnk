@@ -661,7 +661,8 @@ describe('buildVideoProviderOptions 统一选模判据（第1刀）', () => {
     expect(r.meta.nativeParams.image_with_roles).toEqual([
       { url: 'https://cdn/a.png', role: 'first_frame' },
     ])
-    expect(r.providerOptions.referenceImages).toBeUndefined()
+    // 向后兼容：referenceImages 仍保留（server 层既有契约），provider 优先消费 imageWithRoles
+    expect(r.providerOptions.referenceImages).toEqual(['https://cdn/a.png'])
   })
 
   it('H3 reference_to_video 混合 12 个文件（9图+3视频）接受', () => {
