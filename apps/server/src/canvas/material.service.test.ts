@@ -497,3 +497,114 @@ describe('MaterialService video', () => {
     expect(videoGenerate).not.toHaveBeenCalled()
   })
 })
+
+describe('MaterialService video P2 authority（帧锚权威生产者）', () => {
+  let svc: MaterialService
+  const consume = vi.fn(async () => {})
+  const materialCreate = vi.fn(async (args: { data: Record<string, unknown> }) => ({
+    id: 'm1',
+    ...args.data,
+  }))
+  // 默认 null = 与既有行为一致（完成块早退）；P2 用例内 override 成 generating
+  const materialFindFirst = vi.fn(async () => null)
+  const materialUpdateMany = vi.fn(async () => ({ count: 1 }))
+  const materialUpdate = vi.fn(async () => ({}))
+  const shotFindUnique = vi.fn(async () => ({
+    id: 'shot-1',
+    sessionId: 'sess-1',
+    session: { id: 'sess-1', userId: 'u1' },
+  }))
+
+  const completedMeta = () => {
+    const call = materialUpdateMany.mock.calls.at(-1)?.[0] as
+      | { data?: { metadata?: string; status?: string } }
+      | undefined
+    expect(call?.data?.status).toBe('completed')
+    return JSON.parse(String(call?.data?.metadata))
+  }
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    materialFindFirst.mockImplementation(async () => null)
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        MaterialService,
+        { provide: PricingService, useValue: createPricingMock() },
+        { provide: PointsService, useValue: { consume } },
+        {
+          provide: PrismaService,
+          useValue: {
+            shot: { findUnique: shotFindUnique },
+            material: {
+              create: materialCreate,
+              update: materialUpdate,
+              delete: vi.fn(async () => ({})),
+              findFirst: materialFindFirst,
+              updateMany: materialUpdateMany,
+            },
+          },
+        },
+        {
+          provide: ProviderResolverService,
+          useValue: {
+            resolveForGeneration: vi.fn(async (_u: string, model?: string) => platformResolve(model)),
+          },
+        },
+        { provide: MediaProbeService, useValue: mediaProbeMock },
+      ],
+    }).compile()
+    svc = moduleRef.get(MaterialService)
+  })
+
+  it('P2①：first_last_frame ∧ 2 图 ⇒ metadata.authority = 首尾帧各 primary', async () => {
+    materialFindFirst.mockImplementationOnce(async () => ({ id: 'm1', status: 'generating', metadata: null }))
+    await svc.generateVideo({
+      userId: 'u1',
+      shotId: 'shot-1',
+      prompt: 'walk',
+      model: 'seedance-2.0-min',
+      duration: 5,
+      videoMode: 'first_last_frame',
+      refs: [
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/first.png' },
+        { refKey: 'I2', mediaType: 'image', url: 'https://cdn/last.png' },
+      ],
+    })
+    await vi.waitFor(() => expect(materialUpdateMany).toHaveBeenCalled())
+    const meta = completedMeta()
+    expect(meta.authority).toEqual({
+      firstFrame: { level: 'primary' },
+      lastFrame: { level: 'primary' },
+    })
+  })
+
+  it('P2②：无显式模式 ∧ 1 图 ⇒ 服务端回退 image_to_video ⇒ authority.firstFrame primary', async () => {
+    materialFindFirst.mockImplementationOnce(async () => ({ id: 'm1', status: 'generating', metadata: null }))
+    await svc.generateVideo({
+      userId: 'u1',
+      shotId: 'shot-1',
+      prompt: 'walk',
+      model: 'seedance-2.0-min',
+      duration: 5,
+      refs: [{ refKey: 'I1', mediaType: 'image', url: 'https://cdn/first.png' }],
+    })
+    await vi.waitFor(() => expect(materialUpdateMany).toHaveBeenCalled())
+    const meta = completedMeta()
+    expect(meta.authority).toEqual({ firstFrame: { level: 'primary' } })
+  })
+
+  it('P2③：纯文本生成 ⇒ metadata 不含 authority 键（无帧语义禁造数）', async () => {
+    materialFindFirst.mockImplementationOnce(async () => ({ id: 'm1', status: 'generating', metadata: null }))
+    await svc.generateVideo({
+      userId: 'u1',
+      shotId: 'shot-1',
+      prompt: 'walk',
+      model: 'seedance-2.0-min',
+      duration: 5,
+      videoMode: 'text_to_video',
+    })
+    await vi.waitFor(() => expect(materialUpdateMany).toHaveBeenCalled())
+    const meta = completedMeta()
+    expect('authority' in meta).toBe(false)
+  })
+})

@@ -13,6 +13,7 @@ import {
   buildVideoProviderGenerateOptions,
   buildVideoProviderOptions,
   buildVideoReferenceBundle,
+  deriveFrameAuthority,
   createImageProvider,
   createVideoProvider,
   imageRefDescriptorsFromRefs,
@@ -1320,6 +1321,9 @@ export class MaterialService {
         await buildMediaInfoPayload(this.mediaProbe, url, referenceUrls),
         lastFrameUrl,
       )
+      // P2 authority 生产者（spec §5.2 生产者侧）：只消费 adapter 帧角色实际赋值投影
+      // （built.meta.frameRoles，单一出处）；无帧角色/非法配置不派生（禁造数）。
+      const frameAuthority = deriveFrameAuthority(built.meta.frameRoles)
       const updated = await this.prisma.material.updateMany({
         where: { id: materialId, status: 'generating' },
         data: {
@@ -1344,6 +1348,7 @@ export class MaterialService {
                 channelId: resolved.channelId,
                 effectivePrompt,
                 ...(lastFrameUrl ? { lastFrameUrl } : {}),
+                ...(frameAuthority ? { authority: frameAuthority } : {}),
                 mediaInfo,
                 ...falH3MaxVideoRecordMeta({
                   modelKey: resolved.modelName || model,

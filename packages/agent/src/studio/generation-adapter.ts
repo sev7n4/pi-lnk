@@ -30,6 +30,7 @@ import {
 import {
   buildVideoReferenceBundle,
   inferVideoScenario,
+  type FrameRoles,
   type VideoMode,
   type VideoReferenceBundle,
   type VideoScenario,
@@ -45,6 +46,8 @@ export interface AdapterMeta {
   referenceImageCount?: number
   responseMode?: ImageResponseMode | VideoResponseMode
   refWire?: ImageRefWire | VideoRefWire
+  /** P2：本请求实际赋过的帧角色（authority 生产者单一出处，见 video-refs.deriveFrameAuthority）。 */
+  frameRoles?: FrameRoles
   scenario?: VideoScenario
   refVideoMode?: 'native' | 'metadata_only' | 'none'
   refAudioMode?: 'native' | 'metadata_only' | 'none'
@@ -838,6 +841,8 @@ export function buildVideoProviderOptions(input: {
   let refWire: VideoRefWire = hasRefs ? profile.refWire : 'none'
   let refImageMode: AdapterMeta['refImageMode'] = 'none'
   let refVideoMode: AdapterMeta['refVideoMode'] = 'none'
+  // P2：帧角色实际赋值投影（authority 生产者的单一出处；见 video-refs.deriveFrameAuthority）。
+  let frameRoles: FrameRoles | undefined
   let refAudioMode: AdapterMeta['refAudioMode'] = 'none'
   let image: string | undefined
   let effectivePromptSuffix: string | undefined
@@ -913,6 +918,7 @@ export function buildVideoProviderOptions(input: {
         { url: bundle.images[0].url, role: 'first_frame' },
         { url: bundle.images[1].url, role: 'last_frame' },
       ]
+      frameRoles = 'first_last'
       nativeParams.image_with_roles = providerOptions.imageWithRoles
       refImageMode = 'native'
       if (clampedBundle.videos.length) {
@@ -946,6 +952,7 @@ export function buildVideoProviderOptions(input: {
       }
       if (seedanceSingleI2v) {
         providerOptions.imageWithRoles = [{ url: bundle.images[0].url, role: 'first_frame' }]
+        frameRoles = 'first'
         nativeParams.image_with_roles = providerOptions.imageWithRoles
       }
       if (videoCount) {
@@ -973,7 +980,11 @@ export function buildVideoProviderOptions(input: {
           { url: imageUrls[0], role: 'first_frame' },
           { url: imageUrls[1], role: 'last_frame' },
         ]
+        frameRoles = 'first_last'
         nativeParams.image_with_roles = providerOptions.imageWithRoles
+      } else {
+        // fal 单图起帧锚定（provider 以 options.image 作 i2v 首帧）
+        frameRoles = 'first'
       }
     }
     if (sourceBundle.videos.length) {
@@ -1043,6 +1054,7 @@ export function buildVideoProviderOptions(input: {
       ]
       nativeParams.image_with_roles = providerOptions.imageWithRoles
       refImageMode = 'native'
+      frameRoles = 'first_last'
       dropVideoAudioAsMetadata('first_last_frame')
     } else if (imageCount) {
       image = clamped.referenceImages[0]
@@ -1051,6 +1063,7 @@ export function buildVideoProviderOptions(input: {
       providerOptions.imageWithRoles = [{ url: image, role: 'first_frame' }]
       nativeParams.image = image
       refImageMode = 'native'
+      frameRoles = 'first'
       dropVideoAudioAsMetadata('unsupported')
     } else {
       dropVideoAudioAsMetadata('unsupported')
@@ -1106,6 +1119,7 @@ export function buildVideoProviderOptions(input: {
       refImageMode,
       refVideoMode,
       refAudioMode,
+      ...(frameRoles ? { frameRoles } : {}),
       referenceImageCount: imageCount,
       referenceVideoCount: videoCount,
       referenceAudioCount: audioCount,
