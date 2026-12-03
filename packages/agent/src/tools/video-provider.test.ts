@@ -521,6 +521,10 @@ describe('AgnesVideoProvider', () => {
     expect(body.last_frame).toBe('https://cdn/b.png')
     expect(body).not.toHaveProperty('extra_body')
     expect(body).not.toHaveProperty('image')
+    // 2026-12-03 生产取证：上游 keyframe 模式禁止 aspect_ratio
+    //（400 keyframe mode cannot set aspect_ratio; output follows the input image）
+    expect(body).not.toHaveProperty('aspect_ratio')
+    expect(body.size).toBe('720P')
   })
 
   it('maps a single reference image to 2.5 flash reference mode', async () => {
@@ -544,12 +548,15 @@ describe('AgnesVideoProvider', () => {
     await provider.generate('run', {
       model: 'agnes-video-2.5-flash',
       image: 'https://cdn/char.png',
+      aspectRatio: '9:16',
     })
 
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body)) as Record<string, unknown>
     expect(body.mode).toBe('reference')
     expect(body.images).toEqual(['https://cdn/char.png'])
     expect(body).not.toHaveProperty('image')
+    // reference 模式仍允许 aspect_ratio（防过度修正）
+    expect(body.aspect_ratio).toBe('9:16')
   })
 })
 

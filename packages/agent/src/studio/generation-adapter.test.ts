@@ -177,6 +177,39 @@ describe('buildVideoProviderOptions', () => {
     expect(r.providerOptions.duration).toBeGreaterThanOrEqual(4)
   })
 
+  // 2026-12-03 生产取证：2.5 关键帧模式上游禁止 aspect_ratio；
+  // adapter 需在 provider 之前 drop 并记录降级，保持 metadata 可观测。
+  it('drops aspectRatio with droppedFields for agnes 2.5 keyframe refs', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+    ])
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      aspectRatio: '16:9',
+      referenceBundle: bundle,
+    })
+    expect(r.meta.refWire).toBe('agnes_keyframes')
+    expect(r.providerOptions.aspectRatio).toBeUndefined()
+    expect(r.meta.droppedFields).toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: 'aspectRatio' })]),
+    )
+  })
+
+  it('keeps aspectRatio for agnes v2.0 keyframe refs (legacy wire unchanged)', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+    ])
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-v2.0',
+      aspectRatio: '16:9',
+      referenceBundle: bundle,
+    })
+    expect(r.meta.refWire).toBe('agnes_keyframes')
+    expect(r.providerOptions.aspectRatio).toBe('16:9')
+  })
+
   it('keeps referenceImages backward compatibility', () => {
     const r = buildVideoProviderOptions({
       modelKey: 'agnes-video-v2.0',

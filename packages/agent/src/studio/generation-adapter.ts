@@ -6,6 +6,8 @@ import {
   resolveImageGatewayModelId,
   resolveImageModelProfile,
   resolveVideoModelProfile,
+  isAgnesVideo25Family,
+  videoModeForbidsAspectRatio,
   usesNativeImageRefs,
   isApimartBackedImageModel,
   SUPPORTED_ASPECT_RATIOS,
@@ -1005,6 +1007,26 @@ export function buildVideoProviderOptions(input: {
         .map((ref) => `[ref-image:${ref.url}]`)
         .join(' ')
     }
+  }
+
+  // 2026-12-03 生产取证：agnes-video-2.5 关键帧模式禁止 aspect_ratio
+  //（400 keyframe mode cannot set aspect_ratio; output follows the input image）。
+  // 在 provider 之前 drop 并写入 droppedFields，保持 GenerationRecord.metadata 可观测；
+  // 与 2026-11-28 生图 n=1 的 clamp + droppedFields 降级范式一致。
+  // v2.0 的 extra_body keyframes wire 不受影响（无此上游约束）。
+  if (
+    isAgnesVideo25Family(resolvedKey, catalogGateway)
+    && refWire === 'agnes_keyframes'
+    && videoModeForbidsAspectRatio('keyframe')
+    && providerOptions.aspectRatio !== undefined
+  ) {
+    providerOptions.aspectRatio = undefined
+    delete nativeParams.aspectRatio
+    delete nativeParams.size
+    droppedFields.push({
+      field: 'aspectRatio',
+      reason: 'not allowed in keyframe mode (output follows input image)',
+    })
   }
 
   return {
