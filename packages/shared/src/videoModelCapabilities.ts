@@ -1,4 +1,4 @@
-import { resolveVideoModelProfile } from './videoModelProfiles'
+import { isAgnesVideo25Family, resolveVideoModelProfile } from './videoModelProfiles'
 
 export interface VideoModelCapabilities {
   supportsFirstLastFrame: boolean
@@ -32,14 +32,17 @@ export function resolveVideoModelCapabilities(
     profile.refWire === 'apimart_multimodal' || profile.refWire === 'apimart_first_last'
   const isFalH3Max = profile.refWire === 'fal_h3_max'
   const isOfficialH3 = profile.refWire === 'minimax_h3_content'
-  const supportsFirstLastFrame = isSeedance || isFalH3Max || isOfficialH3
+  // 2026-12-03：agnes 2.5 原生 reference（≤5 图）与 keyframe（首尾）都要在 UI 可达；
+  // v2.0 无 reference 能力，保持原样。
+  const isAgnes25 = isAgnesVideo25Family(modelKey, gatewayModelId ?? modelKey)
+  const supportsFirstLastFrame = isSeedance || isFalH3Max || isOfficialH3 || isAgnes25
 
   return {
     supportsFirstLastFrame,
     supportsKeyframes: isAgnes || isSeedance,
     supportsVideoRef: profile.maxVideoRefs > 0,
     supportsAudioRef: profile.maxAudioRefs > 0,
-    supportsReferenceToVideo: isOfficialH3 && profile.maxVideoRefs > 0,
+    supportsReferenceToVideo: (isOfficialH3 && profile.maxVideoRefs > 0) || isAgnes25,
     supportsGenerateAudio: profile.defaultGenerateAudio,
     supportsReturnLastFrame: isSeedance,
     supports4K: profile.maxResolution === '4k',
@@ -51,7 +54,10 @@ export function resolveVideoModelCapabilities(
     maxImageRefs: profile.maxImageRefs,
     maxVideoRefs: profile.maxVideoRefs,
     maxAudioRefs: profile.maxAudioRefs,
-    firstLastFrameLabel: supportsFirstLastFrame ? '严格首尾帧' : '关键帧过渡',
+    // agnes 2.5 只承诺「尽力保真」的关键帧过渡，不是 Seedance/H3 的严格首尾帧
+    firstLastFrameLabel: isAgnes25
+      ? '关键帧过渡'
+      : supportsFirstLastFrame ? '严格首尾帧' : '关键帧过渡',
     keyframesLabel: isAgnes ? '关键帧过渡' : '多图参考',
   }
 }

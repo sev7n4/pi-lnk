@@ -208,11 +208,12 @@ function buildAgnes25VideoBody(
   options?: VideoGenerateOptions,
 ): Record<string, unknown> {
   const images = collectAgnesImageRefs(refs, options)
+  // 2026-12-03 根治：改为正向判据。原来 `videoMode !== 'reference_to_video'`
+  // 的负向兜底把用户默认的 image_to_video + 2 图（S4 多图参考）错塞进 keyframe。
+  // 现在只有显式 keyframes wire / first_last_frame 才走关键帧，其余有图走 reference。
   const useKeyframe =
     images.length >= 2 &&
-    (options?.refWire === 'agnes_keyframes' ||
-      options?.videoMode === 'first_last_frame' ||
-      options?.videoMode !== 'reference_to_video')
+    (options?.refWire === 'agnes_keyframes' || options?.videoMode === 'first_last_frame')
 
   const body: Record<string, unknown> = {
     model,
