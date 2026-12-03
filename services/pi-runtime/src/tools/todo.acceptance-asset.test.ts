@@ -134,6 +134,35 @@ test("D-1 ①: idClosure 判定 reject（孤儿引用）⇒ execute 走 rejectio
 	assert.deepEqual(outcomes, ["declared", "fail_closed"]);
 });
 
+test("D-1 ①c: 三判据全空证据 ⇒ 首个 judge reject insufficient_registry + 零副作用三件套 + 回执带 reason/evidence", async () => {
+	const seeded = [{ id: "plan-1", content: "起稿", status: "in_progress" as const }];
+	seedTodoState("sess-D1", seeded);
+	const { t, calls, outcomes } = toolWith({
+		ok: true,
+		input: { registeredIds: [], referencedIds: [], authorities: [], durationRows: [] },
+	});
+	const res = await run(t, {
+		todos: [
+			{ id: "plan-1", content: "起稿", status: "in_progress" },
+			...completedWithAssetContract({ idClosure: true, authorityRef: true, durationBudget: true }),
+		],
+	});
+	assert.equal(isError(res), true);
+	assert.match(textOf(res), /调用被拒绝/);
+	assert.match(textOf(res), /insufficient_registry（谓词 idClosure）/);
+	assert.match(textOf(res), /"registered":0/);
+	assert.match(textOf(res), /"referenced":0/);
+	assert.equal(calls.length, 1, "oracle 被真实查询，非机制空转");
+	const details = res.details as {
+		todo: { snapshot: unknown[]; diff: { updates: unknown[] }; rejected?: boolean };
+	};
+	assert.deepEqual(details.todo.snapshot, seeded);
+	assert.deepEqual(details.todo.diff.updates, []);
+	assert.equal(details.todo.rejected, true);
+	assert.deepEqual(getTodoState("sess-D1"), seeded);
+	assert.deepEqual(outcomes, ["declared", "fail_closed"]);
+});
+
 test("D-1 ①b: durationBudget 判定 reject（台词超预算）⇒ 同走 rejectionResult 路径", async () => {
 	const { t, outcomes } = toolWith({
 		ok: true,
