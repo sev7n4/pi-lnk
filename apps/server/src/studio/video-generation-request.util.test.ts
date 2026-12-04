@@ -199,4 +199,17 @@ describe('buildCanonicalVideoRequestFromBody', () => {
     expect(req.seed).toBe(42)
     expect(req.negativePrompt).toBe('watermark')
   })
+
+  it('第3刀：透传 videoTaskType 与 draft（缺省不出现）', () => {
+    const req = buildCanonicalVideoRequestFromBody({
+      prompt: 'x',
+      videoTaskType: ' edit ',
+      draft: true,
+    })
+    expect(req.videoTaskType).toBe('edit')
+    expect(req.draft).toBe(true)
+    const plain = buildCanonicalVideoRequestFromBody({ prompt: 'x' })
+    expect(plain.videoTaskType).toBeUndefined()
+    expect(plain.draft).toBeUndefined()
+  })
 })

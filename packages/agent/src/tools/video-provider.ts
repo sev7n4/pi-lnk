@@ -29,6 +29,10 @@ export interface VideoGenerateOptions {
   negativePrompt?: string
   generateAudio?: boolean
   returnLastFrame?: boolean
+  /** 第3刀：Seedance 2.5 上游任务类型（omni_reference_task_type）。 */
+  omniReferenceTaskType?: string
+  /** 第3刀：样片两阶段（draft=true）。 */
+  draftPreview?: boolean
   referenceImages?: string[]
   referenceVideos?: string[]
   referenceAudios?: string[]
@@ -361,6 +365,9 @@ export class ApimartVideoProvider implements VideoProvider {
     }
     if (options?.seed != null) body.seed = options.seed
     if (options?.returnLastFrame) body.return_last_frame = true
+    // 第3刀：Seedance 2.5 任务类型与样片开关（仅显式设置时携带）。
+    if (options?.omniReferenceTaskType) body.omni_reference_task_type = options.omniReferenceTaskType
+    if (options?.draftPreview) body.draft = true
     if (options?.imageWithRoles?.length) {
       body.image_with_roles = options.imageWithRoles
     } else if (options?.referenceImages?.length) {

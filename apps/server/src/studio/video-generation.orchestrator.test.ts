@@ -78,6 +78,9 @@ describe('VideoGenerationOrchestrator', () => {
       undefined,
       undefined,
       undefined,
+      // 第3刀：videoTaskType / draft 透传位
+      undefined,
+      undefined,
     )
   })
 

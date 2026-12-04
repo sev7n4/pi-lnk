@@ -2135,6 +2135,8 @@ export class StudioService {
     generateAudio?: boolean,
     seed?: number,
     negativePrompt?: string,
+    videoTaskType?: string,
+    draft?: boolean,
   ) {
     if (scope?.sessionId && scope?.nodeId) {
       const session = await this.prisma.session.findUnique({ where: { id: scope.sessionId } })
@@ -2192,7 +2194,9 @@ export class StudioService {
         capability: 'video',
         modelKey: model,
         resolution,
-        duration,
+        // 第3刀：edit 任务的 duration=-1（跟随参考视频）不是有效计价档位，按未指定处理
+        // （规则表 fallback 到常量档），实际以上游账单为准。
+        duration: duration && duration > 0 ? duration : undefined,
         videoMode: resolvedVideoMode,
         referenceImageCount: referenceBundle.images.length,
         referenceVideoCount: referenceBundle.videos.length,
@@ -2227,6 +2231,9 @@ export class StudioService {
           generateAudio,
           seed,
           negativePrompt,
+          // 第3刀：Seedance 2.5 任务类型与样片开关透传（其余模型在 adapter fail-closed）。
+          taskType: videoTaskType,
+          draft,
           // B2 S2-1c：注入 DB 目录缓存 rows，admin 新增模型不再被常量目录静默 fallback。
           catalogRows: currentCatalogEntries(),
         })

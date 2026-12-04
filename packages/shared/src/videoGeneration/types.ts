@@ -33,6 +33,10 @@ export interface CanonicalVideoGenerationRequest {
   mentionedKeys?: string[]
   videoSettings: CanonicalVideoSettings
   videoMode: VideoGenerationMode
+  /** 第3刀：Seedance 2.5 上游任务类型（auto/reference/edit/extend）。 */
+  videoTaskType?: string
+  /** 第3刀：样片两阶段（draft=true，仅 Seedance 2.5）。 */
+  draft?: boolean
   model?: string
   /** Optional RNG seed for weak reproducibility when provider supports it. */
   seed?: number

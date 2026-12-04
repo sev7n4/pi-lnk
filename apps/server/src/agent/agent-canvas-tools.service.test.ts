@@ -774,6 +774,9 @@ describe('AgentCanvasToolsService', () => {
       undefined,
       undefined,
       undefined,
+      // 第3刀：videoTaskType / draft 透传位
+      undefined,
+      undefined,
     )
     expect(result.status).toBe('completed')
     expect(result.url).toBe('https://cdn.example/vid.mp4')
@@ -821,6 +824,9 @@ describe('AgentCanvasToolsService', () => {
       { sessionId: 's1', nodeId: 'vid-1' },
       'text_to_video',
       undefined,
+      undefined,
+      undefined,
+      // 第3刀：videoTaskType / draft 透传位
       undefined,
       undefined,
     )
@@ -873,6 +879,9 @@ describe('AgentCanvasToolsService', () => {
       { sessionId: 's1', nodeId: 'vid-1' },
       'image_to_video',
       false,
+      undefined,
+      undefined,
+      // 第3刀：videoTaskType / draft 透传位
       undefined,
       undefined,
     )

@@ -285,6 +285,47 @@ describe('ApimartVideoProvider', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).image_urls).toBeUndefined()
   })
 
+  it('第3刀：omni_reference_task_type 与 draft 仅显式设置时携带', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ task_id: 'task_t1' }] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: { status: 'completed', result: { video_url: 'https://cdn/v1.mp4' } } }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ task_id: 'task_t2' }] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: { status: 'completed', result: { video_url: 'https://cdn/v2.mp4' } } }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ task_id: 'task_t3' }] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: { status: 'completed', result: { video_url: 'https://cdn/v3.mp4' } } }),
+      })
+    const provider = new ApimartVideoProvider('key', 'https://api.apimart.ai/v1', 0, 30_000)
+    await provider.generate('hello', {
+      model: 'doubao-seedance-2.5',
+      duration: -1,
+      omniReferenceTaskType: 'edit',
+      draftPreview: true,
+    })
+    const body1 = JSON.parse(String(fetchMock.mock.calls[0][1].body))
+    expect(body1.omni_reference_task_type).toBe('edit')
+    expect(body1.draft).toBe(true)
+    await provider.generate('hello', { model: 'doubao-seedance-2.5', duration: 5 })
+    const body2 = JSON.parse(String(fetchMock.mock.calls[2][1].body))
+    expect(body2.omni_reference_task_type).toBeUndefined()
+    expect(body2.draft).toBeUndefined()
+    await provider.generate('hello', {
+      model: 'doubao-seedance-2.5',
+      duration: 5,
+      omniReferenceTaskType: 'auto',
+    })
+    const body3 = JSON.parse(String(fetchMock.mock.calls[4][1].body))
+    expect(body3.omni_reference_task_type).toBe('auto')
+    expect(body3.draft).toBeUndefined()
+  })
+
   it('normalizes apimart result.url when returned as string array', async () => {
     fetchMock
       .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ task_id: 'task_arr' }] }) })

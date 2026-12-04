@@ -33,7 +33,7 @@ describe('studioModelCatalog', () => {
       'seedream-5.0-pro',
       'midjourney-8.1',
     ])
-    expect(listModels('video')).toHaveLength(11)
+    expect(listModels('video')).toHaveLength(13)
     expect(listModels('video').map((m) => m.modelKey)).toEqual(expect.arrayContaining([
       'agnes-video-v2.0',
       'agnes-video-2.5-flash',
@@ -287,8 +287,8 @@ describe('audioKind 元数据', () => {
 describe('resolveModelKeyFromRows（rows 注入形态，S2-1a A3 全量回归）', () => {
   const ROWS = STUDIO_MODEL_CATALOG
 
-  it('全量 26 条 fixture：按 modelKey 解析命中（模态闸门内）', () => {
-    expect(ROWS).toHaveLength(26)
+  it('全量 28 条 fixture：按 modelKey 解析命中（模态闸门内）', () => {
+    expect(ROWS).toHaveLength(28)
     for (const entry of ROWS) {
       const r = resolveModelKeyFromRows(ROWS, entry.modality, entry.modelKey)
       expect(r.fallback, entry.modelKey).toBe(false)

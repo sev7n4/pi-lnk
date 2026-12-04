@@ -109,6 +109,16 @@ class GenerateVideoDto extends CanvasScopeFields {
   videoMode?: string
 
   @IsOptional()
+  @IsString()
+  /** 第3刀：Seedance 2.5 任务类型（auto/reference/edit/extend）。 */
+  videoTaskType?: string
+
+  @IsOptional()
+  @IsBoolean()
+  /** 第3刀：样片两阶段（draft=true，仅 Seedance 2.5）。 */
+  draft?: boolean
+
+  @IsOptional()
   @IsBoolean()
   generateAudio?: boolean
 

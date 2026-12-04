@@ -9,6 +9,7 @@ import {
   isAgnesVideo25Family,
   resolveAgnesNativeMode,
   resolveNativeVideoMode,
+  videoTaskTypePreconditions,
   resolveVideoModelCapabilities,
   videoModeForbidsAspectRatio,
   usesNativeImageRefs,
@@ -623,6 +624,10 @@ export interface VideoProviderGenerateOptions {
   videoMode?: VideoMode
   /** 统一选模判据结果（第1刀）：provider 优先消费，消除 refWire 未传的隐性双通道。 */
   effectiveNativeMode?: string
+  /** 第3刀：Seedance 2.5 上游任务类型（omni_reference_task_type）。 */
+  omniReferenceTaskType?: string
+  /** 第3刀：样片两阶段（draft=true）。 */
+  draftPreview?: boolean
   returnLastFrame?: boolean
   pollIntervalMs?: number
   maxPollMs?: number
@@ -694,6 +699,10 @@ export function buildVideoProviderOptions(input: {
   negativePrompt?: string
   /** server 宿主注入的 DB 目录 rows（缺省回落种子常量）。 */
   catalogRows?: StudioModelEntry[]
+  /** 第3刀：显式任务类型（Seedance 2.5 edit/extend；其余模型 fail-closed）。 */
+  taskType?: string
+  /** 第3刀：样片两阶段（仅 Seedance 2.5）。 */
+  draft?: boolean
 }): BuiltVideoProviderOptions {
   const {
     modelKey,
@@ -749,6 +758,12 @@ export function buildVideoProviderOptions(input: {
     referenceVideos: sourceBundle.videos.map((ref) => ref.url),
     referenceAudios: sourceBundle.audios.map((ref) => ref.url),
   })
+  // 第3刀：edit 任务的上游 duration=-1（跟随参考视频时长）必须原样透传，
+  // clamp 的「负值→最小档」与对应 droppedFields 记录在此语境下不成立。
+  if (input.taskType === 'edit' && input.duration === -1) {
+    clamped.duration = -1
+    clamped.droppedFields = clamped.droppedFields.filter((d) => d.field !== 'duration')
+  }
   const clampedBundle: VideoReferenceBundle = {
     images: sourceBundle.images.slice(0, clamped.referenceImages.length),
     videos: sourceBundle.videos.slice(0, clamped.referenceVideos.length),
@@ -859,9 +874,24 @@ export function buildVideoProviderOptions(input: {
     capabilities,
     explicitMode: videoMode,
     counts: { images: imageCount, videos: videoCount, audios: audioCount },
+    taskType: input.taskType,
   })
   if (!unifiedMode.supported) {
     throw new Error(unifiedMode.error ?? `当前模型不支持所选视频模式（${videoMode ?? '未指定'}）`)
+  }
+  // 第3刀（D3）：任务类型前置条件 fail-closed（edit/extend 需参考视频 + adaptive，edit 还需 -1）。
+  if (input.taskType && profile.refWire === 'apimart_multimodal') {
+    const preconditionError = videoTaskTypePreconditions({
+      taskType: input.taskType,
+      videos: sourceBundle.videos.length,
+      aspectRatio,
+      duration: input.duration,
+    })
+    if (preconditionError) throw new Error(preconditionError)
+  }
+  // 第3刀（D4）：draft 是成本/质量开关，能力门 fail-closed。
+  if (input.draft && !capabilities.supportsDraftPreview) {
+    throw new Error('当前模型不支持样片模式（draft，仅 Seedance 2.5 支持）')
   }
   // agnes2.5 用既有判据值（保持 #1054 reason 口径），其余用统一判据结果。
   const effectiveNativeMode: string = resolvedMode?.nativeMode ?? unifiedMode.nativeMode
@@ -912,6 +942,15 @@ export function buildVideoProviderOptions(input: {
       })
     }
   } else if (profile.refWire === 'apimart_multimodal') {
+    // 第3刀：Seedance 2.5 任务类型与样片开关透传（可观测落 nativeParams）。
+    if (input.taskType) {
+      providerOptions.omniReferenceTaskType = input.taskType
+      nativeParams.omni_reference_task_type = input.taskType
+    }
+    if (input.draft) {
+      providerOptions.draftPreview = true
+      nativeParams.draft = true
+    }
     if (useFirstLast) {
       refWire = 'apimart_first_last'
       providerOptions.imageWithRoles = [
