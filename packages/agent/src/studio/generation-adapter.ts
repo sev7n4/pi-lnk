@@ -908,6 +908,9 @@ export function buildVideoProviderOptions(input: {
         providerOptions.referenceImages = clamped.referenceImages
         nativeParams.image = clamped.referenceImages
         nativeParams.mode = 'keyframes'
+        // P2 遗留③：keyframes wire 真实锚定首尾帧（provider: first_frame=images[0]/last_frame=images[末]），
+        // 投影 frameRoles 供 authority 派生（deriveFrameAuthority 单一消费）。
+        frameRoles = 'first_last'
       } else if (resolvedMode.nativeMode === 'reference') {
         providerOptions.referenceImages = clamped.referenceImages
         nativeParams.image = clamped.referenceImages
@@ -920,6 +923,8 @@ export function buildVideoProviderOptions(input: {
       providerOptions.referenceImages = clamped.referenceImages
       nativeParams.image = clamped.referenceImages
       nativeParams.mode = 'keyframes'
+      // P2 遗留③：legacy keyframes wire 同为真实首尾帧锚定，同规则投影。
+      frameRoles = 'first_last'
       refImageMode = 'native'
     } else if (imageCount === 1) {
       image = clamped.referenceImages[0]

@@ -2,6 +2,7 @@
 """从 index_data.json 生成 docs/superpowers/INDEX.md（按主题分组 + 状态标记）。"""
 import json
 import os
+from datetime import date
 from collections import defaultdict
 
 # 脚本在 scripts/docs/，仓库根需上溯两级
@@ -54,7 +55,7 @@ def main():
     lines = [
         "# superpowers 文档索引",
         "",
-        f"> 全部 **{total} 份** spec/plan 的索引。生成于 2026-10-03，判定依据见文末「状态判定规则」。",
+        f"> 全部 **{total} 份** spec/plan 的索引。生成于 {date.today().isoformat()}，判定依据见文末「状态判定规则」。",
         "> **文档正文未改动** —— 本索引只做导航与状态标注。",
         "",
         "## 怎么用这份索引",
