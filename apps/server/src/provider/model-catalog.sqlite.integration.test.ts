@@ -53,12 +53,12 @@ describe('ModelCatalogEntry 播种幂等 + DB 路径对拍（S2-1a A1）', () =>
   })
 
   it('A1：空库首播 28 条，二次播种行数不变、无重复 modelKey、新插 0 条', async () => {
-    expect(await seedModelCatalogEntries(prisma)).toBe(28)
+    expect(await seedModelCatalogEntries(prisma)).toBe(29)
     expect(await seedModelCatalogEntries(prisma)).toBe(0)
     const rows = await prisma.modelCatalogEntry.findMany()
-    expect(rows).toHaveLength(28)
+    expect(rows).toHaveLength(29)
     const keys = rows.map((r) => r.modelKey)
-    expect(new Set(keys).size).toBe(28)
+    expect(new Set(keys).size).toBe(29)
     // 内容逐条与种子常量一致（insert-only 的直接后果）
     for (const entry of STUDIO_MODEL_CATALOG) {
       const row = rows.find((r) => r.modelKey === entry.modelKey)
@@ -109,7 +109,7 @@ describe('ModelCatalogEntry 播种幂等 + DB 路径对拍（S2-1a A1）', () =>
   it('双层对拍：DB 装载 rows 解析 ≡ 常量版 resolveModelKey（26 条 × modelKey/gatewayId/未知/默认）', async () => {
     const rows = await loadModelCatalogRows(prisma)
     // 26 条种子 - 1 软删（navo-pro，上一用例留下）+ 1 后台新增（admin-added-model）= 26
-    expect(rows).toHaveLength(28)
+    expect(rows).toHaveLength(29)
     expect(rows.find((e) => e.modelKey === 'navo-pro')).toBeUndefined()
     expect(rows.find((e) => e.modelKey === 'admin-added-model')).toBeDefined()
     for (const entry of STUDIO_MODEL_CATALOG) {

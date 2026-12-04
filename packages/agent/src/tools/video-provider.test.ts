@@ -45,7 +45,7 @@ describe('createVideoProvider', () => {
     expect(provider).toBeInstanceOf(AgnesVideoProvider)
     await provider.generate('animate')
 
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('https://apihub.agnes-ai.com/v1/videos')
     expect(init.headers).toMatchObject({ Authorization: 'Bearer opts-key' })
     expect(JSON.parse(String(init.body))).toMatchObject({ model: 'opts-video' })
@@ -420,7 +420,7 @@ describe('AgnesVideoProvider', () => {
       crop: 'center',
     })
 
-    const createCall = fetchMock.mock.calls[0] as [string, RequestInit]
+    const createCall = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     const body = JSON.parse(String(createCall[1].body)) as Record<string, unknown>
     expect(body.image).toBe('https://example.com/ref.png')
     expect(body).not.toHaveProperty('crop')
@@ -943,5 +943,79 @@ describe('FalH3MaxVideoProvider 创建阶段退避重试', () => {
     await expect(p.generate('hello')).rejects.toThrow(/503/)
 
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('第4刀：buildAgnes25VideoBody 参考媒体', () => {
+  const fetchMock = vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ video_id: 'v-1' }),
+  }))
+
+  beforeEach(() => {
+    fetchMock.mockClear()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const agnesProvider = (model: string) =>
+    createVideoProvider({
+      apiKey: 'k',
+      baseUrl: 'https://apihub.agnes-ai.com/v1',
+      model,
+    })
+
+  it('flash reference：body.audios 透传、无 videos 键', async () => {
+    void agnesProvider('agnes-video-2.5-flash')
+      .generate('p', {
+        effectiveNativeMode: 'reference',
+        referenceImages: ['https://cdn/1.png'],
+        referenceAudios: ['https://cdn/a1.mp3', 'https://cdn/a2.mp3'],
+      } as never)
+      .catch(() => {})
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(0))
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const body = JSON.parse(String(init.body))
+    expect(body.mode).toBe('reference')
+    expect(body.images).toEqual(['https://cdn/1.png'])
+    expect(body.audios).toEqual(['https://cdn/a1.mp3', 'https://cdn/a2.mp3'])
+    expect(body.videos).toBeUndefined()
+  })
+
+  it('非Flash reference：body.videos=[{url}]（对象数组）+ audios', async () => {
+    void agnesProvider('agnes-video-2.5')
+      .generate('p', {
+        effectiveNativeMode: 'reference',
+        referenceImages: ['https://cdn/1.png'],
+        referenceVideos: ['https://cdn/v1.mp4'],
+        referenceAudios: ['https://cdn/a1.mp3'],
+      } as never)
+      .catch(() => {})
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(0))
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const body = JSON.parse(String(init.body))
+    expect(body.mode).toBe('reference')
+    expect(body.videos).toEqual([{ url: 'https://cdn/v1.mp4' }])
+    expect(body.audios).toEqual(['https://cdn/a1.mp3'])
+  })
+
+  it('keyframe 模式：不送 audios/videos（双保险）', async () => {
+    void agnesProvider('agnes-video-2.5-flash')
+      .generate('p', {
+        effectiveNativeMode: 'keyframe',
+        referenceImages: ['https://cdn/1.png', 'https://cdn/2.png'],
+        referenceAudios: ['https://cdn/a1.mp3'],
+      } as never)
+      .catch(() => {})
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(0))
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const body = JSON.parse(String(init.body))
+    expect(body.mode).toBe('keyframe')
+    expect(body.audios).toBeUndefined()
+    expect(body.videos).toBeUndefined()
   })
 })

@@ -589,7 +589,9 @@ export function resolveVideoModelProfile(
       gatewayModelId: gw,
       maxImageRefs: 5,
       maxVideoRefs: 0,
-      maxAudioRefs: 0,
+      // 第4刀：官方 Flash reference 模式支持 audios≤3（body 键 audios，实证
+      // {"mode":"reference",...,"audios":[…]}）；videos 上游不支持，保持 0。
+      maxAudioRefs: 3,
       minDuration: 4,
       maxDuration: 12,
       allowedAspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
@@ -600,7 +602,28 @@ export function resolveVideoModelProfile(
       maxResolution: '720p',
     }
   }
+  if (isAgnesVideo25Family(modelKey, gw)) {
+    // 第4刀：2.5 非 Flash（agnes-video-2.5）。官方支持 videos≤1（对象数组
+    // {url,start_seconds?,require_audio?}）与 audios≤3；此前均被 drop 为 metadata。
+    return {
+      refWire: 'agnes_single_image',
+      sizeWire: 'pixel_frames',
+      responseMode: 'agnes_poll',
+      gatewayModelId: gw,
+      maxImageRefs: 8,
+      maxVideoRefs: 1,
+      maxAudioRefs: 3,
+      minDuration: 5,
+      maxDuration: 15,
+      allowedAspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4'],
+      allowedResolutions: ['480p', '720p', '1080p'],
+      defaultGenerateAudio: false,
+      pollIntervalMs: 5_000,
+      maxPollMs: 600_000,
+    }
+  }
   if (isAgnesVideoModel(modelKey, gw)) {
+    // 遗留 v2.0（agnes-video-v2.0）：无 videos/audios 参考，保持 0/0。
     return {
       refWire: 'agnes_single_image',
       sizeWire: 'pixel_frames',

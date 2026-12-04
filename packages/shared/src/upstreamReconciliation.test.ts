@@ -76,6 +76,8 @@ const CURRENT_CATALOG_AGNES_MATCHED = [
   'agnes-image-2.0-flash',
   'agnes-image-2.1-flash',
   'agnes-image-2.5-flash',
+  // 第4刀：非 Flash 2.5 上架（官方在售，videos≤1 + audios≤3 扩展载体）
+  'agnes-video-2.5',
   'agnes-video-2.5-flash',
   'agnes-video-v2.0',
 ].sort()
@@ -87,7 +89,6 @@ const EXPECTED_MISSING_CURRENT = [
   'agnes-2.5-pro-alpha',
   'agnes-2.5-pro-beta',
   'agnes-3.0-flash',
-  'agnes-video-2.5',
 ].sort()
 
 describe('S0-3 diffCatalogAgainstUpstream', () => {
@@ -102,7 +103,7 @@ describe('S0-3 diffCatalogAgainstUpstream', () => {
     }
   })
 
-  it('A1 当前目录：matched 恰为 7 个 agnes 条目、missing 恰为网关多出的 5 个可用模型', () => {
+  it('A1 当前目录：matched 恰为 8 个 agnes 条目、missing 恰为网关多出的 4 个可用模型', () => {
     const diff = diffCatalogAgainstUpstream(STUDIO_MODEL_CATALOG, AGNES_HUB_REAL_12, ROUTING_MAP)
     expect(diff.matched).toEqual(CURRENT_CATALOG_AGNES_MATCHED)
     expect(diff.missing).toEqual(EXPECTED_MISSING_CURRENT)

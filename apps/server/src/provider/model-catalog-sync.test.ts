@@ -226,7 +226,7 @@ describe('S0-1 幽灵模型下架 sync 闭环', () => {
 
     const plan = planPlatformChannelSync(staleMirror, CATALOG_MODELS)
     expect(plan.changed).toBe(true)
-    expect(plan.target).toHaveLength(28)
+    expect(plan.target).toHaveLength(29)
     const names = plan.target.map((m) => m.name)
     for (const key of GHOST_KEYS) {
       expect(names, `幽灵 ${key} 仍在镜像中`).not.toContain(key)

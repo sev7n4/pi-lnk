@@ -109,10 +109,10 @@ describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
 
   it('空库首播 28 条；二次播种 0 条（幂等，create 不再被调用）', async () => {
     const { prisma, state } = makeFakePrisma()
-    expect(await seedModelCatalogEntries(prisma)).toBe(28)
-    expect(state.created).toHaveLength(28)
+    expect(await seedModelCatalogEntries(prisma)).toBe(29)
+    expect(state.created).toHaveLength(29)
     expect(await seedModelCatalogEntries(prisma)).toBe(0)
-    expect(state.created).toHaveLength(28)
+    expect(state.created).toHaveLength(29)
   })
 
   it('存在即跳过：人工改过 displayName 的行不被覆盖；软删行算存在（下架不复活）', async () => {
