@@ -78,3 +78,41 @@ meta：`effectiveNativeMode='edit'|'extend'`、`modeReason='task:edit'` 等、`d
 - 四处变异自检转红后恢复。
 - shared/agent 全量 + 两包 tsc + CI 全绿。
 - 生产取证（合并部署后）：容器 import dist 断言 edit/extend 判据与 body 构造；真实 edit 任务复测留待有参考视频素材的会话。
+
+## 5. 生产复测缺陷与热修（2026-12-04 附录，只追加）
+
+生产复测（master `6435f623`，镜像 `lnkpi-api:6435f623…`）三连实测：
+
+| 用例 | 结果 | 判据 |
+| --- | --- | --- |
+| extend（body 路径，1 视频参考+adaptive） | ✅ 记录 `cmx8noapt0011ue01jl0mne8y` | `effectiveNativeMode=extend`/`modeReason=task:extend`/`nativeParams.omni_reference_task_type=extend`/`refWire=apimart_multimodal` 全中；终态 failed=上游 `model_not_found`（`doubao-seedance-2.5` 网关分组未开通，环境性非缺陷） |
+| draft（text_to_video） | ✅ 记录 `cmx8np40q001bue01dbe6ux2a` | `nativeParams.draft=true` 落库、无 taskType 串扰 |
+| edit（duration=-1） | ❌ HTTP **500** | 日志实锤 `编辑任务时长须为 -1`：canonical 折叠层把 -1→5，前置条件必然拒绝 |
+
+### D-H1 canonical 折叠层吃掉 `duration=-1`（计划外缺口）
+
+`buildCanonicalVideoRequestFromBody`（server）与 `pickDuration`（shared，node 路径）均为
+「`n > 0` 否则折 5」，规格只覆盖到 clamp 层（T6）——canonical 层是盲区。edit 上游契约
+`duration=-1`（跟随参考视频）经 video/start 全链不可达；测试各层孤立通过、全链组合无覆盖，
+属「分层单测全绿但集成死路」典型。
+
+**修复（server-only，shared/node 路径不动——node 路径尚无 taskType 来源，前端接线留后续刀）：**
+`videoTaskType ∈ {edit, extend}` 且 `body.duration === -1` 时保留 -1（规格 D-H1：extend 亦允许 -1）；
+其余行为逐字节不变（非 edit/extend 的 -1 仍折 5，回归锁）。
+
+### D-H2 门禁裸 Error → HTTP 500
+
+adapter 三处门禁（L0 统一判据拒绝、taskType 前置条件、draft 能力门）抛裸 `Error`，
+service 仅包 `Seedance1xUnsupportedError` ⇒ 用户输入类拒绝落 500。
+
+**修复：** 新增类型化域错误 `VideoGenerationGateError extends Error`（agent 包导出），
+三处门禁改抛；service catch 扩为 `instanceof Seedance1xUnsupportedError || VideoGenerationGateError`
+→ `BadRequestException(err.message)`。语义与既有 refPreflight/白名单拒绝（400）一致；
+unifiedMode 拒绝（第1刀既有行为 500）顺带归位为 400，属缺陷修复面而非行为回归。
+
+### 验证门（热修）
+
+- TDD 红→绿：canonical 保留 -1（edit/extend）+ 非扩散回归锁（其他 taskType 的 -1 仍折 5）；
+  三处门禁 instanceof 断言；service 包装断言。
+- 变异自检：preserve 条件翻转、instanceof 去除，各自转红后恢复。
+- shared/agent/server 相关测试 + 三包 tsc + CI 全绿后暂停，合并-部署待单独授权。

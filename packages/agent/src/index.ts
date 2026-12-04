@@ -90,6 +90,7 @@ export {
   buildVideoProviderOptions,
   buildVideoProviderGenerateOptions,
   Seedance1xUnsupportedError,
+  VideoGenerationGateError,
 } from './studio/generation-adapter'
 export {
   buildImageEditRequest,

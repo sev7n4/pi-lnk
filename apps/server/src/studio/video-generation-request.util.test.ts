@@ -1,8 +1,10 @@
 /** @vitest-environment node */
 import { BadRequestException } from '@nestjs/common'
 import { describe, expect, it } from 'vitest'
+import { VideoGenerationGateError } from '@lnkpi/agent'
 import {
   buildCanonicalVideoRequestFromBody,
+  videoGateRejection,
   resolveVideoStartRequest,
 } from './video-generation-request.util'
 
@@ -211,5 +213,48 @@ describe('buildCanonicalVideoRequestFromBody', () => {
     const plain = buildCanonicalVideoRequestFromBody({ prompt: 'x' })
     expect(plain.videoTaskType).toBeUndefined()
     expect(plain.draft).toBeUndefined()
+  })
+
+  it('D-H1 热修：edit/extend + duration=-1 保留（canonical 不再折叠）', () => {
+    const edit = buildCanonicalVideoRequestFromBody({
+      prompt: 'x',
+      videoTaskType: 'edit',
+      duration: -1,
+    })
+    expect(edit.videoSettings.duration).toBe(-1)
+    const extend = buildCanonicalVideoRequestFromBody({
+      prompt: 'x',
+      videoTaskType: 'extend',
+      duration: -1,
+    })
+    expect(extend.videoSettings.duration).toBe(-1)
+  })
+
+  it('D-H1 回归锁：非 edit/extend 的 -1 与缺省时长仍折 5（不扩散）', () => {
+    expect(
+      buildCanonicalVideoRequestFromBody({ prompt: 'x', duration: -1 }).videoSettings.duration,
+    ).toBe(5)
+    expect(
+      buildCanonicalVideoRequestFromBody({ prompt: 'x', videoTaskType: 'auto', duration: -1 })
+        .videoSettings.duration,
+    ).toBe(5)
+    expect(
+      buildCanonicalVideoRequestFromBody({ prompt: 'x', videoTaskType: 'edit' }).videoSettings
+        .duration,
+    ).toBe(5)
+    expect(
+      buildCanonicalVideoRequestFromBody({ prompt: 'x', videoTaskType: 'edit', duration: 8 })
+        .videoSettings.duration,
+    ).toBe(8)
+  })
+})
+
+describe('videoGateRejection（D-H2 热修）', () => {
+  it('门禁域错误 → BadRequestException 带原文；其余错误 undefined', () => {
+    const gate = videoGateRejection(new VideoGenerationGateError('编辑任务时长须为 -1（跟随参考视频时长）'))
+    expect(gate).toBeInstanceOf(BadRequestException)
+    expect(gate?.message).toContain('-1')
+    expect(videoGateRejection(new Error('boom'))).toBeUndefined()
+    expect(videoGateRejection(undefined)).toBeUndefined()
   })
 })

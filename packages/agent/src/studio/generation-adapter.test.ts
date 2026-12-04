@@ -10,6 +10,7 @@ import {
   buildImageProviderGenerateOptions,
   ensureSeedanceRefTags,
   Seedance1xUnsupportedError,
+  VideoGenerationGateError,
 } from './generation-adapter'
 import { buildVideoReferenceBundle } from './video-refs'
 
@@ -1101,6 +1102,18 @@ describe('Seedance 2.5 任务类型接入（第3刀）', () => {
     ).toThrow('至少 1 条参考视频')
   })
 
+  it('D-H2：edit 门禁拒绝为 VideoGenerationGateError（域错误）', () => {
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.5',
+        videoMode: 'reference_to_video',
+        aspectRatio: 'adaptive',
+        duration: -1,
+        taskType: 'edit',
+      }),
+    ).toThrow(VideoGenerationGateError)
+  })
+
   it('edit 画幅非 adaptive → fail-closed throw', () => {
     expect(() =>
       buildVideoProviderOptions({
@@ -1154,6 +1167,21 @@ describe('Seedance 2.5 任务类型接入（第3刀）', () => {
         draft: true,
       }),
     ).toThrow('样片')
+  })
+
+  it('D-H2：draft 门禁与 2.0 taskType 能力门均为 VideoGenerationGateError', () => {
+    expect(() =>
+      buildVideoProviderOptions({ modelKey: 'seedance-2.0', videoMode: 'text_to_video', draft: true }),
+    ).toThrow(VideoGenerationGateError)
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.0',
+        videoMode: 'reference_to_video',
+        referenceBundle: videoRefs(1),
+        aspectRatio: 'adaptive',
+        taskType: 'edit',
+      }),
+    ).toThrow(VideoGenerationGateError)
   })
 })
 describe('meta.frameRoles 投影（P2 authority 生产者单一出处）', () => {
