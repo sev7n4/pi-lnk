@@ -929,6 +929,8 @@ async function cancelRemoteGeneration(
     const seed =
       typeof seedRaw === 'number' && Number.isFinite(seedRaw) ? Math.trunc(seedRaw) : undefined
     const negativePrompt = String(data.negativePrompt ?? '').trim() || undefined
+    const videoTaskType = (data.videoTaskType as string | undefined)?.trim() || undefined
+    const draft = data.draft === true
     const { data: res } = await studioApi.startVideoGeneration(
       prompt,
       resolveGenerationModel('video', data.videoModel as string | undefined),
@@ -945,6 +947,8 @@ async function cancelRemoteGeneration(
       settings?.generateAudio,
       seed,
       negativePrompt,
+      videoTaskType,
+      draft,
     )
     if (signal?.aborted) return
     const startedAt =

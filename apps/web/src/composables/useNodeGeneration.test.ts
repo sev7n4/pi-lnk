@@ -1492,3 +1492,63 @@ describe('applyStudioRecord 对「completed」记录的纯投影（B2 后 U6 判
     expect(last.url).toBe('https://cdn/a.mp3')
   })
 })
+
+describe('Seedance 2.5 任务类型 payload 透传（第4刀前端）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('node data.videoTaskType/draft 透传给 startVideoGeneration 第 16/17 参', async () => {
+    const node = createNode('video', {
+      prompt: '编辑参考视频',
+      videoTaskType: 'edit',
+      draft: true,
+      videoSettings: { duration: -1, aspectRatio: 'adaptive', resolution: '720p', crop: 'none' },
+    })
+    vi.mocked(studioApi.startVideoGeneration).mockResolvedValue(
+      mockAxiosResponse({
+        data: {
+          id: 'rec-tasktype',
+          type: 'video',
+          prompt: '编辑参考视频',
+          status: NODE_GENERATION_STATUS.completed,
+          url: 'https://example.com/v.mp4',
+          metadata: '{}',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      }),
+    )
+    const { api } = createDeps([node])
+    await api.generateForNode(node)
+
+    const call = vi.mocked(studioApi.startVideoGeneration).mock.calls[0]
+    expect(call[15]).toBe('edit')
+    expect(call[16]).toBe(true)
+  })
+
+  it('未设置任务类型时透传 undefined（不产生脏字段）', async () => {
+    const node = createNode('video', {
+      prompt: '普通生成',
+      videoSettings: { duration: 5, aspectRatio: '16:9', resolution: '720p', crop: 'none' },
+    })
+    vi.mocked(studioApi.startVideoGeneration).mockResolvedValue(
+      mockAxiosResponse({
+        data: {
+          id: 'rec-plain',
+          type: 'video',
+          prompt: '普通生成',
+          status: NODE_GENERATION_STATUS.completed,
+          url: 'https://example.com/v.mp4',
+          metadata: '{}',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      }),
+    )
+    const { api } = createDeps([node])
+    await api.generateForNode(node)
+
+    const call = vi.mocked(studioApi.startVideoGeneration).mock.calls[0]
+    expect(call[15]).toBeUndefined()
+    expect(call[16]).toBe(false)
+  })
+})
