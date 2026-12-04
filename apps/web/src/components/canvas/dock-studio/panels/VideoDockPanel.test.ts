@@ -53,3 +53,32 @@ describe('VideoDockPanel bottom dock', () => {
     expect(panelSrc).toContain('ElMessage.error')
   })
 })
+
+describe('Seedance 2.5 任务类型接线（第4刀前端）', () => {
+  it('任务类型 chips 仅在 supportedTaskTypes 非空时渲染', () => {
+    expect(panelSrc).toContain('v-if="supportedTaskTypes.length"')
+    expect(panelSrc).toContain('supportedTaskTypes = computed(() => capabilities.value.supportedTaskTypes')
+  })
+
+  it('edit 前置引导：强制 adaptive + duration=-1，无视频参考禁用', () => {
+    expect(panelSrc).toContain("aspectRatio: 'adaptive'")
+    expect(panelSrc).toContain('duration: -1')
+    expect(panelSrc).toContain('editPreconditionBlocked')
+    expect(panelSrc).toContain("'编辑任务需要至少 1 条参考视频'")
+  })
+
+  it('draft 开关仅在 supportsDraftPreview 时渲染', () => {
+    expect(panelSrc).toContain('v-if="capabilities.supportsDraftPreview"')
+    expect(panelSrc).toContain('toggleDraft')
+  })
+
+  it('切到不支持任务类型的模型时清空（防脏数据透传）', () => {
+    expect(panelSrc).toContain('supportedTaskTypes ?? []).length === 0')
+    expect(panelSrc).toContain("syncField('videoTaskType', undefined)")
+  })
+
+  it('state 从 node data 读写（videoTaskType/draft）', () => {
+    expect(panelSrc).toContain('data.videoTaskType as string | undefined')
+    expect(panelSrc).toContain('data.draft === true')
+  })
+})

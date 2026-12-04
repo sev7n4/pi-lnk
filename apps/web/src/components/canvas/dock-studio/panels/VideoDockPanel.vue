@@ -52,6 +52,9 @@ const prompt = ref('')
 const videoModel = ref(getConfig('video').model)
 const videoSettings = ref<VideoSettings>({ ...DEFAULT_VIDEO_SETTINGS })
 const videoMode = ref<VideoGenerationMode>('text_to_video')
+// Seedance 2.5 任务类型接线（前端规格 2026-12-04）：仅 supportedTaskTypes 非空模型可见
+const videoTaskType = ref<string | undefined>(undefined)
+const draft = ref(false)
 const referenceImageUrl = ref('')
 const seed = ref<number | undefined>(undefined)
 const negativePrompt = ref('')
@@ -173,6 +176,8 @@ function syncFromNode() {
   }
   referenceImageUrl.value = String(data.referenceImageUrl ?? '')
   videoMode.value = resolveVideoMode(data, props.upstream)
+  videoTaskType.value = (data.videoTaskType as string | undefined)?.trim() || undefined
+  draft.value = data.draft === true
   const seedRaw = data.seed
   seed.value =
     typeof seedRaw === 'number' && Number.isFinite(seedRaw) ? Math.trunc(seedRaw) : undefined
@@ -263,6 +268,16 @@ watch(
 // 模型切换后就近回落越界参数并一次性提示（cogvideox 等空集能力由 UI 置灰表达，不回落不提示）
 watch(videoModel, (_model, prev) => {
   if (!prev) return
+  // 切到不支持任务类型的模型时清空（防脏数据透传给后端 fail-closed）
+  if ((capabilities.value.supportedTaskTypes ?? []).length === 0) {
+    if (videoTaskType.value !== undefined || draft.value) {
+      videoTaskType.value = undefined
+      draft.value = false
+      syncField('videoTaskType', undefined)
+      syncField('draft', false)
+    }
+    return
+  }
   const { next, adjusted } = snapVideoSettingsToCapabilities(videoSettings.value, capabilities.value)
   if (adjusted.length === 0) return
   videoSettings.value = next
@@ -297,6 +312,42 @@ function toggleReferenceMode() {
     return
   }
   setVideoMode('reference_to_video')
+}
+
+const supportedTaskTypes = computed(() => capabilities.value.supportedTaskTypes ?? [])
+const TASK_TYPE_LABELS: Record<string, string> = {
+  auto: '自动',
+  reference: '参考',
+  edit: '编辑',
+  extend: '延长',
+}
+const hasVideoRef = computed(() =>
+  (props.refs ?? []).some(
+    (r) => !r.stale && r.mediaType === 'video' && !!r.payload.url?.trim(),
+  ),
+)
+const editPreconditionBlocked = computed(
+  () => videoTaskType.value === 'edit' && !hasVideoRef.value,
+)
+
+function setVideoTaskType(t: string | undefined) {
+  videoTaskType.value = t
+  syncField('videoTaskType', t)
+  // edit/extend 与服务端前置条件同口径：强制 adaptive（edit 另需 duration=-1 跟随参考视频）
+  if ((t === 'edit' || t === 'extend') && videoSettings.value.aspectRatio !== 'adaptive') {
+    const next: VideoSettings = {
+      ...videoSettings.value,
+      aspectRatio: 'adaptive',
+      ...(t === 'edit' ? { duration: -1 } : {}),
+    }
+    videoSettings.value = next
+    syncField('videoSettings', next)
+  }
+}
+
+function toggleDraft() {
+  draft.value = !draft.value
+  syncField('draft', draft.value)
 }
 
 function onGenerate() {
@@ -417,6 +468,40 @@ function onRefMention(refKey: string) {
         接下一段
       </button>
     </div>
+
+    <!-- Seedance 2.5 任务类型（第4刀前端接线；其他模型此区不渲染） -->
+    <div v-if="supportedTaskTypes.length" class="dock-video-chip-actions">
+      <button
+        v-for="t in supportedTaskTypes"
+        :key="t"
+        type="button"
+        class="neo-chip rounded-md px-2 py-1 text-[10px]"
+        :class="{ 'is-on': videoTaskType === t }"
+        :disabled="readonly || (t === 'edit' && !hasVideoRef)"
+        :title="t === 'edit' && !hasVideoRef ? '编辑任务需要至少 1 条参考视频' : undefined"
+        @click="setVideoTaskType(t)"
+      >
+        {{ TASK_TYPE_LABELS[t] ?? t }}
+      </button>
+      <button
+        v-if="capabilities.supportsDraftPreview"
+        type="button"
+        class="neo-chip rounded-md px-2 py-1 text-[10px]"
+        :class="{ 'is-on': draft }"
+        :disabled="readonly"
+        title="样片两阶段：先出低分辨率小样，确认后再正式生成，成本更低"
+        @click="toggleDraft"
+      >
+        样片
+      </button>
+    </div>
+    <p
+      v-if="editPreconditionBlocked"
+      class="dock-ref-warning"
+      role="status"
+    >
+      编辑任务需要至少 1 条参考视频
+    </p>
 
     <p
       v-if="capabilities.supportsReferenceToVideo && (unsupportedMediaRefs.hasVideo || unsupportedMediaRefs.hasAudio) && videoMode !== 'reference_to_video'"

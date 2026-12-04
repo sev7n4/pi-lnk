@@ -231,6 +231,8 @@ export const studioApi = {
     generateAudio?: boolean,
     seed?: number,
     negativePrompt?: string,
+    videoTaskType?: string,
+    draft?: boolean,
   ) =>
     api.post<{ data: GenerationRecord & { generationStartedAt?: string } }>(
       '/studio/video/start',
@@ -248,6 +250,8 @@ export const studioApi = {
         generateAudio,
         seed,
         negativePrompt,
+        videoTaskType,
+        draft,
         ...scopeBody(scope),
       },
       { timeout: 60_000, signal },
