@@ -240,6 +240,15 @@ function buildAgnes25VideoBody(
     body.mode = 'reference'
     const max = isAgnesVideo25FlashModel(model) ? 5 : images.length
     body.images = images.slice(0, max)
+    // 第4刀：参考媒体扩展（键名对齐上游实证——flash body 示例 audios:[…]；
+    // 非 Flash videos 为对象数组 {url,start_seconds?,require_audio?}）。
+    // keyframe 分支不送（上游 keyframe 无此参数，adapter 已 fail-closed drop，此处双保险）。
+    if (options?.referenceAudios?.length) {
+      body.audios = options.referenceAudios.slice(0, 3)
+    }
+    if (!isAgnesVideo25FlashModel(model) && options?.referenceVideos?.length) {
+      body.videos = options.referenceVideos.slice(0, 1).map((url) => ({ url }))
+    }
   }
 
   // 2026-12-03 生产取证：上游 keyframe 模式禁止 aspect_ratio

@@ -183,9 +183,9 @@ describe('ModelCatalogAdminController CRUD + 审计 + 版本（S2-1b A2/A5）', 
 
     // 首次调用：播种镜像 + 用户快照（当前目录 = 28 条种子）
     const first = await service.bootstrap(userId)
-    expect(first.platformChannel.models).toHaveLength(28)
+    expect(first.platformChannel.models).toHaveLength(29)
     expect(first.preferences.selectableTextModels).toContain('platform::agnes-2.0-flash')
-    expect(first.catalog).toHaveLength(28) // 下发 payload（web 目录来源）
+    expect(first.catalog).toHaveLength(29) // 下发 payload（web 目录来源）
 
     // 后台新增 → 下一次 provider 调用即生效（无定时器、无重启）
     const created = await controller.create(NEW_MODEL)
@@ -193,7 +193,8 @@ describe('ModelCatalogAdminController CRUD + 审计 + 版本（S2-1b A2/A5）', 
     const second = await service.bootstrap(userId)
     const mirrorNames = second.platformChannel.models.map((m) => m.name)
     expect(mirrorNames).toContain(NEW_MODEL.modelKey)
-    expect(mirrorNames).toHaveLength(29)
+    // 第4刀：目录 29（含 agnes-video-2.5）+ POST 新增 1 = 30
+    expect(mirrorNames).toHaveLength(30)
     expect(second.preferences.selectableTextModels).toContain(`platform::${NEW_MODEL.modelKey}`)
     expect(second.catalog.find((e) => e.modelKey === NEW_MODEL.modelKey)).toBeTruthy()
 

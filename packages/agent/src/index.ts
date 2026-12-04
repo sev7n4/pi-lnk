@@ -85,6 +85,8 @@ export {
   providerReferenceImages,
   stripRefImagePromptTags,
   ensureSeedanceRefTags,
+  ensureAgnesRefTags,
+  buildAgnesRefConsistencyBlock,
   buildVideoRefConsistencyBlock,
   buildEffectiveVideoPrompt,
   buildVideoProviderOptions,

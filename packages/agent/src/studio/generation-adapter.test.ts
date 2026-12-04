@@ -11,6 +11,8 @@ import {
   ensureSeedanceRefTags,
   Seedance1xUnsupportedError,
   VideoGenerationGateError,
+  buildAgnesRefConsistencyBlock,
+  ensureAgnesRefTags,
 } from './generation-adapter'
 import { buildVideoReferenceBundle } from './video-refs'
 
@@ -1299,3 +1301,173 @@ describe('meta.frameRoles 投影（P2 authority 生产者单一出处）', () =>
     expect(r.meta.effectiveNativeMode).toBe('reference')
     expect(r.meta.frameRoles).toBeUndefined()
   })
+
+describe('第4刀：Agnes 参考媒体扩展', () => {
+  const mediaBundle = (
+    images: number,
+    opts: { videos?: number; audios?: number } = {},
+  ) =>
+    buildVideoReferenceBundle([
+      ...Array.from({ length: images }, (_, i) => ({
+        refKey: `I${i + 1}`,
+        mediaType: 'image' as const,
+        url: `https://cdn/i${i + 1}.png`,
+      })),
+      ...Array.from({ length: opts.videos ?? 0 }, (_, i) => ({
+        refKey: `V${i + 1}`,
+        mediaType: 'video' as const,
+        url: `https://cdn/v${i + 1}.mp4`,
+      })),
+      ...Array.from({ length: opts.audios ?? 0 }, (_, i) => ({
+        refKey: `A${i + 1}`,
+        mediaType: 'audio' as const,
+        url: `https://cdn/a${i + 1}.mp3`,
+      })),
+    ])
+
+  it('flash reference 模式：audios 透传 native（≤3）', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'reference_to_video',
+      referenceBundle: mediaBundle(1, { audios: 2 }),
+    })
+    expect(r.meta.effectiveNativeMode).toBe('reference')
+    expect(r.providerOptions.referenceAudios).toHaveLength(2)
+    expect(r.meta.refAudioMode).toBe('native')
+    expect(r.meta.nativeParams.audio_urls).toHaveLength(2)
+    expect(r.meta.droppedFields).not.toContainEqual(expect.objectContaining({ field: 'referenceAudios' }))
+  })
+
+  it('flash keyframe 模式：audios fail-closed drop（omitted in keyframe mode）', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'first_last_frame',
+      referenceBundle: mediaBundle(2, { audios: 1 }),
+    })
+    expect(r.meta.effectiveNativeMode).toBe('keyframe')
+    expect(r.providerOptions.referenceAudios).toBeUndefined()
+    expect(r.meta.refAudioMode).toBe('metadata_only')
+    expect(r.meta.droppedFields).toContainEqual(
+      expect.objectContaining({ field: 'referenceAudios', reason: expect.stringContaining('omitted in keyframe mode') }),
+    )
+  })
+
+  it('reference 无图（audio-only）→ 保守 fail-closed drop', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'reference_to_video',
+      referenceBundle: mediaBundle(0, { audios: 1 }),
+    })
+    expect(r.meta.effectiveNativeMode).toBe('reference')
+    expect(r.providerOptions.referenceAudios).toBeUndefined()
+    expect(r.meta.droppedFields).toContainEqual(
+      expect.objectContaining({ field: 'referenceAudios', reason: expect.stringContaining('at least one image') }),
+    )
+  })
+
+  it('非Flash reference：videos≤1 + audios 透传 native', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5',
+      videoMode: 'reference_to_video',
+      referenceBundle: mediaBundle(1, { videos: 1, audios: 1 }),
+    })
+    expect(r.meta.effectiveNativeMode).toBe('reference')
+    expect(r.providerOptions.referenceVideos).toHaveLength(1)
+    expect(r.providerOptions.referenceAudios).toHaveLength(1)
+    expect(r.meta.refVideoMode).toBe('native')
+    expect(r.meta.nativeParams.video_urls).toHaveLength(1)
+  })
+
+  it('Flash videos 上游不支持 → drop（maxVideoRefs=0）', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'reference_to_video',
+      referenceBundle: mediaBundle(1, { videos: 1, audios: 1 }),
+    })
+    expect(r.providerOptions.referenceVideos).toBeUndefined()
+    expect(r.meta.refVideoMode).toBe('metadata_only')
+    expect(r.meta.droppedFields).toContainEqual(
+      expect.objectContaining({ field: 'referenceVideos' }),
+    )
+    // 音频不受影响
+    expect(r.providerOptions.referenceAudios).toHaveLength(1)
+  })
+
+  it('legacy v2.0：videos/audios 仍 drop（能力位未变）', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-v2.0',
+      referenceBundle: mediaBundle(1, { videos: 1, audios: 1 }),
+    })
+    expect(r.providerOptions.referenceVideos).toBeUndefined()
+    expect(r.providerOptions.referenceAudios).toBeUndefined()
+    expect(r.meta.refVideoMode).toBe('metadata_only')
+    expect(r.meta.refAudioMode).toBe('metadata_only')
+  })
+})
+
+describe('第4刀：agnes prompt 官方占位符对齐', () => {
+  const bundle3 = buildVideoReferenceBundle([
+    { refKey: 'I1', mediaType: 'image', url: 'https://cdn/1.png', label: '主角参考' },
+    { refKey: 'A1', mediaType: 'audio', url: 'https://cdn/a.mp3', label: '音色参考' },
+    { refKey: 'V1', mediaType: 'video', url: 'https://cdn/v.mp4', label: '运镜参考' },
+  ])
+
+  it('ensureAgnesRefTags：reference 语境追加官方占位符（独立编号从 1 起）', () => {
+    const out = ensureAgnesRefTags('让画面跟随音频节奏', bundle3)
+    expect(out).toContain('<Picture 1>')
+    expect(out).toContain('<Audio 1>')
+    expect(out).toContain('<Video 1>')
+    expect(out).not.toContain('<Picture 2>')
+  })
+
+  it('ensureAgnesRefTags：已有官方占位符不重复追加', () => {
+    const out = ensureAgnesRefTags('用 <Picture 1> 的主体身份', bundle3)
+    expect(out.match(/<Picture 1>/g)).toHaveLength(1)
+  })
+
+  it('buildAgnesRefConsistencyBlock：官方占位符 + 中文语义', () => {
+    const block = buildAgnesRefConsistencyBlock(bundle3)
+    expect(block).toContain('<Picture 1> / I1（主角参考）：主参考')
+    expect(block).toContain('<Audio 1> / A1（音色参考）')
+    expect(block).toContain('<Video 1> / V1（运镜参考）')
+    expect(block).not.toContain('@Image')
+  })
+
+  it('buildEffectiveVideoPrompt：agnes reference → 官方占位符 + agnes 一致性块', () => {
+    const out = buildEffectiveVideoPrompt('跟随运镜', {
+      effectivePromptSuffix: '',
+      effectiveReferenceBundle: bundle3,
+      meta: { refWire: 'agnes_single_image', effectiveNativeMode: 'reference' } as never,
+    })
+    expect(out).toContain('<Picture 1>')
+    expect(out).toContain('<Picture 1> / I1（主角参考）')
+    expect(out).not.toContain('@Image1')
+  })
+
+  it('buildEffectiveVideoPrompt：agnes keyframe → 首尾帧块，不注入官方占位符', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/1.png', label: '首帧' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/2.png', label: '末帧' },
+    ])
+    const out = buildEffectiveVideoPrompt('过渡', {
+      effectivePromptSuffix: '',
+      effectiveReferenceBundle: bundle,
+      meta: { refWire: 'agnes_keyframes', effectiveNativeMode: 'keyframe' } as never,
+    })
+    expect(out).toContain('【首尾帧约束】')
+    expect(out).not.toContain('<Picture')
+  })
+
+  it('buildEffectiveVideoPrompt：seedance 分支零变化（@ImageN 保留）', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/1.png', label: 'a' },
+    ])
+    const out = buildEffectiveVideoPrompt('描述', {
+      effectivePromptSuffix: '',
+      effectiveReferenceBundle: bundle,
+      meta: { refWire: 'apimart_multimodal' } as never,
+    })
+    expect(out).toContain('@Image1')
+    expect(out).toContain('【参考图一致性】')
+  })
+})

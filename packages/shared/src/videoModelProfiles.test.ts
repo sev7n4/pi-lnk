@@ -34,7 +34,8 @@ describe('resolveVideoModelProfile', () => {
     expect(p.maxDuration).toBe(12)
     expect(p.maxImageRefs).toBe(5)
     expect(p.maxVideoRefs).toBe(0)
-    expect(p.maxAudioRefs).toBe(0)
+    // 第4刀：官方 reference 模式 audios≤3
+    expect(p.maxAudioRefs).toBe(3)
     expect(p.allowedResolutions).toEqual(['720p'])
     expect(p.allowedAspectRatios).toEqual(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'])
   })
@@ -377,5 +378,28 @@ describe('resolveVideoModelProfile BYOK fast hint', () => {
     expect(p.refWire).toBe('apimart_multimodal')
     expect(p.gatewayModelId).toBe('doubao-seedance-2-0-260128')
     expect(p.variantTag).toBe('mini')
+  })
+})
+
+describe('第4刀：Agnes 参考媒体扩展（profile 能力位）', () => {
+  it('flash：audios≤3 接入，videos 仍 0（官方 Flash 不支持 videos）', () => {
+    const p = resolveVideoModelProfile('agnes-video-2.5-flash', 'agnes-video-2.5-flash')
+    expect(p.maxAudioRefs).toBe(3)
+    expect(p.maxVideoRefs).toBe(0)
+    expect(p.maxImageRefs).toBe(5)
+  })
+
+  it('非Flash：videos≤1（对象数组通道）+ audios≤3 接入', () => {
+    const p = resolveVideoModelProfile('agnes-video-2.5', 'agnes-video-2.5')
+    expect(p.maxVideoRefs).toBe(1)
+    expect(p.maxAudioRefs).toBe(3)
+  })
+
+  it('回归锁：agnes-video-v2.0 与 seedance-2.5 能力位不变', () => {
+    expect(resolveVideoModelProfile('agnes-video-v2.0', 'agnes-video-v2.0').maxAudioRefs).toBe(0)
+    expect(resolveVideoModelProfile('agnes-video-v2.0', 'agnes-video-v2.0').maxVideoRefs).toBe(0)
+    const s = resolveVideoModelProfile('seedance-2.5', 'seedance-2.5')
+    expect(s.maxVideoRefs).toBe(10)
+    expect(s.maxAudioRefs).toBe(10)
   })
 })

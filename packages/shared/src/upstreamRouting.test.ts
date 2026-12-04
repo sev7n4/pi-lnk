@@ -52,10 +52,10 @@ const ALIAS_KEYS = [
 ]
 
 describe('A1 对拍有效性断言（先证明 fixture 非空集、覆盖 5 上游）', () => {
-  it('fixture 规模：目录 28 条 + 幽灵 3 条 = 31；别名补充 6 条', () => {
-    expect(CATALOG_KEYS).toHaveLength(28)
+  it('fixture 规模：目录 29 条 + 幽灵 3 条 = 32；别名补充 6 条', () => {
+    expect(CATALOG_KEYS).toHaveLength(29)
     expect(GHOST_KEYS).toHaveLength(3)
-    expect(FIXTURE_KEYS).toHaveLength(31)
+    expect(FIXTURE_KEYS).toHaveLength(32)
     expect(ALIAS_KEYS).toHaveLength(6)
   })
 
@@ -79,8 +79,8 @@ describe('A1 对拍有效性断言（先证明 fixture 非空集、覆盖 5 上�
   })
 })
 
-describe('A1 硬门禁：28 条 × 4 capability × legacy/新表逐条一致', () => {
-  it('全量对比无分歧（140 组对比，逐条真实值比对）', () => {
+describe('A1 硬门禁：29 条 × 4 capability × legacy/新表逐条一致', () => {
+  it('全量对比无分歧（152 组对比，逐条真实值比对）', () => {
     const keys = [...FIXTURE_KEYS, ...ALIAS_KEYS]
     const mismatches: string[] = []
     let comparisons = 0
@@ -94,8 +94,8 @@ describe('A1 硬门禁：28 条 × 4 capability × legacy/新表逐条一致', (
         }
       }
     }
-    // 有效性：148 = (31 + 6) × 4，逐条真实值比对非抽样
-    expect(comparisons).toBe(148)
+    // 有效性：152 = (32 + 6) × 4，逐条真实值比对非抽样
+    expect(comparisons).toBe(152)
     expect(mismatches, mismatches.join('\n')).toEqual([])
   })
 

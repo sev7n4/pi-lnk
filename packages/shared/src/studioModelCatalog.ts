@@ -327,6 +327,19 @@ export const STUDIO_MODEL_CATALOG: StudioModelEntry[] = [
       seed: 'native',
     },
   },
+  // 第4刀：非 Flash 2.5 上架（官方在售，videos≤1 + audios≤3 参考媒体扩展的载体；
+  // 此前目录无此条目 ⇒ 能力位为死代码，用户不可选）。
+  {
+    modelKey: 'agnes-video-2.5',
+    displayName: 'Agnes Video 2.5',
+    gatewayModelId: 'agnes-video-2.5',
+    modality: 'video',
+    providerBinding: 'gateway-openai-compat',
+    params: {
+      ...VIDEO_PARAMS,
+      seed: 'native',
+    },
+  },
   {
     modelKey: 'seedance-2.0-min',
     displayName: 'Seedance 2.0 Min',

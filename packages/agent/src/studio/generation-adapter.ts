@@ -598,6 +598,55 @@ export function buildVideoRefConsistencyBlock(bundle: VideoReferenceBundle): str
   return `【参考图一致性】\n${roles}\n保持 @Image1 的主体身份一致，不得被辅助参考覆盖。`
 }
 
+/**
+ * 第4刀：agnes 官方占位符注入（reference 语境）。官方占位符 <Picture N>/<Audio N>/<Video N>
+ * 按类型独立编号、从 1 起；已有（任意空白变体）不重复追加。keyframe/text 语境不注入
+ * （官方 keyframe 不使用占位符）。
+ */
+export function ensureAgnesRefTags(prompt: string, bundle: VideoReferenceBundle): string {
+  let out = prompt
+  const appendTags = (
+    items: VideoReferenceBundle['images'],
+    tag: (n: number) => string,
+    pattern: RegExp,
+  ) => {
+    let next = out
+    items.forEach((_, i) => {
+      const n = i + 1
+      if (!pattern.test(next)) next += ` ${tag(n)}`
+    })
+    out = next
+  }
+  appendTags(bundle.images, (n) => `<Picture ${n}>`, /<Picture\s*\d+>/)
+  appendTags(bundle.audios, (n) => `<Audio ${n}>`, /<Audio\s*\d+>/)
+  appendTags(bundle.videos, (n) => `<Video ${n}>`, /<Video\s*\d+>/)
+  return out.replace(/\s{2,}/g, ' ').trim()
+}
+
+/**
+ * 第4刀：agnes 一致性块（官方占位符措辞）。现用通用块 @Image1 为 seedance 官方措辞，
+ * agnes 上游不识别 ⇒ 影响指令遵循；本块对齐官方 reference 语义。
+ */
+export function buildAgnesRefConsistencyBlock(bundle: VideoReferenceBundle): string {
+  if (bundle.images.length === 0) return ''
+  const lines: string[] = []
+  bundle.images.forEach((ref, i) => {
+    const n = i + 1
+    lines.push(
+      i === 0
+        ? `- <Picture ${n}> / ${ref.refKey}（${ref.label ?? '参考图'}）：主参考，保持主体身份与关键特征`
+        : `- <Picture ${n}> / ${ref.refKey}（${ref.label ?? '参考图'}）：辅助参考，融合场景、服装或风格`,
+    )
+  })
+  bundle.videos.forEach((ref, i) => {
+    lines.push(`- <Video ${i + 1}> / ${ref.refKey}（${ref.label ?? '参考视频'}）：运镜/风格参考`)
+  })
+  bundle.audios.forEach((ref, i) => {
+    lines.push(`- <Audio ${i + 1}> / ${ref.refKey}（${ref.label ?? '参考音频'}）：节奏/音色参考`)
+  })
+  return `【参考媒体一致性】\n${lines.join('\n')}\n保持 <Picture 1> 的主体身份一致，不得被辅助参考覆盖。`
+}
+
 function buildFirstLastFrameConsistencyBlock(bundle: VideoReferenceBundle): string {
   const [first, last] = bundle.images
   if (!first || !last) return ''
@@ -673,15 +722,28 @@ export function buildEffectiveVideoPrompt(
 ): string {
   const bundle = built.effectiveReferenceBundle
   let prompt = [mergedText.trim(), built.effectivePromptSuffix].filter(Boolean).join('\n')
+  const isAgnesWire =
+    built.meta.refWire === 'agnes_single_image' || built.meta.refWire === 'agnes_keyframes'
   if (built.meta.refWire === 'apimart_first_last') {
     prompt = stripSeedanceRefTags(prompt)
   } else if (built.meta.refWire === 'apimart_multimodal') {
     prompt = ensureSeedanceRefTags(prompt, bundle)
+  } else if (isAgnesWire) {
+    // 第4刀：官方占位符对齐——仅 reference 语境注入（keyframe 官方不用占位符）。
+    if (built.meta.effectiveNativeMode === 'reference') {
+      prompt = ensureAgnesRefTags(prompt, bundle)
+    }
   }
   const consistency =
     built.meta.refWire === 'apimart_first_last'
       ? buildFirstLastFrameConsistencyBlock(bundle)
-      : buildVideoRefConsistencyBlock(bundle)
+      : isAgnesWire
+        ? built.meta.effectiveNativeMode === 'reference'
+          ? buildAgnesRefConsistencyBlock(bundle)
+          : built.meta.effectiveNativeMode === 'keyframe'
+            ? buildFirstLastFrameConsistencyBlock(bundle)
+            : ''
+        : buildVideoRefConsistencyBlock(bundle)
   return consistency ? `${prompt}\n\n${consistency}` : prompt
 }
 
@@ -945,19 +1007,42 @@ export function buildVideoProviderOptions(input: {
       nativeParams.image = image
       refImageMode = 'native'
     }
+    // 第4刀：agnes 参考媒体扩展。音频/视频参考仅在 reference 模式（有图）生效；
+    // keyframe/text 或无图 fail-closed drop（provider body 层再兜底）。
+    // 能力位单一来源 = capabilities（derive 自 profile.maxVideoRefs/maxAudioRefs）。
     if (sourceBundle.videos.length) {
-      refVideoMode = 'metadata_only'
-      droppedFields.push({
-        field: 'referenceVideos',
-        reason: `referenceVideos not supported natively by ${catalog.entry.modelKey}`,
-      })
+      if (capabilities.supportsVideoRef && effectiveNativeMode === 'reference' && imageCount > 0) {
+        refVideoMode = 'native'
+        providerOptions.referenceVideos = clamped.referenceVideos
+        nativeParams.video_urls = providerOptions.referenceVideos
+      } else {
+        refVideoMode = 'metadata_only'
+        droppedFields.push({
+          field: 'referenceVideos',
+          reason: !capabilities.supportsVideoRef
+            ? `referenceVideos not supported natively by ${catalog.entry.modelKey}`
+            : effectiveNativeMode === 'reference'
+              ? 'agnes reference requires at least one image reference'
+              : `referenceVideos omitted in ${effectiveNativeMode} mode`,
+        })
+      }
     }
     if (sourceBundle.audios.length) {
-      refAudioMode = 'metadata_only'
-      droppedFields.push({
-        field: 'referenceAudios',
-        reason: `referenceAudios not supported natively by ${catalog.entry.modelKey}`,
-      })
+      if (capabilities.supportsAudioRef && effectiveNativeMode === 'reference' && imageCount > 0) {
+        refAudioMode = 'native'
+        providerOptions.referenceAudios = clamped.referenceAudios
+        nativeParams.audio_urls = providerOptions.referenceAudios
+      } else {
+        refAudioMode = 'metadata_only'
+        droppedFields.push({
+          field: 'referenceAudios',
+          reason: !capabilities.supportsAudioRef
+            ? `referenceAudios not supported natively by ${catalog.entry.modelKey}`
+            : effectiveNativeMode === 'reference'
+              ? 'agnes reference requires at least one image reference'
+              : `referenceAudios omitted in ${effectiveNativeMode} mode`,
+        })
+      }
     }
   } else if (profile.refWire === 'apimart_multimodal') {
     // 第3刀：Seedance 2.5 任务类型与样片开关透传（可观测落 nativeParams）。

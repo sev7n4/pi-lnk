@@ -109,10 +109,10 @@ describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
 
   it('空库首播 28 条；二次播种 0 条（幂等，create 不再被调用）', async () => {
     const { prisma, state } = makeFakePrisma()
-    expect(await seedModelCatalogEntries(prisma)).toBe(28)
-    expect(state.created).toHaveLength(28)
+    expect(await seedModelCatalogEntries(prisma)).toBe(29)
+    expect(state.created).toHaveLength(29)
     expect(await seedModelCatalogEntries(prisma)).toBe(0)
-    expect(state.created).toHaveLength(28)
+    expect(state.created).toHaveLength(29)
   })
 
   it('存在即跳过：人工改过 displayName 的行不被覆盖；软删行算存在（下架不复活）', async () => {
@@ -121,7 +121,8 @@ describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
       makeRow({ modelKey: 'navo-pro', deletedAt: new Date() }),
     ])
     const inserted = await seedModelCatalogEntries(prisma)
-    expect(inserted).toBe(26)
+    // 第4刀：目录 29 - 2 条已存在（image2/navo-pro）
+    expect(inserted).toBe(27)
     // 两条已存在（含软删）都不重插
     expect(state.created.find((d) => d.modelKey === 'image2')).toBeUndefined()
     expect(state.created.find((d) => d.modelKey === 'navo-pro')).toBeUndefined()
@@ -163,7 +164,8 @@ describe('loadModelCatalogRows（软删过滤 + 排序）', () => {
     rows[3]!.deletedAt = new Date()
     const { prisma } = makeFakePrisma(rows)
     const entries = await loadModelCatalogRows(prisma as never)
-    expect(entries).toHaveLength(27)
+    // 第4刀：目录 29 - 1 软删 = 28
+    expect(entries).toHaveLength(28)
     expect(entries.find((e) => e.modelKey === STUDIO_MODEL_CATALOG[3]!.modelKey)).toBeUndefined()
   })
 })
@@ -295,12 +297,12 @@ describe('VoiceStudio env 条件注册（coldStartCatalogRows 注入判据）', 
     expect(entry).toMatchObject({ modelKey: VOICESTUDIO_MODEL_ENTRY.modelKey, displayName: VOICESTUDIO_MODEL_ENTRY.displayName })
   })
 
-  it('双 env 齐备时播种 29 条（28 + voicestudio-local）；env 未配回 28 条', async () => {
+  it('双 env 齐备时播种 30 条（29 + voicestudio-local）；env 未配回 29 条', async () => {
     process.env.OMNIVOICE_API_KEY = 'vs-key'
     process.env.OMNIVOICE_BASE_URL = 'http://172.17.0.1:3900'
     __resetModelCatalogStoreForTests()
     const { prisma, state } = makeFakePrisma()
-    expect(await seedModelCatalogEntries(prisma)).toBe(29)
+    expect(await seedModelCatalogEntries(prisma)).toBe(30)
     expect(state.created.find((d) => d.modelKey === 'voicestudio-local')).toBeDefined()
     const created = state.created as Array<{ modelKey: string; providerBinding: string }>
     expect(created.find((d) => d.modelKey === 'voicestudio-local')?.providerBinding).toBe('voicestudio-http')

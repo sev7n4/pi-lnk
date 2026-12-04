@@ -31,7 +31,8 @@ describe('resolveVideoModelCapabilities', () => {
     // 语义是「关键帧过渡」而非 Seedance 的「严格首尾帧」
     expect(c.firstLastFrameLabel).toBe('关键帧过渡')
     expect(c.supportsVideoRef).toBe(false)
-    expect(c.supportsAudioRef).toBe(false)
+    // 第4刀：官方 reference 模式 audios≤3
+    expect(c.supportsAudioRef).toBe(true)
     expect(c.minDuration).toBe(4)
     expect(c.maxDuration).toBe(12)
     expect(c.maxImageRefs).toBe(5)
@@ -228,7 +229,7 @@ describe('resolveNativeVideoMode', () => {
 
     it('audioReference 但模型无音频参考能力 → fail-closed', () => {
       const r = resolveNativeVideoMode({
-        ...base(agnes25),
+        ...base(resolveVideoModelCapabilities('agnes-video-v2.0', 'agnes-video-v2.0')),
         semanticHints: { audioReference: true },
         counts: { images: 1, videos: 0, audios: 1 },
       })
@@ -407,5 +408,20 @@ describe('resolveNativeVideoMode taskType 分派（edit/extend）', () => {
     expect(r.supported).toBe(true)
     expect(r.nativeMode).toBe('reference')
     expect(r.reason).toBe('count:multi_image')
+  })
+})
+
+describe('第4刀：Agnes 参考媒体扩展（capabilities 联动）', () => {
+  it('flash：supportsAudioRef 变 true，supportsVideoRef 仍 false', () => {
+    const c = resolveVideoModelCapabilities('agnes-video-2.5-flash', 'agnes-video-2.5-flash')
+    expect(c.supportsAudioRef).toBe(true)
+    expect(c.supportsVideoRef).toBe(false)
+    expect(c.maxAudioRefs).toBe(3)
+  })
+
+  it('非Flash：supportsVideoRef + supportsAudioRef 变 true', () => {
+    const c = resolveVideoModelCapabilities('agnes-video-2.5', 'agnes-video-2.5')
+    expect(c.supportsVideoRef).toBe(true)
+    expect(c.supportsAudioRef).toBe(true)
   })
 })
