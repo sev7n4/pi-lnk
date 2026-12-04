@@ -653,6 +653,17 @@ export class Seedance1xUnsupportedError extends Error {
   }
 }
 
+/**
+ * 视频生成门禁域错误（D-H2 热修）：统一判据拒绝 / taskType 前置条件 / draft 能力门等
+ * 「用户输入类 fail-closed」拒绝。宿主应映射为业务拒绝（HTTP 400），而非裸 Error 落 500。
+ */
+export class VideoGenerationGateError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'VideoGenerationGateError'
+  }
+}
+
 export function buildEffectiveVideoPrompt(
   mergedText: string,
   built: Pick<
@@ -877,7 +888,9 @@ export function buildVideoProviderOptions(input: {
     taskType: input.taskType,
   })
   if (!unifiedMode.supported) {
-    throw new Error(unifiedMode.error ?? `当前模型不支持所选视频模式（${videoMode ?? '未指定'}）`)
+    throw new VideoGenerationGateError(
+      unifiedMode.error ?? `当前模型不支持所选视频模式（${videoMode ?? '未指定'}）`,
+    )
   }
   // 第3刀（D3）：任务类型前置条件 fail-closed（edit/extend 需参考视频 + adaptive，edit 还需 -1）。
   if (input.taskType && profile.refWire === 'apimart_multimodal') {
@@ -887,11 +900,11 @@ export function buildVideoProviderOptions(input: {
       aspectRatio,
       duration: input.duration,
     })
-    if (preconditionError) throw new Error(preconditionError)
+    if (preconditionError) throw new VideoGenerationGateError(preconditionError)
   }
   // 第3刀（D4）：draft 是成本/质量开关，能力门 fail-closed。
   if (input.draft && !capabilities.supportsDraftPreview) {
-    throw new Error('当前模型不支持样片模式（draft，仅 Seedance 2.5 支持）')
+    throw new VideoGenerationGateError('当前模型不支持样片模式（draft，仅 Seedance 2.5 支持）')
   }
   // agnes2.5 用既有判据值（保持 #1054 reason 口径），其余用统一判据结果。
   const effectiveNativeMode: string = resolvedMode?.nativeMode ?? unifiedMode.nativeMode

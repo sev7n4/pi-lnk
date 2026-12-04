@@ -32,7 +32,6 @@ import {
   imageRefDescriptorsFromRefs,
   isAgnesBaseUrl,
   mergeRefsToPrompt,
-  Seedance1xUnsupportedError,
   StepFunDesignProvider,
   StepFunMusicProvider,
   stripRefImagePromptTags,
@@ -136,7 +135,7 @@ import {
 } from '../media/composite-unmasked'
 import { UploadService } from '../upload/upload.service'
 import sharp from 'sharp'
-import { hasCompositionPBlock } from './video-generation-request.util'
+import { hasCompositionPBlock, videoGateRejection } from './video-generation-request.util'
 import {
   assertStepFunAudioModel,
   assertAudioKindMatchesModel,
@@ -2238,9 +2237,8 @@ export class StudioService {
           catalogRows: currentCatalogEntries(),
         })
       } catch (err) {
-        if (err instanceof Seedance1xUnsupportedError) {
-          throw new BadRequestException(err.message)
-        }
+        const gateRejection = videoGateRejection(err)
+        if (gateRejection) throw gateRejection
         throw err
       }
     })()

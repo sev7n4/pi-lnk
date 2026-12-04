@@ -50,3 +50,11 @@
 ## 风险
 - `duration=-1` 与 clamp 的交互（clampVideoGenerationInput 可能拒绝负值）→ T6 时验证，必要时在 clamp 按 taskType 放行 -1。
 - worktree 依赖软链已就绪（本次含 apps/server）。
+
+## T9 热修（2026-12-04 附录：复测缺陷 D-H1/D-H2）
+
+1. TDD 先红：`video-generation-request.util.test.ts`（edit/extend + duration=-1 保留；非扩散锁）。
+2. `generation-adapter.ts`：新增 `VideoGenerationGateError`，三处门禁改抛；`index.ts` 补导出。
+3. `studio.service.ts`：catch 扩 instanceof → BadRequestException；service 测试补包装断言。
+4. 变异自检 ×2 转红恢复；shared/agent/server tsc + 相关测试全绿。
+5. REST 推 `feat/seedance25-edit-hotfix`（基于 master `e96ccc2d`）→ PR → CI 全绿暂停。
