@@ -217,12 +217,12 @@ describe('S0-1 幽灵模型下架 sync 闭环', () => {
     }
   }
 
-  it('A2：预置 31 条含 3 幽灵的镜像行 → sync 后 28 条且幽灵消失', () => {
+  it('A2：预置 32 条含 3 幽灵的镜像行 → sync 后 29 条且幽灵消失', () => {
     const staleMirror = JSON.stringify([
       ...CATALOG_MODELS,
       ...GHOST_KEYS.map((name) => ({ name, capability: 'text' })),
     ])
-    expect(JSON.parse(staleMirror)).toHaveLength(31) // fixture 自检：下架前的镜像形态
+    expect(JSON.parse(staleMirror)).toHaveLength(32) // fixture 自检：下架前的镜像形态
 
     const plan = planPlatformChannelSync(staleMirror, CATALOG_MODELS)
     expect(plan.changed).toBe(true)

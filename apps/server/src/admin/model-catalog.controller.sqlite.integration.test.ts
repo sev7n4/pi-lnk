@@ -193,7 +193,8 @@ describe('ModelCatalogAdminController CRUD + 审计 + 版本（S2-1b A2/A5）', 
     const second = await service.bootstrap(userId)
     const mirrorNames = second.platformChannel.models.map((m) => m.name)
     expect(mirrorNames).toContain(NEW_MODEL.modelKey)
-    expect(mirrorNames).toHaveLength(29)
+    // 第4刀：目录 29（含 agnes-video-2.5）+ POST 新增 1 = 30
+    expect(mirrorNames).toHaveLength(30)
     expect(second.preferences.selectableTextModels).toContain(`platform::${NEW_MODEL.modelKey}`)
     expect(second.catalog.find((e) => e.modelKey === NEW_MODEL.modelKey)).toBeTruthy()
 
