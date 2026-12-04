@@ -1,18 +1,18 @@
 {
- "total": 603,
+ "total": 663,
  "by_status": {
-  "living": 198,
-  "frozen": 388,
-  "superseded": 17
+  "living": 206,
+  "frozen": 438,
+  "superseded": 19
  },
  "by_topic": {
-  "other": 191,
-  "canvas-tool": 89,
-  "generation-pipeline": 47,
-  "tool-runtime": 46,
-  "agent-ux": 39,
-  "canvas-product": 34,
-  "planning": 30,
+  "other": 224,
+  "canvas-tool": 93,
+  "generation-pipeline": 56,
+  "tool-runtime": 55,
+  "agent-ux": 41,
+  "canvas-product": 36,
+  "planning": 31,
   "image-editor": 30,
   "workflow-exchange": 21,
   "account-auth": 20,
@@ -28,7 +28,8 @@
   "2026-08": 79,
   "2026-09": 155,
   "2026-10": 147,
-  "2026-11": 181
+  "2026-11": 217,
+  "2026-12": 24
  },
  "items": [
   {
@@ -2043,8 +2044,8 @@
    "name": "2026-11-04-e2a-ghost-delivery-summary-design.md",
    "month": "2026-11",
    "kind": "spec",
-   "status": "living",
-   "reason": "文内标注待实现/待评审/进行中",
+   "status": "superseded",
+   "reason": "文内标注已废弃/被取代",
    "topic": "other"
   },
   {
@@ -2754,8 +2755,8 @@
    "name": "2026-11-22-generation-auto-approve-gate-design.md",
    "month": "2026-11",
    "kind": "spec",
-   "status": "living",
-   "reason": "文内标注待实现/待评审/进行中",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
    "topic": "generation-pipeline"
   },
   {
@@ -2783,6 +2784,303 @@
    "kind": "spec",
    "status": "frozen",
    "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-23-ask-card-cross-message-dedup-design.md",
+   "name": "2026-11-23-ask-card-cross-message-dedup-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-23-plan-confirm-duplicate-title-rootfix-design.md",
+   "name": "2026-11-23-plan-confirm-duplicate-title-rootfix-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "planning"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-24-voicestudio-integration-feasibility-review.md",
+   "name": "2026-11-24-voicestudio-integration-feasibility-review.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-24-voicestudio-p1p2-implementation-spec.md",
+   "name": "2026-11-24-voicestudio-p1p2-implementation-spec.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-25-video-timeline-editor-design.md",
+   "name": "2026-11-25-video-timeline-editor-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-25-voicestudio-p3-dub-charter.md",
+   "name": "2026-11-25-voicestudio-p3-dub-charter.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-27-video-timeline-editor-p1-interaction-design.md",
+   "name": "2026-11-27-video-timeline-editor-p1-interaction-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-27-video-timeline-editor-p2-capcut-parity-design.md",
+   "name": "2026-11-27-video-timeline-editor-p2-capcut-parity-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-28-followups-billing-classifier-design.md",
+   "name": "2026-11-28-followups-billing-classifier-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "agent-ux"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-28-image-n1-and-invalid-input-design.md",
+   "name": "2026-11-28-image-n1-and-invalid-input-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-28-intent-dedup-failed-turn-design.md",
+   "name": "2026-11-28-intent-dedup-failed-turn-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "canvas-product"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-28-tool-call-sanitizer-design.md",
+   "name": "2026-11-28-tool-call-sanitizer-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-28-video-queue-full-delayed-resubmit-design.md",
+   "name": "2026-11-28-video-queue-full-delayed-resubmit-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-durable-preparation-upstream-research.md",
+   "name": "2026-11-29-durable-preparation-upstream-research.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-late-notify-store-forward-design.md",
+   "name": "2026-11-29-late-notify-store-forward-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-mcp-connector-design.md",
+   "name": "2026-11-29-mcp-connector-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-new-session-fake-streaming-rca-and-fix-design.md",
+   "name": "2026-11-29-new-session-fake-streaming-rca-and-fix-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-node-generation-projection-rca-and-fix-design.md",
+   "name": "2026-11-29-node-generation-projection-rca-and-fix-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-runtime-oom-resume-design.md",
+   "name": "2026-11-29-runtime-oom-resume-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-session-lifecycle-cleanup-design.md",
+   "name": "2026-11-29-session-lifecycle-cleanup-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-11-29-video-settle-node-rebind-design.md",
+   "name": "2026-11-29-video-settle-node-rebind-design.md",
+   "month": "2026-11",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "canvas-tool"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-01-preset-prompt-discovery-fix-design.md",
+   "name": "2026-12-01-preset-prompt-discovery-fix-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-01-professional-video-prompt-preset-design.md",
+   "name": "2026-12-01-professional-video-prompt-preset-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-01-reference-slot-prompt-design.md",
+   "name": "2026-12-01-reference-slot-prompt-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-02-propose-gate-hardening-design.md",
+   "name": "2026-12-02-propose-gate-hardening-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "living",
+   "reason": "2026-12 活跃主题（canvas-tool）",
+   "topic": "canvas-tool"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-02-slot-gate-refkey-hint-design.md",
+   "name": "2026-12-02-slot-gate-refkey-hint-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "superseded",
+   "reason": "文内标注已废弃/被取代",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-02-video-text-ref-verbatim-design.md",
+   "name": "2026-12-02-video-text-ref-verbatim-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-03-agnes25-keyframe-aspect-ratio-design.md",
+   "name": "2026-12-03-agnes25-keyframe-aspect-ratio-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-03-agnes25-multi-reference-semantics-design.md",
+   "name": "2026-12-03-agnes25-multi-reference-semantics-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-03-seedance25-task-types-design.md",
+   "name": "2026-12-03-seedance25-task-types-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-03-unified-video-mode-selection-design.md",
+   "name": "2026-12-03-unified-video-mode-selection-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-04-authority-dimension-source-contract-design.md",
+   "name": "2026-12-04-authority-dimension-source-contract-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-04-pinned-version-producer-contract-design.md",
+   "name": "2026-12-04-pinned-version-producer-contract-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
    "topic": "other"
   },
   {
@@ -5457,6 +5755,249 @@
    "status": "superseded",
    "reason": "文内标注已废弃/被取代",
    "topic": "agent-ux"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-25-video-timeline-editor.md",
+   "name": "2026-11-25-video-timeline-editor.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-27-video-timeline-editor-p1-interaction.md",
+   "name": "2026-11-27-video-timeline-editor-p1-interaction.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-27-video-timeline-editor-p2-capcut-parity.md",
+   "name": "2026-11-27-video-timeline-editor-p2-capcut-parity.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-28-followups-billing-classifier.md",
+   "name": "2026-11-28-followups-billing-classifier.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "agent-ux"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-28-image-n1-and-invalid-input.md",
+   "name": "2026-11-28-image-n1-and-invalid-input.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-28-intent-dedup-failed-turn.md",
+   "name": "2026-11-28-intent-dedup-failed-turn.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "canvas-product"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-28-tool-call-sanitizer.md",
+   "name": "2026-11-28-tool-call-sanitizer.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-28-video-queue-full-delayed-resubmit.md",
+   "name": "2026-11-28-video-queue-full-delayed-resubmit.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-late-notify-store-forward.md",
+   "name": "2026-11-29-late-notify-store-forward.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-mcp-connector.md",
+   "name": "2026-11-29-mcp-connector.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-new-session-fake-streaming.md",
+   "name": "2026-11-29-new-session-fake-streaming.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-node-generation-projection-fix.md",
+   "name": "2026-11-29-node-generation-projection-fix.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-runtime-oom-resume.md",
+   "name": "2026-11-29-runtime-oom-resume.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-session-lifecycle-cleanup.md",
+   "name": "2026-11-29-session-lifecycle-cleanup.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-11 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-11-29-video-settle-node-rebind.md",
+   "name": "2026-11-29-video-settle-node-rebind.md",
+   "month": "2026-11",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "canvas-tool"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-01-preset-prompt-discovery-fix.md",
+   "name": "2026-12-01-preset-prompt-discovery-fix.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-01-professional-video-prompt-preset.md",
+   "name": "2026-12-01-professional-video-prompt-preset.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-01-reference-slot-prompt.md",
+   "name": "2026-12-01-reference-slot-prompt.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-02-propose-gate-hardening.md",
+   "name": "2026-12-02-propose-gate-hardening.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "living",
+   "reason": "2026-12 活跃主题（canvas-tool）",
+   "topic": "canvas-tool"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-agnes25-keyframe-aspect-ratio.md",
+   "name": "2026-12-03-agnes25-keyframe-aspect-ratio.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-agnes25-multi-reference-semantics.md",
+   "name": "2026-12-03-agnes25-multi-reference-semantics.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-creative-harness-authority-producer-p2.md",
+   "name": "2026-12-03-creative-harness-authority-producer-p2.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-creative-harness-evidence-failclosed-p0.md",
+   "name": "2026-12-03-creative-harness-evidence-failclosed-p0.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-creative-harness-single-writer-p1.md",
+   "name": "2026-12-03-creative-harness-single-writer-p1.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "tool-runtime"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-seedance25-task-types.md",
+   "name": "2026-12-03-seedance25-task-types.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-03-unified-video-mode-selection.md",
+   "name": "2026-12-03-unified-video-mode-selection.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-04-creative-harness-frameroles-agnes.md",
+   "name": "2026-12-04-creative-harness-frameroles-agnes.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
   }
  ]
 }

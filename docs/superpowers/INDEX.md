@@ -1,6 +1,6 @@
 # superpowers 文档索引
 
-> 全部 **603 份** spec/plan 的索引。生成于 2026-10-03，判定依据见文末「状态判定规则」。
+> 全部 **663 份** spec/plan 的索引。生成于 2026-12-04，判定依据见文末「状态判定规则」。
 > **文档正文未改动** —— 本索引只做导航与状态标注。
 
 ## 怎么用这份索引
@@ -13,21 +13,21 @@
 
 | 状态 | 份数 | 含义 |
 |---|---|---|
-| 🟢 living | 198 | 仍在演进，改动前先看这份 |
-| 🔒 frozen | 388 | 内容已定稿或功能已落地，作为历史依据 |
-| ⛔ superseded | 17 | 已被后续决策取代，勿再参考 |
+| 🟢 living | 206 | 仍在演进，改动前先看这份 |
+| 🔒 frozen | 438 | 内容已定稿或功能已落地，作为历史依据 |
+| ⛔ superseded | 19 | 已被后续决策取代，勿再参考 |
 
 ## 主题分布
 
 | 主题 | 份数 | 其中 living |
 |---|---|---|
-| 其他 | 191 | 48 |
-| 画布工具与交互 | 89 | 42 |
-| 生成管线（图像/视频/3D） | 47 | 11 |
-| 工具与运行时内核 | 46 | 12 |
-| Agent 交互与可见性 | 39 | 18 |
-| 画布产品能力（原子/意图/neowow） | 34 | 8 |
-| 规划与执行计划 | 30 | 6 |
+| 其他 | 224 | 54 |
+| 画布工具与交互 | 93 | 44 |
+| 生成管线（图像/视频/3D） | 56 | 10 |
+| 工具与运行时内核 | 55 | 12 |
+| Agent 交互与可见性 | 41 | 18 |
+| 画布产品能力（原子/意图/neowow） | 36 | 8 |
+| 规划与执行计划 | 31 | 7 |
 | 图片编辑器与精修台 | 30 | 5 |
 | 工作流导入导出 | 21 | 4 |
 | 账号/登录/会员 | 20 | 4 |
@@ -42,10 +42,17 @@
 
 ## 按主题浏览
 
-### 其他（191 份）
+### 其他（224 份）
 
-<details><summary>🟢 living · 48 份</summary>
+<details><summary>🟢 living · 54 份</summary>
 
+- `docs/superpowers/specs/2026-12-01-reference-slot-prompt-design.md` ★design
+- `docs/superpowers/specs/2026-11-29-mcp-connector-design.md` ★design
+- `docs/superpowers/plans/2026-11-27-video-timeline-editor-p2-capcut-parity.md`
+- `docs/superpowers/plans/2026-11-27-video-timeline-editor-p1-interaction.md`
+- `docs/superpowers/specs/2026-11-27-video-timeline-editor-p1-interaction-design.md` ★design
+- `docs/superpowers/specs/2026-11-25-video-timeline-editor-design.md` ★design
+- `docs/superpowers/specs/2026-11-23-ask-card-cross-message-dedup-design.md` ★design
 - `docs/superpowers/specs/2026-11-22-conversation-only-decision-surface-design.md` ★design
 - `docs/superpowers/specs/2026-11-20-model-selector-sheet-config-design.md` ★design
 - `docs/superpowers/specs/2026-11-19-viewport-bounds-guard-design.md` ★design
@@ -66,7 +73,6 @@
 - `docs/superpowers/specs/2026-11-08-follow-up-tail-abort-rejection-design.md` ★design
 - `docs/superpowers/specs/2026-11-08-agent-siderail-p4-gates-design.md` ★design
 - `docs/superpowers/plans/2026-11-04-e2a-ghost-delivery-summary.md`
-- `docs/superpowers/specs/2026-11-04-e2a-ghost-delivery-summary-design.md` ★design
 - `docs/superpowers/specs/2026-11-04-conversation-turn-share-and-feedback-icons.md` ★design
 - `docs/superpowers/specs/2026-11-02-points-display-single-source.md` ★design
 - `docs/superpowers/plans/2026-11-02-delivery-card-v1.md`
@@ -97,8 +103,33 @@
 
 </details>
 
-<details><summary>🔒 frozen · 137 份</summary>
+<details><summary>🔒 frozen · 162 份</summary>
 
+- `docs/superpowers/specs/2026-12-04-pinned-version-producer-contract-design.md` ★design
+- `docs/superpowers/specs/2026-12-04-authority-dimension-source-contract-design.md` ★design
+- `docs/superpowers/plans/2026-12-03-unified-video-mode-selection.md`
+- `docs/superpowers/specs/2026-12-03-unified-video-mode-selection-design.md` ★design
+- `docs/superpowers/specs/2026-12-02-video-text-ref-verbatim-design.md` ★design
+- `docs/superpowers/plans/2026-12-01-reference-slot-prompt.md`
+- `docs/superpowers/plans/2026-12-01-professional-video-prompt-preset.md`
+- `docs/superpowers/specs/2026-12-01-professional-video-prompt-preset-design.md` ★design
+- `docs/superpowers/plans/2026-12-01-preset-prompt-discovery-fix.md`
+- `docs/superpowers/specs/2026-12-01-preset-prompt-discovery-fix-design.md` ★design
+- `docs/superpowers/plans/2026-11-29-session-lifecycle-cleanup.md`
+- `docs/superpowers/specs/2026-11-29-session-lifecycle-cleanup-design.md` ★design
+- `docs/superpowers/plans/2026-11-29-new-session-fake-streaming.md`
+- `docs/superpowers/specs/2026-11-29-new-session-fake-streaming-rca-and-fix-design.md` ★design
+- `docs/superpowers/plans/2026-11-29-mcp-connector.md`
+- `docs/superpowers/plans/2026-11-29-late-notify-store-forward.md`
+- `docs/superpowers/specs/2026-11-29-late-notify-store-forward-design.md` ★design
+- `docs/superpowers/specs/2026-11-29-durable-preparation-upstream-research.md` ★design
+- `docs/superpowers/plans/2026-11-28-image-n1-and-invalid-input.md`
+- `docs/superpowers/specs/2026-11-28-image-n1-and-invalid-input-design.md` ★design
+- `docs/superpowers/specs/2026-11-27-video-timeline-editor-p2-capcut-parity-design.md` ★design
+- `docs/superpowers/specs/2026-11-25-voicestudio-p3-dub-charter.md` ★design
+- `docs/superpowers/plans/2026-11-25-video-timeline-editor.md`
+- `docs/superpowers/specs/2026-11-24-voicestudio-p1p2-implementation-spec.md` ★design
+- `docs/superpowers/specs/2026-11-24-voicestudio-integration-feasibility-review.md` ★design
 - `docs/superpowers/specs/2026-11-22-turn-timeline-serialization-fix.md` ★design
 - `docs/superpowers/plans/2026-11-22-turn-inline-status-checklist.md`
 - `docs/superpowers/specs/2026-11-22-turn-inline-status-checklist-design.md` ★design
@@ -239,21 +270,25 @@
 
 </details>
 
-<details><summary>⛔ superseded · 6 份</summary>
+<details><summary>⛔ superseded · 8 份</summary>
 
+- `docs/superpowers/specs/2026-12-02-slot-gate-refkey-hint-design.md` ★design
 - `docs/superpowers/plans/2026-11-16-d1-creative-asset-contract-finalization.md`
 - `docs/superpowers/plans/2026-11-16-builtin-skills-discoverability.md`
 - `docs/superpowers/plans/2026-11-15-d1-creative-asset-contract.md`
 - `docs/superpowers/plans/2026-11-10-pr5-mobile-isMobile-layout-convergence.md`
+- `docs/superpowers/specs/2026-11-04-e2a-ghost-delivery-summary-design.md` ★design
 - `docs/superpowers/specs/2026-10-28-agent-history-recovery-h0-h1-design.md` ★design
 - `docs/superpowers/specs/2026-10-26-project-gallery-consolidation-design.md` ★design
 
 </details>
 
-### 画布工具与交互（89 份）
+### 画布工具与交互（93 份）
 
-<details><summary>🟢 living · 42 份</summary>
+<details><summary>🟢 living · 44 份</summary>
 
+- `docs/superpowers/plans/2026-12-02-propose-gate-hardening.md`
+- `docs/superpowers/specs/2026-12-02-propose-gate-hardening-design.md` ★design
 - `docs/superpowers/plans/2026-11-15-a3-propose-plan-assumptions.md`
 - `docs/superpowers/specs/2026-11-15-a3-propose-plan-assumptions-design.md` ★design
 - `docs/superpowers/plans/2026-11-11-propose-plan-visibility.md`
@@ -299,8 +334,10 @@
 
 </details>
 
-<details><summary>🔒 frozen · 46 份</summary>
+<details><summary>🔒 frozen · 48 份</summary>
 
+- `docs/superpowers/plans/2026-11-29-video-settle-node-rebind.md`
+- `docs/superpowers/specs/2026-11-29-video-settle-node-rebind-design.md` ★design
 - `docs/superpowers/specs/2026-11-14-c2b-acceptance-canvas-state-design.md` ★design
 - `docs/superpowers/specs/2026-11-11-propose-plan-visibility-design.md` ★design
 - `docs/superpowers/specs/2026-11-10-mobile-node-connect-enhancement-design.md` ★design
@@ -356,12 +393,11 @@
 
 </details>
 
-### 生成管线（图像/视频/3D）（47 份）
+### 生成管线（图像/视频/3D）（56 份）
 
-<details><summary>🟢 living · 11 份</summary>
+<details><summary>🟢 living · 10 份</summary>
 
 - `docs/superpowers/plans/2026-11-22-generation-auto-approve-gate.md`
-- `docs/superpowers/specs/2026-11-22-generation-auto-approve-gate-design.md` ★design
 - `docs/superpowers/specs/2026-10-13-generation-failure-recovery-and-motion-prompt-design.md` ★design
 - `docs/superpowers/specs/2026-09-13-minimax-h3-full-video-design.md` ★design
 - `docs/superpowers/plans/2026-09-13-fal-h3-max-video-min.md`
@@ -374,8 +410,18 @@
 
 </details>
 
-<details><summary>🔒 frozen · 36 份</summary>
+<details><summary>🔒 frozen · 46 份</summary>
 
+- `docs/superpowers/plans/2026-12-04-creative-harness-frameroles-agnes.md`
+- `docs/superpowers/plans/2026-12-03-seedance25-task-types.md`
+- `docs/superpowers/specs/2026-12-03-seedance25-task-types-design.md` ★design
+- `docs/superpowers/plans/2026-12-03-agnes25-multi-reference-semantics.md`
+- `docs/superpowers/specs/2026-12-03-agnes25-multi-reference-semantics-design.md` ★design
+- `docs/superpowers/plans/2026-12-03-agnes25-keyframe-aspect-ratio.md`
+- `docs/superpowers/specs/2026-12-03-agnes25-keyframe-aspect-ratio-design.md` ★design
+- `docs/superpowers/specs/2026-11-29-node-generation-projection-rca-and-fix-design.md` ★design
+- `docs/superpowers/plans/2026-11-29-node-generation-projection-fix.md`
+- `docs/superpowers/specs/2026-11-22-generation-auto-approve-gate-design.md` ★design
 - `docs/superpowers/plans/2026-11-14-c2a-acceptance-generation-oracle-plan.md`
 - `docs/superpowers/specs/2026-11-14-c2a-acceptance-generation-oracle-design.md` ★design
 - `docs/superpowers/specs/2026-11-04-generation-terminal-projection-design.md` ★design
@@ -415,7 +461,7 @@
 
 </details>
 
-### 工具与运行时内核（46 份）
+### 工具与运行时内核（55 份）
 
 <details><summary>🟢 living · 12 份</summary>
 
@@ -434,8 +480,17 @@
 
 </details>
 
-<details><summary>🔒 frozen · 32 份</summary>
+<details><summary>🔒 frozen · 41 份</summary>
 
+- `docs/superpowers/plans/2026-12-03-creative-harness-single-writer-p1.md`
+- `docs/superpowers/plans/2026-12-03-creative-harness-evidence-failclosed-p0.md`
+- `docs/superpowers/plans/2026-12-03-creative-harness-authority-producer-p2.md`
+- `docs/superpowers/plans/2026-11-29-runtime-oom-resume.md`
+- `docs/superpowers/specs/2026-11-29-runtime-oom-resume-design.md` ★design
+- `docs/superpowers/plans/2026-11-28-video-queue-full-delayed-resubmit.md`
+- `docs/superpowers/specs/2026-11-28-video-queue-full-delayed-resubmit-design.md` ★design
+- `docs/superpowers/plans/2026-11-28-tool-call-sanitizer.md`
+- `docs/superpowers/specs/2026-11-28-tool-call-sanitizer-design.md` ★design
 - `docs/superpowers/plans/2026-11-17-subagent-sse-visibility.md`
 - `docs/superpowers/specs/2026-11-17-subagent-sse-visibility-design.md` ★design
 - `docs/superpowers/specs/2026-11-16-b1-gate-toolset-narrow-plan.md` ★design
@@ -478,7 +533,7 @@
 
 </details>
 
-### Agent 交互与可见性（39 份）
+### Agent 交互与可见性（41 份）
 
 <details><summary>🟢 living · 18 份</summary>
 
@@ -503,8 +558,10 @@
 
 </details>
 
-<details><summary>🔒 frozen · 18 份</summary>
+<details><summary>🔒 frozen · 20 份</summary>
 
+- `docs/superpowers/plans/2026-11-28-followups-billing-classifier.md`
+- `docs/superpowers/specs/2026-11-28-followups-billing-classifier-design.md` ★design
 - `docs/superpowers/specs/2026-11-17-p3-import-chip-manage-design.md` ★design
 - `docs/superpowers/specs/2026-11-17-e2e-followup-ui-fixes-design.md` ★design
 - `docs/superpowers/specs/2026-10-28-agent-wait-timeline-single-source-design.md` ★design
@@ -534,7 +591,7 @@
 
 </details>
 
-### 画布产品能力（原子/意图/neowow）（34 份）
+### 画布产品能力（原子/意图/neowow）（36 份）
 
 <details><summary>🟢 living · 8 份</summary>
 
@@ -549,8 +606,10 @@
 
 </details>
 
-<details><summary>🔒 frozen · 25 份</summary>
+<details><summary>🔒 frozen · 27 份</summary>
 
+- `docs/superpowers/plans/2026-11-28-intent-dedup-failed-turn.md`
+- `docs/superpowers/specs/2026-11-28-intent-dedup-failed-turn-design.md` ★design
 - `docs/superpowers/specs/2026-09-28-two-product-line-boundary-mapping.md` ★design
 - `docs/superpowers/specs/2026-09-21-agent-batch-confirm-and-auto-mode-design.md` ★design
 - `docs/superpowers/plans/2026-08-13-product-visual-journey-trace.md`
@@ -585,10 +644,11 @@
 
 </details>
 
-### 规划与执行计划（30 份）
+### 规划与执行计划（31 份）
 
-<details><summary>🟢 living · 6 份</summary>
+<details><summary>🟢 living · 7 份</summary>
 
+- `docs/superpowers/specs/2026-11-23-plan-confirm-duplicate-title-rootfix-design.md` ★design
 - `docs/superpowers/specs/2026-11-09-phase2-l1-command-scope-clarification-design.md` ★design
 - `docs/superpowers/specs/2026-09-16-agent-atomic-phase-2d3-design.md` ★design
 - `docs/superpowers/specs/2026-09-15-agent-atomic-phase-2d2-design.md` ★design

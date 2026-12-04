@@ -1233,3 +1233,41 @@ describe('meta.frameRoles 投影（P2 authority 生产者单一出处）', () =>
     })
     expect(r.meta.frameRoles).toBeUndefined()
   })
+
+  it('agnes keyframes wire 两处真实锚定 ⇒ first_last（2.5 显式 first_last_frame + v2.0 legacy 2 图）', () => {
+    const bundle = buildVideoReferenceBundle([
+      { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      { refKey: 'I2', mediaType: 'image', url: 'https://cdn/b.png' },
+    ])
+    // agnes2.5 显式 first_last_frame ⇒ keyframe 模式（provider: first_frame=images[0]/last_frame=images[末]）
+    const explicit = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      aspectRatio: '16:9',
+      videoMode: 'first_last_frame',
+      referenceBundle: bundle,
+    })
+    expect(explicit.meta.refWire).toBe('agnes_keyframes')
+    expect(explicit.meta.frameRoles).toBe('first_last')
+
+    // agnes v2.0 legacy：2 图必走 keyframes wire（上游 keyframes 语义=首尾帧）
+    const legacy = buildVideoProviderOptions({
+      modelKey: 'agnes-video-v2.0',
+      aspectRatio: '16:9',
+      referenceBundle: bundle,
+    })
+    expect(legacy.meta.refWire).toBe('agnes_keyframes')
+    expect(legacy.meta.frameRoles).toBe('first_last')
+  })
+
+  it('I2 负例保持：agnes2.5 单图走 reference 模式（参考图语义非首帧锚定）⇒ 仍无 frameRoles', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'agnes-video-2.5-flash',
+      videoMode: 'image_to_video',
+      referenceBundle: buildVideoReferenceBundle([
+        { refKey: 'I1', mediaType: 'image', url: 'https://cdn/a.png' },
+      ]),
+    })
+    expect(r.meta.refWire).toBe('agnes_single_image')
+    expect(r.meta.effectiveNativeMode).toBe('reference')
+    expect(r.meta.frameRoles).toBeUndefined()
+  })
