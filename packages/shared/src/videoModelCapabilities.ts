@@ -1,4 +1,8 @@
-import { isAgnesVideo25Family, resolveVideoModelProfile } from './videoModelProfiles'
+import {
+  isAgnesVideo25Family,
+  isSeedance25Family,
+  resolveVideoModelProfile,
+} from './videoModelProfiles'
 
 export interface VideoModelCapabilities {
   supportsFirstLastFrame: boolean
@@ -24,6 +28,10 @@ export interface VideoModelCapabilities {
   supportsFirstFrame: boolean
   /** 单图 i2v 的原生模式：agnes2.5 单图仍走 reference，H3/Seedance 走 i2v。 */
   singleImageNativeMode: 'i2v' | 'reference'
+  /** 上游任务类型能力（Seedance 2.5 独有）；空数组/缺省 = 不支持任何 taskType（fail-closed）。 */
+  supportedTaskTypes?: string[]
+  /** draft=true 样片两阶段（Seedance 2.5 独有）。 */
+  supportsDraftPreview: boolean
 }
 
 export function resolveVideoModelCapabilities(
@@ -39,14 +47,20 @@ export function resolveVideoModelCapabilities(
   // 2026-12-03：agnes 2.5 原生 reference（≤5 图）与 keyframe（首尾）都要在 UI 可达；
   // v2.0 无 reference 能力，保持原样。
   const isAgnes25 = isAgnesVideo25Family(modelKey, gatewayModelId ?? modelKey)
+  // 第3刀：Seedance 2.5 家族（任务类型 + draft + 大容量）
+  const isSeedance25 = isSeedance25Family(modelKey, gatewayModelId ?? modelKey)
   const supportsFirstLastFrame = isSeedance || isFalH3Max || isOfficialH3 || isAgnes25
+  const SEEDANCE_25_TASK_TYPES = ['auto', 'reference', 'edit', 'extend'] as const
 
   return {
     supportsFirstLastFrame,
     supportsKeyframes: isAgnes || isSeedance,
     supportsVideoRef: profile.maxVideoRefs > 0,
     supportsAudioRef: profile.maxAudioRefs > 0,
-    supportsReferenceToVideo: (isOfficialH3 && profile.maxVideoRefs > 0) || isAgnes25,
+    // D5.5（第3刀）：上游文档证实 Seedance 2.0 支持 omni reference（reference_image≤9），
+    // 修正错误声明（第1刀 fail-closed 门曾据此硬拒 reference_to_video）。
+    supportsReferenceToVideo:
+      (isOfficialH3 && profile.maxVideoRefs > 0) || isAgnes25 || isSeedance,
     supportsGenerateAudio: profile.defaultGenerateAudio,
     supportsReturnLastFrame: isSeedance,
     supports4K: profile.maxResolution === '4k',
@@ -66,5 +80,8 @@ export function resolveVideoModelCapabilities(
     // 第1刀：单图首帧能力与单图原生模式语义（agnes2.5 reference vs 其余 i2v）。
     supportsFirstFrame: isSeedance || isOfficialH3 || isAgnes25,
     singleImageNativeMode: isAgnes25 ? 'reference' : 'i2v',
+    // 第3刀：任务类型与 draft（仅 Seedance 2.5）。
+    supportedTaskTypes: isSeedance25 ? [...SEEDANCE_25_TASK_TYPES] : [],
+    supportsDraftPreview: isSeedance25,
   }
 }

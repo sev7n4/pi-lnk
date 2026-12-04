@@ -86,6 +86,8 @@ export class VideoGenerationOrchestrator {
       videoSettings.generateAudio,
       request.seed,
       request.negativePrompt,
+      request.videoTaskType,
+      request.draft,
     )
 
     const recordId = record.id

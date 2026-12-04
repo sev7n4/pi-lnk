@@ -11,7 +11,9 @@ export type VideoRefWire =
 export type VideoSizeWire = 'pixel_frames' | 'ratio_duration'
 export type VideoResponseMode = 'agnes_poll' | 'async_task'
 export type VideoResolutionTier = '480p' | '720p' | '768p' | '1080p' | '2k' | '4k'
-export type SeedanceVariantTag = 'mini' | 'standard' | 'fast' | 'face'
+export type SeedanceVariantTag = 'mini' | 'standard' | 'fast' | 'face' | 'flash'
+/** Seedance 2.0 家族的 variant 子集（flash 只属于 2.5）。 */
+export type Seedance20VariantTag = Exclude<SeedanceVariantTag, 'flash'>
 
 export const SEEDANCE_20_GATEWAYS = {
   mini: 'doubao-seedance-2.0-mini',
@@ -20,7 +22,7 @@ export const SEEDANCE_20_GATEWAYS = {
   face: 'doubao-seedance-2.0-face',
 } as const
 
-const GATEWAY_TO_VARIANT: Record<string, SeedanceVariantTag> = {
+const GATEWAY_TO_VARIANT: Record<string, Seedance20VariantTag> = {
   [SEEDANCE_20_GATEWAYS.mini]: 'mini',
   [SEEDANCE_20_GATEWAYS.standard]: 'standard',
   [SEEDANCE_20_GATEWAYS.fast]: 'fast',
@@ -142,6 +144,8 @@ export type NativeVideoMode =
   | 'keyframe'
   | 'reference'
   | 'audio_ref'
+  | 'edit'
+  | 'extend'
 
 export interface NativeVideoModeDecision {
   nativeMode: NativeVideoMode
@@ -157,6 +161,33 @@ export interface NativeVideoModeCapabilities {
   supportsReferenceToVideo: boolean
   supportsFirstFrame: boolean
   singleImageNativeMode: 'i2v' | 'reference'
+  /** 支持的上游任务类型；缺省 = 不支持 edit/extend（fail-closed）。 */
+  supportedTaskTypes?: string[]
+}
+
+/**
+ * Seedance 2.5 任务类型前置条件（D3，fail-closed）：
+ * - edit：必须 ≥1 条参考视频、ratio=adaptive、duration=-1
+ * - extend：必须 ≥1 条参考视频、ratio=adaptive
+ * 返回 null = 通过；否则返回中文可操作错误文案。
+ */
+export function videoTaskTypePreconditions(input: {
+  taskType: string
+  videos: number
+  aspectRatio?: string
+  duration?: number
+}): string | null {
+  const { taskType, videos } = input
+  if (taskType !== 'edit' && taskType !== 'extend') return null
+  const label = taskType === 'edit' ? '编辑' : '延长'
+  if (videos < 1) return `${label}任务需要至少 1 条参考视频，请先接入参考视频节点`
+  if ((input.aspectRatio ?? '').trim() !== 'adaptive') {
+    return `${label}任务画幅须为自适应（adaptive），输出画幅跟随参考视频`
+  }
+  if (taskType === 'edit' && input.duration !== -1) {
+    return '编辑任务时长须为 -1（跟随参考视频时长）'
+  }
+  return null
 }
 
 export function resolveNativeVideoMode(input: {
@@ -165,6 +196,8 @@ export function resolveNativeVideoMode(input: {
   roleHints?: { firstFrame?: boolean; lastFrame?: boolean; reference?: boolean }
   semanticHints?: { referenceConsistency?: boolean; transition?: boolean; audioReference?: boolean }
   counts: { images: number; videos: number; audios: number }
+  /** 第3刀：显式任务类型（edit/extend 走能力门；auto/reference 交由后续判据）。 */
+  taskType?: string
 }): NativeVideoModeDecision {
   const { capabilities: cap, counts } = input
   const total = counts.images + counts.videos + counts.audios
@@ -172,6 +205,15 @@ export function resolveNativeVideoMode(input: {
     ({ nativeMode, reason, supported: true })
   const reject = (error: string, reason: string): NativeVideoModeDecision =>
     ({ nativeMode: 'text', reason, supported: false, error })
+
+  // L0 任务类型能力门（第3刀，D2）：edit/extend 是最强显式意图，先于一切模式判据 fail-closed。
+  if (input.taskType === 'edit' || input.taskType === 'extend') {
+    const allowed = cap.supportedTaskTypes ?? []
+    if (!allowed.includes(input.taskType)) {
+      return reject('当前模型不支持编辑/延长任务类型（仅 Seedance 2.5 支持）', `task:${input.taskType}`)
+    }
+    return ok(input.taskType, `task:${input.taskType}`)
+  }
 
   // agnes 2.5 家族：委托既有判据（保持 #1054 生产行为逐字段一致）。
   // 识别标志：singleImageNativeMode==='reference' 且 supportsFirstFrame（只有 agnes2.5 满足）。
@@ -311,7 +353,7 @@ export function isSeedance1x(gatewayModelId: string): boolean {
 }
 
 /** BytePlus ModelArk ids use hyphens (2-0-260128); APIMart catalog uses dots (2.0-mini). */
-function inferSeedance20VariantFromDoubaoGateway(gatewayModelId: string): SeedanceVariantTag | null {
+function inferSeedance20VariantFromDoubaoGateway(gatewayModelId: string): Seedance20VariantTag | null {
   if (isSeedance1x(gatewayModelId)) return null
   if (!/^doubao-seedance-2[.-]0/i.test(gatewayModelId)) return null
 
@@ -350,7 +392,11 @@ export function resolveSeedance20Gateway(
 }
 
 export function resolveVideoGatewayModelId(modelKey: string, gatewayModelId: string): string {
-  return resolveSeedance20Gateway(modelKey, gatewayModelId) ?? gatewayModelId
+  return (
+    resolveSeedance25Gateway(modelKey, gatewayModelId)
+    ?? resolveSeedance20Gateway(modelKey, gatewayModelId)
+    ?? gatewayModelId
+  )
 }
 
 export function buildSeedance20Profile(gatewayModelId: string): VideoModelProfile {
@@ -385,8 +431,56 @@ export function buildSeedance20Profile(gatewayModelId: string): VideoModelProfil
   }
 }
 
-const MINIMAX_H3_VIDEO_PROFILE: Omit<VideoModelProfile, 'gatewayModelId'> = {
-  refWire: 'minimax_h3_content',
+/** 第3刀：Seedance 2.5 家族（任务类型 edit/extend + draft + 大容量 30/10/10 + 30s/4K）。 */
+export const SEEDANCE_25_GATEWAYS = {
+  standard: 'doubao-seedance-2.5',
+  flash: 'doubao-seedance-2.5-flash',
+} as const
+
+export function isSeedance25Family(modelKey: string, gatewayModelId: string): boolean {
+  return resolveSeedance25Gateway(modelKey, gatewayModelId) !== null
+}
+
+export function resolveSeedance25Gateway(modelKey: string, gatewayModelId: string): string | null {
+  const lowerKey = modelKey.toLowerCase()
+  const lowerGw = gatewayModelId.toLowerCase()
+  for (const gw of Object.values(SEEDANCE_25_GATEWAYS)) {
+    if (lowerKey === gw || lowerGw === gw) return gw
+  }
+  if (/^seedance-2\.5-flash$/i.test(lowerKey)) return SEEDANCE_25_GATEWAYS.flash
+  if (/^seedance-2\.5$/i.test(lowerKey)) return SEEDANCE_25_GATEWAYS.standard
+  // BytePlus hyphen ids / future dated variants, e.g. doubao-seedance-2-5-260128
+  if (isSeedance1x(gatewayModelId) || isSeedance1x(modelKey)) return null
+  if (/^doubao-seedance-2[.-]5/i.test(lowerGw)) {
+    return /flash/i.test(lowerGw) ? SEEDANCE_25_GATEWAYS.flash : SEEDANCE_25_GATEWAYS.standard
+  }
+  return null
+}
+
+export function buildSeedance25Profile(gatewayModelId: string): VideoModelProfile {
+  const isFlash = /flash/i.test(gatewayModelId)
+  return {
+    refWire: 'apimart_multimodal',
+    sizeWire: 'ratio_duration',
+    responseMode: 'async_task',
+    gatewayModelId,
+    variantTag: isFlash ? 'flash' : 'standard',
+    maxResolution: isFlash ? '720p' : '4k',
+    supportsAssetUrl: true,
+    maxImageRefs: 30,
+    maxVideoRefs: 10,
+    maxAudioRefs: 10,
+    minDuration: 4,
+    maxDuration: 30,
+    allowedAspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'],
+    allowedResolutions: isFlash ? ['480p', '720p'] : ['480p', '720p', '1080p', '4k'],
+    defaultGenerateAudio: true,
+    pollIntervalMs: 8_000,
+    maxPollMs: 600_000,
+  }
+}
+
+const MINIMAX_H3_VIDEO_PROFILE: Omit<VideoModelProfile, 'gatewayModelId'> = {  refWire: 'minimax_h3_content',
   sizeWire: 'ratio_duration',
   responseMode: 'async_task',
   maxImageRefs: 9,
@@ -452,6 +546,18 @@ export function resolveVideoModelProfile(
       ...FAL_H3_MAX_VIDEO_PROFILE,
       gatewayModelId: resolveFalH3MaxGatewayModelId(modelKey, gatewayModelId),
     }
+  }
+
+  const seedance25Gw = resolveSeedance25Gateway(modelKey, gatewayModelId)
+  if (seedance25Gw) {
+    const profile = buildSeedance25Profile(seedance25Gw)
+    if (
+      gatewayModelId.toLowerCase() !== seedance25Gw.toLowerCase() &&
+      /^doubao-seedance-/i.test(gatewayModelId)
+    ) {
+      return { ...profile, gatewayModelId }
+    }
+    return profile
   }
 
   const seedanceGw = resolveSeedance20Gateway(modelKey, gatewayModelId)

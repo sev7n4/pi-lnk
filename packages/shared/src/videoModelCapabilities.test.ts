@@ -66,7 +66,8 @@ describe('resolveVideoModelCapabilities', () => {
 
     const seedance = resolveVideoModelCapabilities('seedance-2.0-min')
     expect(seedance.supportsVideoRef).toBe(true)
-    expect(seedance.supportsReferenceToVideo).toBe(false)
+    // D5.5（第3刀）：上游文档证实 2.0 支持 omni reference（reference_image≤9），错误声明已修正
+    expect(seedance.supportsReferenceToVideo).toBe(true)
 
     const fal = resolveVideoModelCapabilities('h3-max-turbo')
     expect(fal.supportsReferenceToVideo).toBe(false)
@@ -292,5 +293,119 @@ describe('resolveNativeVideoMode', () => {
       counts: { images: 2, videos: 0, audios: 0 },
     })
     expect(r.supported).toBe(false)
+  })
+})
+
+describe('seedance-2.5 任务接入（第3刀）', () => {
+  it('seedance-2.5: 容量 30/10/10、4K/30s、taskTypes 四值、draft 支持', () => {
+    const c = resolveVideoModelCapabilities('seedance-2.5', 'doubao-seedance-2.5')
+    expect(c.maxImageRefs).toBe(30)
+    expect(c.maxVideoRefs).toBe(10)
+    expect(c.maxAudioRefs).toBe(10)
+    expect(c.maxDuration).toBe(30)
+    expect(c.allowedResolutions).toContain('4k')
+    expect(c.supportedTaskTypes).toEqual(['auto', 'reference', 'edit', 'extend'])
+    expect(c.supportsDraftPreview).toBe(true)
+    expect(c.supportsFirstFrame).toBe(true)
+    expect(c.supportsFirstLastFrame).toBe(true)
+    expect(c.supportsReferenceToVideo).toBe(true)
+    expect(c.singleImageNativeMode).toBe('i2v')
+  })
+
+  it('seedance-2.5-flash: 仅 480p/720p，taskTypes 与 draft 同 2.5', () => {
+    const c = resolveVideoModelCapabilities('seedance-2.5-flash', 'doubao-seedance-2.5-flash')
+    expect(c.allowedResolutions).toEqual(['480p', '720p'])
+    expect(c.allowedResolutions).not.toContain('4k')
+    expect(c.supportedTaskTypes).toEqual(['auto', 'reference', 'edit', 'extend'])
+    expect(c.supportsDraftPreview).toBe(true)
+    expect(c.maxImageRefs).toBe(30)
+  })
+
+  it('seedance-2.0 家族 supportsReferenceToVideo=true（D5.5 上游文档修正）', () => {
+    for (const [mk, gw] of [
+      ['seedance-2.0', SEEDANCE_20_GATEWAYS.standard],
+      ['seedance-2.0-min', SEEDANCE_20_GATEWAYS.mini],
+      ['seedance-2.0-fast', SEEDANCE_20_GATEWAYS.fast],
+      ['seedance-2.0-face', SEEDANCE_20_GATEWAYS.face],
+    ] as const) {
+      const c = resolveVideoModelCapabilities(mk, gw)
+      expect(c.supportsReferenceToVideo).toBe(true)
+      // 2.0 无任务类型与 draft 能力（fail-closed 门）
+      expect(c.supportedTaskTypes ?? []).toEqual([])
+      expect(c.supportsDraftPreview).toBe(false)
+    }
+  })
+
+  it('fal h3 max / agnes-2.0 无 taskTypes 与 draft', () => {
+    expect(resolveVideoModelCapabilities('h3-max-turbo').supportedTaskTypes ?? []).toEqual([])
+    expect(resolveVideoModelCapabilities('h3-max-turbo').supportsDraftPreview).toBe(false)
+    expect(resolveVideoModelCapabilities('agnes-video-v2.0').supportedTaskTypes ?? []).toEqual([])
+  })
+})
+
+describe('resolveNativeVideoMode taskType 分派（edit/extend）', () => {
+  const seedance25 = resolveVideoModelCapabilities('seedance-2.5', 'doubao-seedance-2.5')
+  const seedance20 = resolveVideoModelCapabilities('seedance-2.0', SEEDANCE_20_GATEWAYS.standard)
+  const base25 = { capabilities: seedance25, counts: { images: 0, videos: 1, audios: 0 } }
+
+  it('seedance-2.5 + taskType=edit → nativeMode=edit/task:edit', () => {
+    const r = resolveNativeVideoMode({ ...base25, taskType: 'edit' })
+    expect(r.supported).toBe(true)
+    expect(r.nativeMode).toBe('edit')
+    expect(r.reason).toBe('task:edit')
+  })
+
+  it('seedance-2.5 + taskType=extend → nativeMode=extend/task:extend', () => {
+    const r = resolveNativeVideoMode({ ...base25, taskType: 'extend' })
+    expect(r.supported).toBe(true)
+    expect(r.nativeMode).toBe('extend')
+    expect(r.reason).toBe('task:extend')
+  })
+
+  it('seedance-2.5 + taskType=reference → reference', () => {
+    const r = resolveNativeVideoMode({ ...base25, taskType: 'reference' })
+    expect(r.supported).toBe(true)
+    expect(r.nativeMode).toBe('reference')
+  })
+
+  it('seedance-2.0 + taskType=edit → fail-closed（无 supportedTaskTypes）', () => {
+    const r = resolveNativeVideoMode({
+      capabilities: seedance20,
+      counts: { images: 0, videos: 1, audios: 0 },
+      taskType: 'edit',
+    })
+    expect(r.supported).toBe(false)
+    expect(r.error).toContain('不支持')
+  })
+
+  it('H3 + taskType=edit → fail-closed', () => {
+    const h3 = resolveVideoModelCapabilities('minimax-h3', 'minimax-h3')
+    const r = resolveNativeVideoMode({
+      capabilities: h3,
+      counts: { images: 0, videos: 1, audios: 0 },
+      taskType: 'edit',
+    })
+    expect(r.supported).toBe(false)
+  })
+
+  it('D5.5：seedance-2.0 显式 reference_to_video → 放行 reference', () => {
+    const r = resolveNativeVideoMode({
+      capabilities: seedance20,
+      explicitMode: 'reference_to_video',
+      counts: { images: 2, videos: 0, audios: 0 },
+    })
+    expect(r.supported).toBe(true)
+    expect(r.nativeMode).toBe('reference')
+    expect(r.reason).toBe('explicit:reference_to_video')
+  })
+
+  it('D5.5：seedance-2.0 2 图 image_to_video count 兜底 → reference（对齐 agnes 多图语义）', () => {
+    const r = resolveNativeVideoMode({
+      capabilities: seedance20,
+      counts: { images: 2, videos: 0, audios: 0 },
+    })
+    expect(r.supported).toBe(true)
+    expect(r.nativeMode).toBe('reference')
+    expect(r.reason).toBe('count:multi_image')
   })
 })

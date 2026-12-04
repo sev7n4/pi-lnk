@@ -17,6 +17,10 @@ export type VideoStartBody = {
   resolution?: string
   crop?: string
   videoMode?: string
+  /** 第3刀：Seedance 2.5 任务类型（auto/reference/edit/extend）。 */
+  videoTaskType?: string
+  /** 第3刀：样片两阶段（draft=true，仅 Seedance 2.5）。 */
+  draft?: boolean
   generateAudio?: boolean
   seed?: number
   negativePrompt?: string
@@ -69,6 +73,8 @@ export function buildCanonicalVideoRequestFromBody(body: VideoStartBody): Canoni
       generateAudio: typeof body.generateAudio === 'boolean' ? body.generateAudio : undefined,
     },
     videoMode: inferVideoMode(body.videoMode, refs),
+    videoTaskType: body.videoTaskType?.trim() || undefined,
+    draft: typeof body.draft === 'boolean' ? body.draft : undefined,
     model: body.model?.trim() || undefined,
     seed:
       typeof body.seed === 'number' && Number.isFinite(body.seed)

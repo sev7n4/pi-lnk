@@ -23,7 +23,7 @@ describe('S0-1 幽灵模型下架', () => {
   it('A1：文本模型恰剩 2 个（2.0-flash + 2.5-flash 接位），目录总数 26', () => {
     const text = listModels('text')
     expect(text.map((m) => m.modelKey)).toEqual(['agnes-2.0-flash', 'agnes-2.5-flash'])
-    expect(STUDIO_MODEL_CATALOG).toHaveLength(26)
+    expect(STUDIO_MODEL_CATALOG).toHaveLength(28)
   })
 
   it('A1：3 个幽灵 key 均已不在目录（双向查不到）', () => {

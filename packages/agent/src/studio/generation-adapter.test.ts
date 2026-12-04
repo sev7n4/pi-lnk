@@ -1048,6 +1048,114 @@ describe('catalogRows 注入（B2 S2-1c）', () => {
   })
 })
 
+describe('Seedance 2.5 任务类型接入（第3刀）', () => {
+  const videoRefs = (n: number) =>
+    buildVideoReferenceBundle(
+      Array.from({ length: n }, (_, i) => ({
+        refKey: `V${i + 1}`,
+        mediaType: 'video' as const,
+        url: `https://cdn/v${i}.mp4`,
+      })),
+    )
+
+  it('seedance-2.5 edit + 1 参考视频 + adaptive + duration=-1 → 通过并透传', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'seedance-2.5',
+      videoMode: 'reference_to_video',
+      referenceBundle: videoRefs(1),
+      aspectRatio: 'adaptive',
+      duration: -1,
+      taskType: 'edit',
+    })
+    expect(r.meta.effectiveNativeMode).toBe('edit')
+    expect(r.meta.modeReason).toBe('task:edit')
+    expect(r.providerOptions.omniReferenceTaskType).toBe('edit')
+    expect(r.providerOptions.duration).toBe(-1)
+    expect(r.meta.nativeParams.duration).toBe(-1)
+    // clamp 的 duration 丢弃记录应被抑制（-1 是 edit 的合法上游值）
+    expect(r.meta.droppedFields).not.toContainEqual(expect.objectContaining({ field: 'duration' }))
+    expect(r.meta.nativeParams.omni_reference_task_type).toBe('edit')
+  })
+
+  it('seedance-2.5 extend → 通过并透传', () => {
+    const r = buildVideoProviderOptions({
+      modelKey: 'seedance-2.5',
+      videoMode: 'reference_to_video',
+      referenceBundle: videoRefs(1),
+      aspectRatio: 'adaptive',
+      taskType: 'extend',
+    })
+    expect(r.meta.effectiveNativeMode).toBe('extend')
+    expect(r.providerOptions.omniReferenceTaskType).toBe('extend')
+  })
+
+  it('edit 缺参考视频 → fail-closed throw', () => {
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.5',
+        videoMode: 'reference_to_video',
+        aspectRatio: 'adaptive',
+        duration: -1,
+        taskType: 'edit',
+      }),
+    ).toThrow('至少 1 条参考视频')
+  })
+
+  it('edit 画幅非 adaptive → fail-closed throw', () => {
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.5',
+        videoMode: 'reference_to_video',
+        referenceBundle: videoRefs(1),
+        aspectRatio: '16:9',
+        duration: -1,
+        taskType: 'edit',
+      }),
+    ).toThrow('adaptive')
+  })
+
+  it('edit duration 非 -1 → fail-closed throw', () => {
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.5',
+        videoMode: 'reference_to_video',
+        referenceBundle: videoRefs(1),
+        aspectRatio: 'adaptive',
+        duration: 5,
+        taskType: 'edit',
+      }),
+    ).toThrow('-1')
+  })
+
+  it('seedance-2.0 + taskType=edit → fail-closed（能力门）', () => {
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.0',
+        videoMode: 'reference_to_video',
+        referenceBundle: videoRefs(1),
+        aspectRatio: 'adaptive',
+        taskType: 'edit',
+      }),
+    ).toThrow('不支持')
+  })
+
+  it('seedance-2.5 draft=true → 透传 draftPreview；2.0 draft → throw', () => {
+    const ok = buildVideoProviderOptions({
+      modelKey: 'seedance-2.5',
+      videoMode: 'text_to_video',
+      draft: true,
+    })
+    expect(ok.providerOptions.draftPreview).toBe(true)
+    expect(ok.meta.nativeParams.draft).toBe(true)
+    expect(() =>
+      buildVideoProviderOptions({
+        modelKey: 'seedance-2.0',
+        videoMode: 'text_to_video',
+        draft: true,
+      }),
+    ).toThrow('样片')
+  })
+})
 describe('meta.frameRoles 投影（P2 authority 生产者单一出处）', () => {
   it('apimart FLF ∧ 恰 2 图 ⇒ first_last；FLF ∧ 3 图（通用参考 wire，无帧角色）⇒ 无 frameRoles', () => {
     const two = buildVideoProviderOptions({
