@@ -32,6 +32,7 @@ export type QuestionItem = {
   multiSelect?: boolean
   allowOther?: boolean
   plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[] }
+  intent?: 'script_freeze'
 }
 
 /**
@@ -337,6 +338,7 @@ export type TimelineEvent =
           allowOther?: boolean
           /** P0-2（spec 2026-11-11）：propose_plan 确认卡内联方案（运行时透传；类型补齐于 P1-2）。 */
           plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[] }
+          intent?: 'script_freeze'
         }>
       }
     }

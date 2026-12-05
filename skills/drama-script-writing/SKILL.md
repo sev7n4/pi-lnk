@@ -1,6 +1,6 @@
 ---
 name: drama-script-writing
-version: "0.2.0"
+version: "0.3.0"
 description: 短剧/漫剧原创 IP 剧本创作。当用户要求写剧本、短剧脚本、分集大纲、故事梗概、分集梗概、台词、反转设计、钩子设计、把创意改编成短剧，或提到剧本、编剧、脚本、logline、故事线、集数规划时使用。产出文本剧本与大纲（画布文本节点）；分镜拆解与视频提示词不在范围。
 ---
 
@@ -73,7 +73,7 @@ description: 短剧/漫剧原创 IP 剧本创作。当用户要求写剧本、�
 
 用 `upsert_media_node`（`target_type` 传 `text`）建文本节点（`prompt` 作节点标题、`content` 为正文，Markdown 可）：
 
-**冻结锚例外**：分集节点用于阅读与后续分镜，但「剧本冻结」只认种子 `text-1` 的 `data.content`（`prompt` 是标题、不入指纹）。定稿时须把定稿全文同步写入 `text-1.content`，否则确认卡走了也不会产生冻结事实。
+**冻结锚说明**：「剧本冻结」锚定的是**用户确认后写入的第一份非空 text 正文**——服务端从该次写入的变更节点里按序取首个有 `content` 的文本节点计算指纹（节点 id 是什么都行，包括 `text-<时间戳>-N`）。确认后**第一件事**必须用 `set_node_text` 把定稿全文写入，不要先写别的文本、不要只写标题 `prompt`。若第一写是别的正文，冻结会锚错且服务端不会自动重锁。
 
 | 层 | 节点 | 标题示例 |
 |---|---|---|
@@ -98,9 +98,9 @@ description: 短剧/漫剧原创 IP 剧本创作。当用户要求写剧本、�
 5. **节点组织**：`connect_nodes` 大纲 → 各集；`arrange_nodes(along_edges)` 分层
 6. **QA 闸门自检**：逐集过 5 道 gate，报告 PASS/REVISE/REJECT
 7. **剧本冻结征确认（确认①，唯一的冻结 producer）**：QA 闸门全 PASS 后才可发起，**禁止提前或跳过**。用 `propose_plan` 提案，显式传 `intent:"script_freeze"`（其余 `propose_plan` 调用不传此参数）；确认卡会带「这是剧本冻结」标识。
-   - 用户回复 `execute` 且**未附修改意见**，才用 `set_node_text(node_id:"text-1", content:<定稿全文>)` 把定稿正文写入种子节点；服务端在落盘同一事务写入 `Story.contentHash / lockedAt / lockedVersion`。
-   - 用户回复带任何修改意见（前端以 `note` 透传）或选非 `execute`：**不得**写 `text-1.content`、**不得**声称已冻结；按意见修订后重新调用 `propose_plan(intent:"script_freeze")` 再征确认。
-   - `prompt` 只作标题；只写 `prompt` 或只写新建的 EP01 节点都不会冻结。冻结后改稿要再次走本步骤，服务端不会自动重锁。
+   - 用户回复 `execute` 且**未附修改意见**，才用 `set_node_text` 把定稿全文写入（确认后的第一份正文写入即冻结锚，服务端自动投影 `Story.contentHash / lockedAt / lockedVersion`；不要求特定节点 id）。
+   - 用户回复带任何修改意见（前端以 `note` 透传）或选非 `execute`：**不得**写定稿正文、**不得**声称已冻结；按意见修订后重新调用 `propose_plan(intent:"script_freeze")` 再征确认。
+   - `prompt` 只作标题；只写 `prompt` 不会冻结。冻结后改稿要再次走本步骤，服务端不会自动重锁。
 8. **登记 IP bible**：`save_memory` 存 logline / 主角三角 / 世界观要点 / 人物名录 / 反转轮换表 / 各节点 id，供角色与场景 skill 直接取用
 
 ## QA 闸门
@@ -149,6 +149,7 @@ description: 短剧/漫剧原创 IP 剧本创作。当用户要求写剧本、�
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.3.0** (2026-12-05)：冻结锚改为「确认后首个非空 text 正文写入」，删除字面种子节点要求（真实会话无此节点，旧契约导致冻结 no-op）；配合确认卡「这是剧本冻结」可见标识。
 - **0.2.0** (2026-12-05)：新增确认①剧本冻结 producer——QA 全 PASS 后 `propose_plan(intent:"script_freeze")` 征确认，execute 且无 note 才写 `text-1.content`；带 note 重提议。明确 `prompt` 是标题、`content` 才是冻结指纹锚。
 - **0.1.1** (2026-09-29)：交接小节扩展为全链路上游（角色 / 场景 / 分镜），补情绪峰值位置交接；边界指向实际存在的 drama-storyboard skill。
 - **0.1.0** (2026-09-29)：初版。综合社区与行业最佳实践，按"IP 原创"要求调优：

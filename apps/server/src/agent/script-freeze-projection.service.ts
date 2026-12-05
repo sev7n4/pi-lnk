@@ -49,7 +49,7 @@ export class ScriptFreezeProjectionService {
   private readonly logger = new Logger(ScriptFreezeProjectionService.name)
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  async projectOnTextWrite(tx: Prisma.TransactionClient, sessionId: string, canvas: CanvasData): Promise<boolean> {
+  async projectOnTextWrite(tx: Prisma.TransactionClient, sessionId: string, canvas: CanvasData, changedNodeIds: string[]): Promise<boolean> {
     try {
       const gate = await tx.pendingInterruption.findFirst({
         where: { threadId: sessionId, status: 'answered' },
@@ -64,8 +64,12 @@ export class ScriptFreezeProjectionService {
       const story = await tx.story.findFirst({ where: { sessionId } })
       if (!story || story.lockedVersion !== null) return false
 
-      const node = canvas.nodes.find((n) => n?.id === 'text-1' && n.type === 'text')
-      const content = typeof node?.data?.content === 'string' ? node.data.content.trim() : ''
+      let content = ''
+      for (const id of changedNodeIds) {
+        const node = canvas.nodes.find((n) => n?.id === id && n.type === 'text')
+        const raw = typeof node?.data?.content === 'string' ? node.data.content.trim() : ''
+        if (raw) { content = raw; break }
+      }
       if (!content) return false
 
       const hash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12)

@@ -430,6 +430,7 @@ export interface AskUserQuestion {
 	options: { label: string; value: string }[];
 	multiSelect?: boolean;
 	allowOther?: boolean;
+	intent?: 'script_freeze';
 }
 
 /** arrange_nodes 工具产出的有向边（spec docs/superpowers/specs/2026-09-28-arrange-nodes-tool-design.md）。 */

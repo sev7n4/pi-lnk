@@ -30,8 +30,8 @@ describe('isScriptFreezeApproved', () => {
   })
 })
 
-const scriptCanvas = {
-  nodes: [{ id: 'text-1', type: 'text', position: { x: 0, y: 0 }, data: { content: '第一集剧本正文' } }],
+const timestampCanvas = {
+  nodes: [{ id: 'text-1796474817952-1', type: 'text', position: { x: 0, y: 0 }, data: { content: '第一集剧本正文' } }],
   edges: [],
 } as never
 
@@ -56,46 +56,81 @@ const approvedGate = {
   answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
 }
 
-describe('ScriptFreezeProjectionService.projectOnTextWrite', () => {
+describe('ScriptFreezeProjectionService.projectOnTextWrite（语义锚：本次变更节点）', () => {
   const svc = new ScriptFreezeProjectionService({} as never)
 
-  it('正例：写 Story 三列，指纹=sha256(content) 前12位', async () => {
+  it('正例：时间戳 id 节点 + 本次变更命中 → 写 Story 三列，指纹=sha256(content) 前12位', async () => {
     const update = vi.fn(async () => ({}))
     const tx = makeTx({
       gate: approvedGate,
       story: { id: 'story-1', sessionId: 's1', lockedVersion: null },
       update,
     })
-    expect(await svc.projectOnTextWrite(tx, 's1', scriptCanvas)).toBe(true)
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(true)
     const data = update.mock.calls[0][0].data
     expect(data.contentHash).toBe(createHash('sha256').update('第一集剧本正文', 'utf8').digest('hex').slice(0, 12))
     expect(data.lockedAt).toBeInstanceOf(Date)
     expect(data.lockedVersion).toBe(1)
   })
 
-  it('已有 lockedVersion 不覆盖', async () => {
+  it('多节点变更：按 changedNodeIds 顺序取首个非空 text（而非 canvas.nodes 顺序）', async () => {
     const update = vi.fn(async () => ({}))
-    const tx = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: 1 }, update })
-    expect(await svc.projectOnTextWrite(tx, 's1', scriptCanvas)).toBe(false)
-    expect(update).not.toHaveBeenCalled()
+    const tx = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: null }, update })
+    const canvas = {
+      nodes: [
+        { id: 'text-new', type: 'text', position: { x: 0, y: 0 }, data: { content: '定稿全文' } },
+        { id: 'text-old', type: 'text', position: { x: 0, y: 0 }, data: { content: '旧正文' } },
+      ],
+      edges: [],
+    } as never
+    // canvas 里 text-new 在前，但 changedNodeIds 里 text-old 在前 ⇒ 按变更顺序锚定 text-old
+    expect(await svc.projectOnTextWrite(tx, 's1', canvas, ['text-old', 'text-new'])).toBe(true)
+    const data = update.mock.calls[0][0].data
+    expect(data.contentHash).toBe(createHash('sha256').update('旧正文', 'utf8').digest('hex').slice(0, 12))
   })
 
-  it('非 text-1 节点 / 空白正文不冻结', async () => {
-    const tx1 = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: null } })
-    const other = { nodes: [{ id: 'text-2', type: 'text', position: { x: 0, y: 0 }, data: { content: '正文' } }], edges: [] } as never
-    expect(await svc.projectOnTextWrite(tx1, 's1', other)).toBe(false)
-    const blank = { nodes: [{ id: 'text-1', type: 'text', position: { x: 0, y: 0 }, data: { content: '  ' } }], edges: [] } as never
-    expect(await svc.projectOnTextWrite(tx1, 's1', blank)).toBe(false)
+  it('变更节点含非 text 类型 → 跳过，锚定后续 text', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: null }, update })
+    const canvas = {
+      nodes: [
+        { id: 'image-1', type: 'image', position: { x: 0, y: 0 }, data: {} },
+        { id: 'text-2', type: 'text', position: { x: 0, y: 0 }, data: { content: '正文' } },
+      ],
+      edges: [],
+    } as never
+    expect(await svc.projectOnTextWrite(tx, 's1', canvas, ['image-1', 'text-2'])).toBe(true)
+    const data = update.mock.calls[0][0].data
+    expect(data.contentHash).toBe(createHash('sha256').update('正文', 'utf8').digest('hex').slice(0, 12))
+  })
+
+  it('反例：prompt-only / 空白 content / 只有非 text 变更 → 不冻结', async () => {
+    const tx = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: null } })
     const promptOnly = { nodes: [{ id: 'text-1', type: 'text', position: { x: 0, y: 0 }, data: { prompt: '梗概标题' } }], edges: [] } as never
-    expect(await svc.projectOnTextWrite(tx1, 's1', promptOnly)).toBe(false)
-    const blankContent = { nodes: [{ id: 'text-1', type: 'text', position: { x: 0, y: 0 }, data: { content: '  ' } }], edges: [] } as never
-    expect(await svc.projectOnTextWrite(tx1, 's1', blankContent)).toBe(false)
+    expect(await svc.projectOnTextWrite(tx, 's1', promptOnly, ['text-1'])).toBe(false)
+    const blank = { nodes: [{ id: 'text-1', type: 'text', position: { x: 0, y: 0 }, data: { content: '  ' } }], edges: [] } as never
+    expect(await svc.projectOnTextWrite(tx, 's1', blank, ['text-1'])).toBe(false)
+    const imageOnly = { nodes: [{ id: 'image-1', type: 'image', position: { x: 0, y: 0 }, data: {} }], edges: [] } as never
+    expect(await svc.projectOnTextWrite(tx, 's1', imageOnly, ['image-1'])).toBe(false)
+  })
+
+  it('变更集为空 / 变更 id 不在 canvas → 不冻结', async () => {
+    const tx = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: null } })
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, [])).toBe(false)
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-not-exist'])).toBe(false)
+  })
+
+  it('已有 lockedVersion 不覆盖（幂等）', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ gate: approvedGate, story: { id: 'story-1', sessionId: 's1', lockedVersion: 1 }, update })
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(false)
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('找不到 Story 不冻结（sessionId 关联缺失）', async () => {
     const update = vi.fn(async () => ({}))
     const tx = makeTx({ gate: approvedGate, story: null, update })
-    expect(await svc.projectOnTextWrite(tx, 's1', scriptCanvas)).toBe(false)
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(false)
     expect(update).not.toHaveBeenCalled()
   })
 
@@ -105,7 +140,7 @@ describe('ScriptFreezeProjectionService.projectOnTextWrite', () => {
       pendingInterruption: { findFirst },
       story: { findFirst: vi.fn(async () => null), update: vi.fn(async () => ({})) },
     } as never
-    expect(await svc.projectOnTextWrite(tx, 's1:fork', scriptCanvas)).toBe(false)
+    expect(await svc.projectOnTextWrite(tx, 's1:fork', timestampCanvas, ['text-1796474817952-1'])).toBe(false)
     expect(findFirst.mock.calls[0][0].where.threadId).toBe('s1:fork')
   })
 })
