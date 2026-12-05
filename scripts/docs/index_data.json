@@ -1,12 +1,12 @@
 {
- "total": 671,
+ "total": 673,
  "by_status": {
   "living": 207,
-  "frozen": 445,
+  "frozen": 447,
   "superseded": 19
  },
  "by_topic": {
-  "other": 228,
+  "other": 230,
   "canvas-tool": 93,
   "generation-pipeline": 59,
   "tool-runtime": 55,
@@ -29,7 +29,7 @@
   "2026-09": 155,
   "2026-10": 147,
   "2026-11": 217,
-  "2026-12": 32
+  "2026-12": 34
  },
  "items": [
   {
@@ -3102,6 +3102,15 @@
    "topic": "generation-pipeline"
   },
   {
+   "path": "docs/superpowers/specs/2026-12-05-script-freeze-semantic-anchor-design.md",
+   "name": "2026-12-05-script-freeze-semantic-anchor-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "other"
+  },
+  {
    "path": "docs/superpowers/specs/2026-12-05-script-freeze-trigger-contract-design.md",
    "name": "2026-12-05-script-freeze-trigger-contract-design.md",
    "month": "2026-12",
@@ -6047,6 +6056,15 @@
   {
    "path": "docs/superpowers/plans/2026-12-05-script-freeze-anchor-and-producer-fix.md",
    "name": "2026-12-05-script-freeze-anchor-and-producer-fix.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-05-script-freeze-semantic-anchor.md",
+   "name": "2026-12-05-script-freeze-semantic-anchor.md",
    "month": "2026-12",
    "kind": "plan",
    "status": "frozen",

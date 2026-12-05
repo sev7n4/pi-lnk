@@ -25,6 +25,7 @@ interface AskUserQuestion {
 	plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[]; assumptions?: string[]; scope?: { inScope: string[]; outOfScope: string[] } }
 	multiSelect?: boolean
 	allowOther?: boolean
+	intent?: 'script_freeze'
 }
 
 interface Props {
@@ -244,7 +245,10 @@ function submitOther(q: AskUserQuestion) {
 		<!-- 当前题（单题卡即唯一题；多题卡即 current） -->
 		<div class="ask-question" :key="current.id">
 			<div class="ask-question-head">
-				<div class="ask-question-text">{{ current.question }}</div>
+				<div class="ask-question-text">
+					<span v-if="current.intent === 'script_freeze'" data-test="script-freeze-badge" class="ask-freeze-badge">这是剧本冻结</span>
+					{{ current.question }}
+				</div>
 				<button
 					type="button"
 					class="ask-skip"
@@ -484,6 +488,15 @@ function submitOther(q: AskUserQuestion) {
 	font-weight: var(--lnk-weight-semibold);
 	line-height: var(--lnk-lh-md);
 	color: var(--lnk-text-primary);
+}
+.ask-freeze-badge {
+	display: inline-block;
+	margin-right: 0.5rem;
+	padding: 0.05rem 0.4rem;
+	border: 1px solid var(--lnk-border-default);
+	border-radius: 0.25rem;
+	color: var(--lnk-accent-text);
+	font-size: 0.7rem;
 }
 
 /* ── P0-2（2026-11-11）：确认卡内联方案本体（摘要 + 有序步骤），让用户先看方案再决策 ── */

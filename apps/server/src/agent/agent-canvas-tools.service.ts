@@ -4945,18 +4945,16 @@ export class AgentCanvasToolsService {
           this.logger.warn(`terminal_regen_rejected sessionId=${sessionId} nodeId=${nodeId}`),
       })
       const merged: CanvasData = { ...current, ...updated }
+      const changedNodeIds = changedNodeIdsOf(safeActions)
       // D-1 L1 失效传播（spec §6.2 图 2 / §8.2-4）：与 canvasData 落库同一事务——
       // stale 标记与 version 更新同生共死，禁止第二条写入通道。
-      this.applyStalePropagation(merged, changedNodeIdsOf(safeActions))
+      this.applyStalePropagation(merged, changedNodeIds)
       await tx.session.update({
         where: { id: sessionId },
         data: { canvasData: JSON.stringify(merged) },
       })
-      if (
-        this.scriptFreezeProjection &&
-        changedNodeIdsOf(safeActions).includes('text-1')
-      ) {
-        await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, merged)
+      if (this.scriptFreezeProjection && changedNodeIds.length > 0) {
+        await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, merged, changedNodeIds)
       }
       return merged
     })
