@@ -158,6 +158,7 @@ import { formatDuration as formatTraceDuration } from '@/components/agent/execut
 import { formatSessionTime } from '@/utils/formatSessionTime'
 import { randomId } from '@/utils/randomId'
 import { submitAnswers } from '@/components/agent/agentAnswers'
+import { resolveProposeCancelCallId } from '@/components/agent/proposeWaitActions'
 import { hasBubbleText } from '@/components/agent/bubbleVisibility'
 import { ElMessage } from 'element-plus'
 
@@ -1897,6 +1898,28 @@ async function sendMessage(message: string, branchFromEntryId?: string, isRetry 
       return
     }
     // 无 callId（blocking off 旧路径）：落回下方正常 user message 流程
+  }
+  // 审核回路：④⑤ 的等待态是 proposal part，用户直接对话即带修改意见的 answer。
+  // question 优先（既有 §5.3 语义），只有无 question 时才消费 proposal。
+  const pendingP = agent.pendingProposal
+  if (!pendingQ && pendingP && pendingP.toolName === 'propose_generation') {
+    const callId = resolveProposeCancelCallId(pendingP)
+    if (callId) {
+      agent.trackWaitingUser({ status: 'resolved', toolName: 'propose_generation', callId, reason: 'answered' })
+      try {
+        const result = await submitAnswers({
+          threadId: agentThreadId.value,
+          sessionId: props.sessionId,
+          callId,
+          answers: {},
+          note: message.trim(),
+        }, answersPost)
+        if (result.deduped) await sendMessage(message)
+      } catch {
+        ElMessage.error('提交失败，请重试')
+      }
+      return
+    }
   }
   const selectableTextModels = preferences.value?.selectableTextModels ?? []
   if (planningModel.value && !selectableTextModels.includes(planningModel.value)) {

@@ -1,6 +1,6 @@
 # superpowers 文档索引
 
-> 全部 **663 份** spec/plan 的索引。生成于 2026-12-04，判定依据见文末「状态判定规则」。
+> 全部 **668 份** spec/plan 的索引。生成于 2026-12-05，判定依据见文末「状态判定规则」。
 > **文档正文未改动** —— 本索引只做导航与状态标注。
 
 ## 怎么用这份索引
@@ -13,20 +13,20 @@
 
 | 状态 | 份数 | 含义 |
 |---|---|---|
-| 🟢 living | 206 | 仍在演进，改动前先看这份 |
-| 🔒 frozen | 438 | 内容已定稿或功能已落地，作为历史依据 |
+| 🟢 living | 207 | 仍在演进，改动前先看这份 |
+| 🔒 frozen | 442 | 内容已定稿或功能已落地，作为历史依据 |
 | ⛔ superseded | 19 | 已被后续决策取代，勿再参考 |
 
 ## 主题分布
 
 | 主题 | 份数 | 其中 living |
 |---|---|---|
-| 其他 | 224 | 54 |
+| 其他 | 225 | 54 |
 | 画布工具与交互 | 93 | 44 |
-| 生成管线（图像/视频/3D） | 56 | 10 |
+| 生成管线（图像/视频/3D） | 59 | 10 |
 | 工具与运行时内核 | 55 | 12 |
 | Agent 交互与可见性 | 41 | 18 |
-| 画布产品能力（原子/意图/neowow） | 36 | 8 |
+| 画布产品能力（原子/意图/neowow） | 37 | 9 |
 | 规划与执行计划 | 31 | 7 |
 | 图片编辑器与精修台 | 30 | 5 |
 | 工作流导入导出 | 21 | 4 |
@@ -42,7 +42,7 @@
 
 ## 按主题浏览
 
-### 其他（224 份）
+### 其他（225 份）
 
 <details><summary>🟢 living · 54 份</summary>
 
@@ -103,8 +103,9 @@
 
 </details>
 
-<details><summary>🔒 frozen · 162 份</summary>
+<details><summary>🔒 frozen · 163 份</summary>
 
+- `docs/superpowers/plans/2026-12-05-series-git-workflow-knife1-review-loop.md`
 - `docs/superpowers/specs/2026-12-04-pinned-version-producer-contract-design.md` ★design
 - `docs/superpowers/specs/2026-12-04-authority-dimension-source-contract-design.md` ★design
 - `docs/superpowers/plans/2026-12-03-unified-video-mode-selection.md`
@@ -393,7 +394,7 @@
 
 </details>
 
-### 生成管线（图像/视频/3D）（56 份）
+### 生成管线（图像/视频/3D）（59 份）
 
 <details><summary>🟢 living · 10 份</summary>
 
@@ -410,9 +411,12 @@
 
 </details>
 
-<details><summary>🔒 frozen · 46 份</summary>
+<details><summary>🔒 frozen · 49 份</summary>
 
+- `docs/superpowers/specs/2026-12-04-seedance25-tasktype-frontend-design.md` ★design
 - `docs/superpowers/plans/2026-12-04-creative-harness-frameroles-agnes.md`
+- `docs/superpowers/specs/2026-12-04-agnes-ref-media-expansion-design.md` ★design
+- `docs/superpowers/plans/2026-12-04-agnes-ref-media-and-tasktype-ui.md`
 - `docs/superpowers/plans/2026-12-03-seedance25-task-types.md`
 - `docs/superpowers/specs/2026-12-03-seedance25-task-types-design.md` ★design
 - `docs/superpowers/plans/2026-12-03-agnes25-multi-reference-semantics.md`
@@ -591,10 +595,11 @@
 
 </details>
 
-### 画布产品能力（原子/意图/neowow）（36 份）
+### 画布产品能力（原子/意图/neowow）（37 份）
 
-<details><summary>🟢 living · 8 份</summary>
+<details><summary>🟢 living · 9 份</summary>
 
+- `docs/superpowers/specs/2026-12-05-series-git-workflow-design.md` ★design
 - `docs/superpowers/specs/2026-09-15-agent-arrange-along-edges-design.md` ★design
 - `docs/superpowers/plans/2026-08-11-product-visual-scheme-v2.md`
 - `docs/superpowers/specs/2026-08-11-product-visual-phase2-scheme-ssot-design.md` ★design

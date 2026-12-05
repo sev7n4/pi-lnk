@@ -468,6 +468,24 @@ describe("POST /sessions/:key/answers（幂等 resolve，Review Focus 1）", () 
 		});
 	});
 
+	it("answer 带 note → registry 以 answered+note 交还（审核意见回流）", async () => {
+		await withRoot("pi-runtime-app-", async (root) => {
+			const registry = new PendingToolRegistry();
+			const { app } = makeApp(root, okFactory, registry);
+			try {
+				await app.inject({ method: "POST", url: "/sessions", payload: { sessionId: "s1:t1", userId: "u1", canvasSessionId: "canvas-1" } });
+				const wait = registry.waitForUser("canvas-1", "c7", "propose_generation", 60_000);
+				const res = await app.inject({ method: "POST", url: "/sessions/s1:t1/answers", payload: { callId: "c7", answers: {}, note: "改成夜景" } });
+				assert.equal(res.statusCode, 200);
+				assert.deepEqual(res.json(), { ok: true, deduped: false });
+				assert.deepEqual(await wait, { status: "answered", answers: {}, note: "改成夜景" });
+			} finally {
+				registry.abortAll("canvas-1");
+				await app.close();
+			}
+		});
+	});
+
 	it("decision=decline → registry 以 aborted 交还（用户显式取消，无需 answers）", async () => {
 		await withRoot("pi-runtime-app-", async (root) => {
 			const registry = new PendingToolRegistry();

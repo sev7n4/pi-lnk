@@ -1,17 +1,17 @@
 {
- "total": 663,
+ "total": 668,
  "by_status": {
-  "living": 206,
-  "frozen": 438,
+  "living": 207,
+  "frozen": 442,
   "superseded": 19
  },
  "by_topic": {
-  "other": 224,
+  "other": 225,
   "canvas-tool": 93,
-  "generation-pipeline": 56,
+  "generation-pipeline": 59,
   "tool-runtime": 55,
   "agent-ux": 41,
-  "canvas-product": 36,
+  "canvas-product": 37,
   "planning": 31,
   "image-editor": 30,
   "workflow-exchange": 21,
@@ -29,7 +29,7 @@
   "2026-09": 155,
   "2026-10": 147,
   "2026-11": 217,
-  "2026-12": 24
+  "2026-12": 29
  },
  "items": [
   {
@@ -3066,6 +3066,15 @@
    "topic": "other"
   },
   {
+   "path": "docs/superpowers/specs/2026-12-04-agnes-ref-media-expansion-design.md",
+   "name": "2026-12-04-agnes-ref-media-expansion-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
    "path": "docs/superpowers/specs/2026-12-04-authority-dimension-source-contract-design.md",
    "name": "2026-12-04-authority-dimension-source-contract-design.md",
    "month": "2026-12",
@@ -3082,6 +3091,24 @@
    "status": "frozen",
    "reason": "文内标注已实现/已交付",
    "topic": "other"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-04-seedance25-tasktype-frontend-design.md",
+   "name": "2026-12-04-seedance25-tasktype-frontend-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "frozen",
+   "reason": "文内标注已实现/已交付",
+   "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/specs/2026-12-05-series-git-workflow-design.md",
+   "name": "2026-12-05-series-git-workflow-design.md",
+   "month": "2026-12",
+   "kind": "spec",
+   "status": "living",
+   "reason": "文内标注待实现/待评审/进行中",
+   "topic": "canvas-product"
   },
   {
    "path": "docs/superpowers/plans/2026-07-09-neowow-workflow.md",
@@ -5991,6 +6018,15 @@
    "topic": "other"
   },
   {
+   "path": "docs/superpowers/plans/2026-12-04-agnes-ref-media-and-tasktype-ui.md",
+   "name": "2026-12-04-agnes-ref-media-and-tasktype-ui.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "generation-pipeline"
+  },
+  {
    "path": "docs/superpowers/plans/2026-12-04-creative-harness-frameroles-agnes.md",
    "name": "2026-12-04-creative-harness-frameroles-agnes.md",
    "month": "2026-12",
@@ -5998,6 +6034,15 @@
    "status": "frozen",
    "reason": "2026-12 非活跃主题",
    "topic": "generation-pipeline"
+  },
+  {
+   "path": "docs/superpowers/plans/2026-12-05-series-git-workflow-knife1-review-loop.md",
+   "name": "2026-12-05-series-git-workflow-knife1-review-loop.md",
+   "month": "2026-12",
+   "kind": "plan",
+   "status": "frozen",
+   "reason": "2026-12 非活跃主题",
+   "topic": "other"
   }
  ]
 }

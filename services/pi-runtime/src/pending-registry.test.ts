@@ -11,6 +11,14 @@ describe("PendingToolRegistry", () => {
 		assert.deepEqual(await p, { status: "answered", answers: { style: ["watercolor"] } });
 	});
 
+	it("answer 带 note ⇒ answered 交还携带 note（无 note 时不带该键）", async () => {
+		const reg = new PendingToolRegistry();
+		const p = reg.waitForUser("s1", "c1", "propose_generation", 60_000);
+		const r = reg.answer("s1", "c1", {}, "改成夜景");
+		assert.deepEqual(r, { ok: true, deduped: false });
+		assert.deepEqual(await p, { status: "answered", answers: {}, note: "改成夜景" });
+	});
+
 	it("decline resolves waitForUser as aborted（2026-10-06 显式取消除外，不再靠 SSOT 推断）", async () => {
 		const reg = new PendingToolRegistry();
 		const p = reg.waitForUser("s1", "c1", "propose_generation", 60_000);

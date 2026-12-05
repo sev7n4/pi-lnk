@@ -522,7 +522,7 @@ export function buildApp(manager: SessionManager, deps: AppDeps): FastifyInstanc
 	 */
 	app.post<{
 		Params: { sessionId: string };
-		Body: { callId?: string; answers?: Record<string, string[]>; decision?: "answer" | "decline" };
+		Body: { callId?: string; answers?: Record<string, string[]>; decision?: "answer" | "decline"; note?: string };
 	}>("/sessions/:sessionId/answers", async (request, reply) => {
 		const { registry } = deps;
 		if (!registry) return reply.code(503).send({ error: "pending registry not configured" });
@@ -550,7 +550,13 @@ export function buildApp(manager: SessionManager, deps: AppDeps): FastifyInstanc
 		// 再经 getCanvasSessionId 换算（#74/#76 解耦语义的镜像：会话不存在回落键本身，
 		// registry 查不到 → 幂等 deduped，无副作用）。
 		const canvasId = manager.getCanvasSessionId(toSessionKey(request.params.sessionId));
-		return reply.send(registry.answer(canvasId, callId, answers));
+		// 审核回路：answer 分支同样接受 note（此前只 decline 分支读，前端意见被丢）。
+		const rawAnswerNote = request.body?.note;
+		const answerNote =
+			typeof rawAnswerNote === "string" && rawAnswerNote.trim()
+				? rawAnswerNote.trim().slice(0, 500)
+				: undefined;
+		return reply.send(registry.answer(canvasId, callId, answers, answerNote));
 	});
 
 	/**

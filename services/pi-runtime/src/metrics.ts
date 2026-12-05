@@ -363,7 +363,7 @@ export class Metrics {
 	 * （一次 propose 恰好一条观测，早退路径 nonblocking 与等待结算互斥不双计）。
 	 *
 	 * reason 取值域：answered / generating / fallback_pending / new_record / new_generation /
-	 * timeout / aborted / rejected / gone / nonblocking / stale_status:*。
+	 * timeout / aborted / rejected / gone / nonblocking / revise（对话修改意见，意见≠授权）/ stale_status:*。
 	 *
 	 * label 归一：stale_status:<status> 的 status 来自前端写入的任意终态，白名单
 	 * （completed|error|failed|cancelled）外折进 stale_status:other，防 label 基数爆炸。

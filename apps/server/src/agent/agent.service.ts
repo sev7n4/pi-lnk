@@ -2338,6 +2338,8 @@ export class AgentService implements OnModuleInit {
     answers: Record<string, string[]>
     /** 2026-10-06：`decline` = 用户显式拒绝（propose 卡取消），runtime 以 aborted 交还。 */
     decision?: 'answer' | 'decline'
+    /** 审核回路：用户对确认卡的修改意见；无意见时不进 body（老前端载荷逐字不变）。 */
+    note?: string
     /** P1-A：late 裁决的归属校验与 llm 装配（controller 透传 req.user.sub）。 */
     userId?: string
   }): Promise<{ ok: boolean; deduped: boolean; prior?: string; late?: boolean; expired?: boolean }> {
@@ -2349,6 +2351,7 @@ export class AgentService implements OnModuleInit {
       callId: input.callId,
       answers: input.answers,
       ...(input.decision ? { decision: input.decision } : {}),
+      ...(input.note?.trim() ? { note: input.note.trim().slice(0, 500) } : {}),
     })
     // P2：durable 终态的唯一写者——CAS 只翻 pending 行，重复作答/并发第二发幂等。
     // 未装配 PendingInterruptionService（既有单测）⇒ 整段短路，响应形态逐字节不变。
@@ -2357,7 +2360,8 @@ export class AgentService implements OnModuleInit {
         threadId: sessionKey,
         callId: input.callId,
         status,
-        answerJson: input.answers,
+        // 审核回路：意见原文随 answerJson 落库（__note 保留键，不新增 DB 列）。
+        answerJson: input.note?.trim() ? { ...input.answers, __note: input.note.trim() } : input.answers,
       })
     // 正常 settle（registry hit）：响应形态与 P1-A 前完全一致（规格 A3 零回归）。
     if (!data.deduped) {
