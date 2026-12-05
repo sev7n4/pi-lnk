@@ -63,6 +63,11 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 				},
 				{ description: "方案范围边界：明确覆盖与明确排除，帮助用户校准预期（确认卡「范围」区展示）" },
 			)),
+			intent: Type.Optional(
+				Type.Union([Type.Literal("script_freeze")], {
+					description: "确认卡用途标识：剧本冻结征确认时传 script_freeze；其余调用不传",
+				}),
+			),
 		}),
 		execute: async (
 			id: string,
@@ -72,6 +77,7 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 				explanation?: string;
 				assumptions?: string[];
 				scope?: { inScope: string[]; outOfScope: string[] };
+				intent?: "script_freeze";
 			},
 			onUpdate: AgentHarnessToolUpdateCallback<{ ok: boolean; canvasCommands: unknown[] }> | undefined,
 			tc: LnkpiToolContext,
@@ -99,6 +105,7 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 			// 两者不得同值——否则 AskUserCard 的外层题干与内层方案标题渲染出同一句话（#___ 生产取证）。
 			const question = {
 				id: "plan_confirm",
+				...(p.intent ? { intent: p.intent } : {}),
 				question: "是否按此方案执行？",
 				plan: {
 					summary: p.summary,

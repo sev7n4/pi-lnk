@@ -81,6 +81,7 @@ import {
 } from './pi-runtime/late-generation-notify'
 import { PiRuntimeClient } from './pi-runtime/pi-runtime.client'
 import { GenerationRecoveryService } from './generation-recovery/generation-recovery.service'
+import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
 import { loadReadMediaImage } from './read-media'
 import { loadReadAudio } from './read-audio'
 import { registerVoiceProfile } from './voice-profile-registry'
@@ -1000,6 +1001,9 @@ export class AgentCanvasToolsService {
     @Optional()
     @Inject(ModuleRef)
     private readonly moduleRef?: ModuleRef,
+    @Optional()
+    @Inject(ScriptFreezeProjectionService)
+    private readonly scriptFreezeProjection?: ScriptFreezeProjectionService,
   ) {}
 
   /** 运行时惰性解析回注服务（构造环见上）。解析失败 = 未装配 = 不发射（fail-open）。 */
@@ -4948,6 +4952,12 @@ export class AgentCanvasToolsService {
         where: { id: sessionId },
         data: { canvasData: JSON.stringify(merged) },
       })
+      if (
+        this.scriptFreezeProjection &&
+        changedNodeIdsOf(safeActions).includes('text-1')
+      ) {
+        await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, merged)
+      }
       return merged
     })
   }

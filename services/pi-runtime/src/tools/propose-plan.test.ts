@@ -23,7 +23,7 @@ const ctx = { abortSignal: undefined, value: () => undefined, toString: () => "t
 
 const CARD = { callId: "call-1" };
 
-function toolCall(id: string, p: { summary: string; steps: { content: string; activeForm?: string }[]; explanation?: string; assumptions?: string[]; scope?: { inScope: string[]; outOfScope: string[] } }) {
+function toolCall(id: string, p: { summary: string; steps: { content: string; activeForm?: string }[]; explanation?: string; assumptions?: string[]; scope?: { inScope: string[]; outOfScope: string[] }; intent?: "script_freeze" }) {
 	return { id, p };
 }
 
@@ -187,5 +187,19 @@ describe("propose_plan 工具", () => {
 		assert.ok(!("assumptions" in details.plan), "未传 assumptions 不得出现该键");
 		assert.ok(!("scope" in details.plan), "未传 scope 不得出现该键");
 		assert.deepEqual(observed, [false]);
+	});
+
+	it("intent:'script_freeze' 时 question 带标识；缺省时 question 逐字不变", async () => {
+		const t = createProposePlanTool(stubRegistry({ status: "answered", answers: { plan_confirm: ["execute"] } }), metrics);
+		const base = { summary: "冻结剧本", steps: [{ content: "写正文" }] };
+		const plain = await t.execute!("c0", base, noopUpdate, { sessionId: "canvas-1" } as never, invocation as never, ctx as never);
+		const tagged = await t.execute!("c1", { ...base, intent: "script_freeze" }, noopUpdate, { sessionId: "canvas-1" } as never, invocation as never, ctx as never);
+		const qPlain = (plain.details as { canvasCommands: Array<{ questions: Array<Record<string, unknown>> }> }).canvasCommands[0].questions[0];
+		const qTagged = (tagged.details as { canvasCommands: Array<{ questions: Array<Record<string, unknown>> }> }).canvasCommands[0].questions[0];
+		assert.equal("intent" in qPlain, false);
+		assert.equal(qTagged.intent, "script_freeze");
+		assert.equal(qTagged.id, "plan_confirm");
+		assert.equal(qTagged.question, "是否按此方案执行？");
+		assert.deepEqual(qTagged.options, qPlain.options);
 	});
 });

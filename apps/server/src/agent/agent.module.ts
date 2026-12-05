@@ -34,6 +34,7 @@ import { PendingInterruptionService } from './pending-interruption.service'
 import { SubagentTaskService } from './subagent-task.service'
 import { AutomationModule } from '../automation/automation.module'
 import { SkillsModule } from '../skills/skills.module'
+import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
 
 @Module({
   imports: [
@@ -59,6 +60,7 @@ import { SkillsModule } from '../skills/skills.module'
     // D2：子代理一等任务单据 + 1min 租约扫描 handler（onModuleInit 注册到 AutomationScheduler）
     SubagentTaskService,
     AgentCanvasToolsService,
+    ScriptFreezeProjectionService,
     VideoTimelineService,
     AgentInternalGuard,
     WorkflowRecipeService,
