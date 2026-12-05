@@ -566,7 +566,7 @@ export class PiRuntimeClient {
 	 */
 	async answer(
 		sessionId: string,
-		body: { callId: string; answers: Record<string, string[]>; decision?: "answer" | "decline" },
+		body: { callId: string; answers: Record<string, string[]>; decision?: "answer" | "decline"; note?: string },
 	): Promise<{ ok: boolean; deduped: boolean; prior?: "answered" | "timeout" | "aborted" }> {
 		const { status, body: resp } = await this.request<{
 			ok?: boolean;

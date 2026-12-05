@@ -1628,6 +1628,32 @@ describe('AgentService.answerPiPending（B-2 ask_user 阻塞透传）', () => {
     expect(body).not.toHaveProperty('decision')
   })
 
+  it('answerPiPending：带 note 时透传给 runtime 并写进 answerJson（审核意见可取证）', async () => {
+    const svc = createService()
+    const answer = vi.fn(async () => ({ ok: true, deduped: false }))
+    stubPi(svc, 'http://pi-runtime', { answer })
+    const settleGate = vi.fn(async () => undefined)
+    ;(svc as unknown as { pendingInterruptions: { settleGate: typeof settleGate } }).pendingInterruptions = { settleGate }
+
+    await svc.answerPiPending({
+      sessionId: 's1',
+      callId: 'c1',
+      answers: {},
+      note: '把镜头改成夜景',
+    })
+    expect(answer).toHaveBeenCalledWith('s1', {
+      callId: 'c1',
+      answers: {},
+      note: '把镜头改成夜景',
+    })
+    expect(settleGate).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: 's1',
+      callId: 'c1',
+      status: 'answered',
+      answerJson: { __note: '把镜头改成夜景' },
+    }))
+  })
+
   it('answerPiPending：无 threadId 回落 sessionId', async () => {
     const svc = createService()
     // P1-A：deduped:true 无 prior 会进 durable part 裁决链（需 prisma findMany）——

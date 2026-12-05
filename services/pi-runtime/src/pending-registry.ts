@@ -13,7 +13,7 @@
  * 让模型明确知道「这轮没拿到任何答案」。
  */
 export type PendingResolution =
-	| { status: "answered"; answers: Record<string, string[]> }
+	| { status: "answered"; answers: Record<string, string[]>; note?: string }
 	| { status: "timeout"; answers: Record<string, string[]> }
 	| { status: "aborted"; note?: string };
 
@@ -228,10 +228,12 @@ export class PendingToolRegistry {
 		sessionId: string,
 		callId: string,
 		answers: Record<string, string[]>,
+		note?: string,
 	): { ok: true; deduped: boolean; prior?: PendingResolution["status"] } {
 		const entry = this.entries.get(sessionId)?.get(callId);
 		if (entry) {
-			entry.resolve({ status: "answered", answers });
+			// 审核回路：带意见的答复仍是 answered（用户已回答），note 交工具侧判「意见≠授权」。
+			entry.resolve(note ? { status: "answered", answers, note } : { status: "answered", answers });
 			return { ok: true, deduped: false };
 		}
 		const tomb = this.readTombstone(sessionId, callId);

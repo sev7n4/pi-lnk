@@ -714,7 +714,10 @@ export function createCanvasWriteTools(
 				confirmResult,
 				wait.then((r) =>
 					r.status === "answered"
-						? { confirmed: true, reason: "answered" }
+						? // 审核回路：带修改意见的答复不是授权（意见≠授权），结算为 revise 交模型下一轮重提。
+							r.note
+							? { confirmed: false, reason: "revise", note: r.note }
+							: { confirmed: true, reason: "answered" }
 						: r.status === "aborted"
 							? // §17.8：decline 携带的批注意见随 outcome 透传给 tool_result 文案（防抢跑）。
 								{ confirmed: false, reason: "aborted", note: r.note }
@@ -737,8 +740,8 @@ export function createCanvasWriteTools(
 				if (!outcome.confirmed) {
 					// ⚠️ race 联合里 confirmResult 臂的 reason 是宽 string，字面比较判别不出
 					// aborted 臂 ⇒ 用 `in` 窄化（note 仅声明在 aborted 映射臂上）。
-					const declineNote =
-						outcome.reason === "aborted" && "note" in outcome
+					const reviewNote =
+						(outcome.reason === "aborted" || outcome.reason === "revise") && "note" in outcome
 							? (outcome as { note?: string }).note
 							: undefined;
 					return {
@@ -748,6 +751,7 @@ export function createCanvasWriteTools(
 								ok: false,
 								confirmed: false,
 								reason: outcome.reason,
+								...(outcome.reason === "revise" && reviewNote ? { feedback: reviewNote } : {}),
 								message:
 									// A2（2026-11-02 老黄牛死循环护栏 RCA v2 §4-A2）：timeout = 终局（LangGraph
 									// HITL 纪律：超时必须有终局行为，绝不「超时=再试」）。旧文案「请等待用户
@@ -755,11 +759,13 @@ export function createCanvasWriteTools(
 									// ×5，args 恒 {node_id} 无参可调）。
 									outcome.reason === "timeout"
 										? "用户未在时限内确认。不要再次 propose_generation：结束本轮，等待用户指示（用户可能稍后确认提议卡、在画布上操作或回复新消息）。"
+									: outcome.reason === "revise"
+										? `用户提出了修改意见：${reviewNote}。请下一轮修改参数后重新调用 propose_generation 征求确认；本轮不要执行 run_*，也不要重复提交相同的提议。`
 									: outcome.reason === "aborted"
 										? // §17.8（2026-10-27）：批注流锚带回 ⇒ decline 携带批注意见，
 											// 明说「反馈正从对话发来」，防模型抢在截图到达前凭空重提议。
-											declineNote
-											? `用户已拒绝本次提议（批注模式）。批注意见：${declineNote}。带标记的批注截图正从对话发来，请等待用户消息后再修改提示词并重新提议，不要在收到用户消息前盲目重试。`
+											reviewNote
+											? `用户已拒绝本次提议（批注模式）。批注意见：${reviewNote}。带标记的批注截图正从对话发来，请等待用户消息后再修改提示词并重新提议，不要在收到用户消息前盲目重试。`
 											: "用户已中止。"
 											: outcome.reason?.startsWith("stale_status:")
 												// 2026-10-12 事故形态：状态被 stale 覆盖回旧终态，零生成。
@@ -778,6 +784,7 @@ export function createCanvasWriteTools(
 						details: {
 							ok: false,
 							confirmed: false,
+							...(outcome.reason === "revise" && reviewNote ? { feedback: reviewNote } : {}),
 							_signal: { status: "partial", retryable: false, errorCode: outcome.reason },
 						},
 					};

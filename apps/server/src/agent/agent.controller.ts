@@ -221,6 +221,11 @@ class AnswerPendingDto {
   @IsOptional()
   @IsIn(['answer', 'decline'])
   decision?: 'answer' | 'decline'
+
+  /** 审核回路：用户对确认卡的修改意见（前端与 runtime 均已支持，此处只补服务端穿透）。 */
+  @IsOptional()
+  @IsString()
+  note?: string
 }
 
 class ListAgentThreadsQueryDto {
@@ -801,6 +806,7 @@ export class AgentController {
       callId: dto.callId,
       answers: dto.answers,
       decision: dto.decision,
+      note: dto.note,
       // P1-A：late 裁决需要归属校验（runtime create fail-closed）与 llm 装配
       userId: req.user.sub,
     })

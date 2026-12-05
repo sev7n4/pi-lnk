@@ -797,6 +797,37 @@ describe("propose_generation 阻塞确认（B-2）", () => {
 		assert.match(text, /不要在收到用户消息前盲目重试/);
 	});
 
+	it("answered 带 note（对话审核意见）→ confirmed:false reason='revise'，意见入 feedback 且不启动生成", async () => {
+		const reg = new PendingToolRegistry();
+		const client = fakeNestClient(["pending_confirm"], { nodeType: "image" });
+		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
+			(t) => t.name === "propose_generation",
+		);
+		const pending = run(propose, { node_id: "n1" });
+		await waitFor(() => reg.hasPending("s1"));
+		reg.answer("s1", "tc1", {}, "把镜头改成夜景");
+		const result = await pending;
+		const details = result.details as {
+			confirmed?: boolean;
+			reason?: string;
+			feedback?: string;
+			_signal?: { errorCode?: string };
+		};
+		assert.equal(details.confirmed, false);
+		assert.equal(details.feedback, "把镜头改成夜景");
+		assert.equal(details._signal?.errorCode, "revise");
+		const text = String((result.content as Array<{ text: string }>)[0].text);
+		assert.equal(JSON.parse(text).reason, "revise");
+		assert.equal(JSON.parse(text).feedback, "把镜头改成夜景");
+		assert.match(text, /下一轮/);
+		assert.match(text, /不要执行 run_\*/);
+		assert.equal(
+			client.posts.some((p) => p.path.includes("/agent/internal/start-")),
+			false,
+			"意见不等于授权：不得启动生成",
+		);
+	});
+
 	it("显式拒绝无 note → 文案逐字节保持「用户已中止。」（旧行为保留）", async () => {
 		const reg = new PendingToolRegistry();
 		const client = fakeNestClient(["pending_confirm"]);
