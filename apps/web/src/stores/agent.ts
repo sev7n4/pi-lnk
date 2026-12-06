@@ -1241,7 +1241,35 @@ export const useAgentStore = defineStore('agent', () => {
         break
       }
     }
-    if (!target || !target.timeline) return false
+    if (!target || !target.timeline) {
+      // 刷新恢复缺口（2026-12-06）：waiting 期间 assistant 尚未经 finalizeTurn 落库 ⇒
+      // loadHistory 只有 user 行 ⇒ 无带 timeline 的 assistant ⇒ 上面的 target 为 null。
+      // 此时服务端 PendingInterruption 表已是权威活门（state.interruption），必须凭它
+      // 合成一条承载 question part 的 assistant 消息，否则安全网 reconcile 永远够不到，
+      // 120s 窗口内用户看不到确认卡。条件收窄为「live pending」：终态/null 不造占位。
+      const isLive = summary?.status === 'pending' && summary.expiresAt > now
+      if (!isLive || !summary) return false
+      const callId = summary.callId
+      if (!callId) return false
+      // 单门语义：全列任意消息已持有同 callId 的 question part ⇒ 只校正不新建
+      for (const m of messages.value) {
+        if (!m.timeline) continue
+        if (m.timeline.parts.some(
+          (p) => p.kind === 'question' && p.callId === callId,
+        )) {
+          return reconcileTimelineInterruption(m.timeline, summary, now)
+        }
+      }
+      const tl = createTurnTimeline()
+      messages.value.push({
+        id: `restore:${callId}`,
+        role: 'assistant',
+        content: '',
+        streaming: false,
+        timeline: tl,
+      } as unknown as AgentStreamMessage)
+      return reconcileTimelineInterruption(tl, summary, now)
+    }
     let changed = reconcileTimelineInterruption(target.timeline, summary, now)
     // 跨消息单门（W1c-R2）：断流/恢复后同一轮可能并存两条 assistant 消息
     // （loadHistory 对 finalized 本地气泡不让位），旧消息里的活卡此前无人翻牌
