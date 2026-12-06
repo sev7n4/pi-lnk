@@ -239,4 +239,61 @@ describe('agent — W1c 接线：applyInterruptionState 刷新 question part', (
     expect(questionPart(agent.messages[1]!)?.status).toBe('answered')
     expect(questionPart(agent.messages[0]!)?.status).toBe('pending_answer')
   })
+
+  // ── 刷新恢复缺口（2026-12-06）：waiting 期间 assistant 未落库 ⇒ 无 target ⇒ 必须凭
+  //    服务端权威 live pending summary 建出可点卡，否则 120s 窗口内用户无确认入口。──
+  it('R-1 空消息列 + live pending summary ⇒ 建出可点 question 卡（刷新恢复活门）', () => {
+    const agent = useAgentStore()
+    expect(agent.messages.length).toBe(0) // waiting 期间 assistant 尚未落库
+    const summary: InterruptionSummary = {
+      callId: 'call-live',
+      kind: 'ask_user',
+      questions: [{ id: 'q1', question: '确认？', options: [{ label: '开始执行', value: 'execute' }] }],
+      expiresAt: Date.now() + 120_000,
+      status: 'pending',
+    }
+    expect(agent.applyInterruptionState(summary)).toBe(true)
+    expect(agent.pendingQuestion?.callId).toBe('call-live')
+    expect(agent.pendingQuestion?.status).toBe('pending_answer')
+    // 卡挂在一条合成 assistant 消息的 timeline 上（单一真相：卡只在 timeline part）
+    expect(agent.messages.some((m) => m.role === 'assistant' && !!m.timeline?.parts.some(
+      (p) => p.kind === 'question' && p.id === 'question:call-live',
+    ))).toBe(true)
+  })
+
+  it('R-2 空消息列 + 终态 summary ⇒ 不造占位消息、不造卡', () => {
+    const agent = useAgentStore()
+    const summary: InterruptionSummary = {
+      callId: 'call-expired',
+      kind: 'ask_user',
+      questions: [],
+      expiresAt: Date.now() - 1,
+      status: 'expired',
+    }
+    expect(agent.applyInterruptionState(summary)).toBe(false)
+    expect(agent.messages.length).toBe(0)
+    expect(agent.pendingQuestion).toBeNull()
+  })
+
+  it('R-3 同 callId 去重：已有活卡 ⇒ 不新建第二张卡（单门语义）', () => {
+    const agent = useAgentStore()
+    // 预置：waiting 期间已经凭 summary 建过一次的合成卡
+    const summary: InterruptionSummary = {
+      callId: 'call-dedup',
+      kind: 'ask_user',
+      questions: [{ id: 'q1', question: '确认？', options: [] }],
+      expiresAt: Date.now() + 120_000,
+      status: 'pending',
+    }
+    expect(agent.applyInterruptionState(summary)).toBe(true)
+    const firstMsgCount = agent.messages.length
+    // 再次以同一 summary 调用（幂等）
+    expect(agent.applyInterruptionState(summary)).toBe(false)
+    expect(agent.messages.length).toBe(firstMsgCount)
+    // 全列 question:call-dedup 卡恰好一张
+    const allCards = agent.messages.flatMap((m) =>
+      (m.timeline?.parts ?? []).filter((p) => p.kind === 'question' && p.id === 'question:call-dedup'),
+    )
+    expect(allCards).toHaveLength(1)
+  })
 })
