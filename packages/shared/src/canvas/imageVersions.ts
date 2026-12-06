@@ -17,6 +17,12 @@ export interface ImageVersionState {
   currentVersionId?: string
   imageVersions?: ImageVersionEntry[]
   generationRecordId?: string
+  /**
+   * 引用钉版锚（spec 2026-12-06-pin-truth-source-reanchor §3.1）：用户验收时刻该节点的版本。
+   * 三纪律：①写者唯一=服务端 PinVersionProjectionService（确认卡 answered 事实，禁模型自报）；
+   * ②latest-wins（最近一次验收覆盖旧值）；③写入前必须查证 ∈ imageVersions 版本链（禁造数）。
+   */
+  pinnedVersionId?: string
 }
 
 export function currentImageVersion(state: ImageVersionState): ImageVersionEntry | undefined {

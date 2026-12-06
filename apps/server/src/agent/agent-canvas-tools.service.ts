@@ -3793,7 +3793,7 @@ export class AgentCanvasToolsService {
     if (!session) throw new NotFoundException('会话不存在')
     const canvas = parseCanvas(session.canvasData)
     // 每条 image 节点各存一份版本 id 域：钉版查证必须按素材引用节点定位，禁用会话全集。
-    const versionNodes: Array<{ nodeId: string; versionIds: Set<string>; urls: Set<string> }> = []
+    const versionNodes: Array<{ nodeId: string; versionIds: Set<string>; urls: Set<string>; pinnedVersionId?: string }> = []
     for (const node of canvas.nodes) {
       if (node.type !== 'image') continue
       const data = (node as { data?: unknown }).data
@@ -3810,7 +3810,12 @@ export class AgentCanvasToolsService {
         if (typeof entry.url === 'string' && entry.url.length > 0) urls.add(entry.url)
       }
       if (typeof rec.url === 'string' && rec.url.length > 0) urls.add(rec.url)
-      if (versionIds.size > 0) versionNodes.push({ nodeId: node.id, versionIds, urls })
+      // 钉版事实源（spec 2026-12-06-pin-truth-source-reanchor）：节点 data.pinnedVersionId，
+      // 写者唯一=PinVersionProjectionService（用户确认事实，禁模型自报）。
+      const pinnedVersionId = typeof rec.pinnedVersionId === 'string' && rec.pinnedVersionId.length > 0
+        ? rec.pinnedVersionId
+        : undefined
+      if (versionIds.size > 0) versionNodes.push({ nodeId: node.id, versionIds, urls, pinnedVersionId })
     }
     // parseMaterialMeta 只保留 authority；引用 URL 必须从原始 metadata 直接读取。
     const referencedUrls = (raw: string | null): string[] => {
@@ -3899,6 +3904,59 @@ export class AgentCanvasToolsService {
       shotId: shot.id,
       ...(shot.durationMs !== null ? { durationMs: shot.durationMs } : {}),
     }))
+    // 钉版事实源重锚（spec 2026-12-06-pin-truth-source-reanchor §3）：活数据面推导。
+    // generationRecord(type=video).metadata.referenceImages × 节点版本链锚定；
+    // dimension=引用图片节点 id（行唯一性=引用关系，oracle 同维度唯一约束天然满足）；
+    // materialId 字段=最近一次 completed 生成记录 id（引用关系标识，runtime 仅校验字符串形状）。
+    const videoRecords = await this.prisma.generationRecord.findMany({
+      where: { sessionId: input.sessionId, type: 'video' },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, status: true, metadata: true },
+    })
+    // URL → 唯一归属节点：同一 URL 命中多个节点版本链 ⇒ 跨节点歧义，不给钉版背书（防跨节点误判）。
+    type VersionNodeOwner = { nodeId: string; versionIds: Set<string>; pinnedVersionId?: string }
+    const urlOwner = new Map<string, VersionNodeOwner | null>()
+    const ownerByNodeId = new Map<string, VersionNodeOwner>()
+    for (const vn of versionNodes) {
+      const owner: VersionNodeOwner = { nodeId: vn.nodeId, versionIds: vn.versionIds, pinnedVersionId: vn.pinnedVersionId }
+      ownerByNodeId.set(vn.nodeId, owner)
+      for (const url of vn.urls) {
+        const existing = urlOwner.get(url)
+        if (existing === undefined) urlOwner.set(url, owner)
+        else if (existing !== null && existing.nodeId !== vn.nodeId) urlOwner.set(url, null)
+      }
+    }
+    // 每个被视频生成记录引用的节点一行；accepted=∃completed 记录（唯一生产终态成功值）；
+    // materialId=最近 completed（desc 序首条 completed 即最近），无 completed 时取最近一条且 accepted=false（诚实未验收）。
+    const latestByNode = new Map<string, { recordId: string; accepted: boolean }>()
+    for (const record of videoRecords) {
+      const refs = referencedUrls(record.metadata)
+      const owners = new Set<VersionNodeOwner>()
+      for (const url of refs) {
+        const owner = urlOwner.get(url)
+        if (owner) owners.add(owner) // null（歧义）⇒ 跳过
+      }
+      for (const owner of owners) {
+        const existing = latestByNode.get(owner.nodeId)
+        if (record.status === 'completed') {
+          if (!existing || !existing.accepted) latestByNode.set(owner.nodeId, { recordId: record.id, accepted: true })
+        } else if (!existing) {
+          latestByNode.set(owner.nodeId, { recordId: record.id, accepted: false })
+        }
+      }
+    }
+    for (const [nodeId, latest] of latestByNode) {
+      const owner = ownerByNodeId.get(nodeId)
+      if (!owner) continue
+      authorities.push({
+        dimension: nodeId,
+        materialId: latest.recordId,
+        accepted: latest.accepted,
+        pinned: typeof owner.pinnedVersionId === 'string'
+          && owner.pinnedVersionId.length > 0
+          && owner.versionIds.has(owner.pinnedVersionId),
+      })
+    }
     const pinnedIds = shots
       .map((s) => s.pinnedAssetId)
       .filter((v): v is string => typeof v === 'string' && v.length > 0)

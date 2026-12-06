@@ -11,50 +11,41 @@ function makeCanvas(overrides: {
   versionId?: string
   versions?: Array<{ id: string; url: string }>
   type?: string
+  pinnedVersionId?: string
+  extraNode?: unknown
 } = {}) {
-  return {
-    nodes: [{
-      id: 'image-1',
-      type: overrides.type ?? 'image',
-      position: { x: 0, y: 0 },
-      data: {
-        currentVersionId: overrides.versionId === undefined ? 'ver-2' : overrides.versionId,
-        imageVersions: overrides.versions ?? [
-          { id: 'ver-1', url: 'https://img/old.png' },
-          { id: 'ver-2', url: 'https://img/current.png' },
-        ],
-      },
-    }],
-    edges: [],
-  } as never
+  const nodes: Array<Record<string, unknown>> = [{
+    id: 'image-1',
+    type: overrides.type ?? 'image',
+    position: { x: 0, y: 0 },
+    data: {
+      url: 'https://img/current.png',
+      currentVersionId: overrides.versionId === undefined ? 'ver-2' : overrides.versionId,
+      imageVersions: overrides.versions ?? [
+        { id: 'ver-1', url: 'https://img/old.png' },
+        { id: 'ver-2', url: 'https://img/current.png' },
+      ],
+      ...(overrides.pinnedVersionId !== undefined ? { pinnedVersionId: overrides.pinnedVersionId } : {}),
+    },
+  }]
+  if (overrides.extraNode) nodes.push(overrides.extraNode as Record<string, unknown>)
+  return { nodes, edges: [] } as never
 }
 
 function makeTx(overrides: {
   gate?: unknown
-  materials?: unknown[]
-  updateMany?: ReturnType<typeof vi.fn>
+  update?: ReturnType<typeof vi.fn>
 } = {}) {
-  const updateMany = overrides.updateMany ?? vi.fn(async () => ({ count: 1 }))
+  const update = overrides.update ?? vi.fn(async () => ({}))
   return {
     pendingInterruption: { findFirst: vi.fn(async () => overrides.gate === undefined ? approvedGate : overrides.gate) },
-    material: {
-      findMany: vi.fn(async () => overrides.materials ?? [{
-        id: 'mat-1',
-        status: 'completed',
-        url: null,
-        metadata: JSON.stringify({
-          authority: {
-            face: { level: 'primary', pinnedVersion: 2 },
-            firstFrame: { level: 'fallback' },
-          },
-          referenceImages: ['https://img/current.png'],
-          model: 'model-a',
-          chargedPoints: 7,
-        }),
-      }]),
-      updateMany,
-    },
+    session: { update },
   } as never
+}
+
+function writtenCanvas(update: ReturnType<typeof vi.fn>): { nodes: Array<{ id: string; data: Record<string, unknown> }> } {
+  const [arg] = update.mock.calls[0] as [{ where: { id: string }; data: { canvasData: string } }]
+  return JSON.parse(arg.data.canvasData)
 }
 
 const svc = new PinVersionProjectionService({} as never)
@@ -73,143 +64,93 @@ describe('isPinVersionApproved', () => {
   })
 })
 
-describe('PinVersionProjectionService.projectOnAccepted', () => {
-  it('门未 answered ⇒ 不查询素材、不写', async () => {
-    const tx = makeTx({ gate: { ...approvedGate, status: 'pending' } })
+describe('PinVersionProjectionService.projectOnAccepted（候选 B：画布节点锚）', () => {
+  it('门未 answered ⇒ 不写画布', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ gate: { ...approvedGate, status: 'pending' }, update })
     expect(await svc.projectOnAccepted(tx, 's1', makeCanvas(), ['image-1'])).toBe(false)
-    expect(tx.material.findMany).not.toHaveBeenCalled()
-    expect(tx.material.updateMany).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('currentVersionId 不在该节点版本链内 ⇒ 不写（禁造数）', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const tx = makeTx({ updateMany })
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
     const canvas = makeCanvas({ versionId: 'ver-forged' })
     expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1'])).toBe(false)
-    expect(updateMany).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
   })
 
-  it('合法确认 ⇒ 按 shot.sessionId 反查素材并写入已有维度的 pinnedVersionId，保留历史整数位与其它元数据', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const tx = makeTx({ updateMany })
-    expect(await svc.projectOnAccepted(tx, 's1', makeCanvas(), ['image-1'])).toBe(true)
-    expect(tx.material.findMany).toHaveBeenCalledWith({
-      where: { shot: { sessionId: 's1' } },
-      select: { id: true, status: true, metadata: true, url: true },
+  it('合法确认 ⇒ 画布节点 data.pinnedVersionId 落值，节点其余字段与其它节点原样保留', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
+    const canvas = makeCanvas({
+      extraNode: { id: 'text-1', type: 'text', position: { x: 1, y: 1 }, data: { content: '正文' } },
     })
-    expect(updateMany).toHaveBeenCalledTimes(1)
-    const [arg] = updateMany.mock.calls[0] as [{ where: { id: string; metadata: string }, data: { metadata: string } }]
-    expect(arg.where).toEqual({ id: 'mat-1', metadata: JSON.stringify({
-      authority: {
-        face: { level: 'primary', pinnedVersion: 2 },
-        firstFrame: { level: 'fallback' },
-      },
-      referenceImages: ['https://img/current.png'],
-      model: 'model-a',
-      chargedPoints: 7,
-    }) })
-    const written = JSON.parse(arg.data.metadata)
-    expect(written.authority.face).toEqual({ level: 'primary', pinnedVersion: 2, pinnedVersionId: 'ver-2' })
-    expect(written.authority.firstFrame).toEqual({ level: 'fallback', pinnedVersionId: 'ver-2' })
-    expect(written.authority.scene).toBeUndefined()
-    expect(written.referenceImages).toEqual(['https://img/current.png'])
-    expect(written.model).toBe('model-a')
-    expect(written.chargedPoints).toBe(7)
+    expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1'])).toBe(true)
+    expect(update).toHaveBeenCalledTimes(1)
+    const [arg] = update.mock.calls[0] as [{ where: { id: string }; data: { canvasData: string } }]
+    expect(arg.where).toEqual({ id: 's1' })
+    const written = writtenCanvas(update)
+    const node = written.nodes.find((n) => n.id === 'image-1')!
+    expect(node.data.pinnedVersionId).toBe('ver-2')
+    expect(node.data.currentVersionId).toBe('ver-2')
+    expect(node.data.imageVersions).toHaveLength(2)
+    const text = written.nodes.find((n) => n.id === 'text-1')!
+    expect(text.data).toEqual({ content: '正文' })
   })
 
-  it('幂等：已有非空 pinnedVersionId 不覆盖、不写行', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const tx = makeTx({
-      updateMany,
-      materials: [{
-        id: 'mat-1', status: 'completed', url: null,
-        metadata: JSON.stringify({
-          authority: { face: { level: 'primary', pinnedVersion: 9, pinnedVersionId: 'ver-1' } },
-          referenceImages: ['https://img/current.png'],
-        }),
-      }],
-    })
-    expect(await svc.projectOnAccepted(tx, 's1', makeCanvas(), ['image-1'])).toBe(false)
-    expect(updateMany).not.toHaveBeenCalled()
+  it('latest-wins 幂等：已钉同值 ⇒ no-op 不写', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
+    const canvas = makeCanvas({ pinnedVersionId: 'ver-2' })
+    expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1'])).toBe(false)
+    expect(update).not.toHaveBeenCalled()
   })
 
-  it('非 completed 素材 / URL 不匹配 ⇒ 不写', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const base = {
-      id: 'mat-1', status: 'idle', url: 'https://img/current.png',
-      metadata: JSON.stringify({
-        authority: { face: { level: 'primary' } },
-        referenceImages: ['https://img/current.png'],
-      }),
-    }
-    const tx1 = makeTx({ updateMany, materials: [base] })
-    expect(await svc.projectOnAccepted(tx1, 's1', makeCanvas(), ['image-1'])).toBe(false)
-    const tx2 = makeTx({
-      updateMany,
-      materials: [{ ...base, status: 'completed', metadata: JSON.stringify({
-        authority: { face: { level: 'primary' } },
-        referenceImages: ['https://img/other.png'],
-      }) }],
-    })
-    expect(await svc.projectOnAccepted(tx2, 's1', makeCanvas(), ['image-1'])).toBe(false)
-    expect(updateMany).not.toHaveBeenCalled()
-  })
-
-  it('metadata 非法 JSON ⇒ fail-closed 不写', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const tx = makeTx({ updateMany, materials: [{ id: 'mat-1', status: 'completed', url: null, metadata: '{bad' }] })
-    expect(await svc.projectOnAccepted(tx, 's1', makeCanvas(), ['image-1'])).toBe(false)
-    expect(updateMany).not.toHaveBeenCalled()
-  })
-
-  it('同一素材被两个变更节点以不同版本命中 ⇒ 歧义跳过', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const tx = makeTx({ updateMany })
-    const canvas = {
-      nodes: [
-        makeCanvas().nodes[0],
-        {
-          id: 'image-2', type: 'image', position: { x: 0, y: 0 },
-          data: {
-            currentVersionId: 'ver-1',
-            imageVersions: [{ id: 'ver-1', url: 'https://img/current.png' }],
-          },
-        },
-      ],
-      edges: [],
-    } as never
-    expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1', 'image-2'])).toBe(false)
-    expect(updateMany).not.toHaveBeenCalled()
+  it('latest-wins 覆盖：已钉旧版本 ⇒ 新验收版本覆盖', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
+    const canvas = makeCanvas({ pinnedVersionId: 'ver-1' })
+    expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1'])).toBe(true)
+    const written = writtenCanvas(update)
+    expect(written.nodes.find((n) => n.id === 'image-1')!.data.pinnedVersionId).toBe('ver-2')
   })
 
   it('changedNodeIds 外的节点 / 非 image 节点不参与', async () => {
-    const updateMany = vi.fn(async () => ({ count: 1 }))
-    const tx = makeTx({ updateMany })
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
     expect(await svc.projectOnAccepted(tx, 's1', makeCanvas(), ['image-other'])).toBe(false)
     expect(await svc.projectOnAccepted(tx, 's1', makeCanvas({ type: 'text' }), ['image-1'])).toBe(false)
-    expect(updateMany).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
   })
 
-  it('CAS count=0（读后 metadata 已被并发改动）⇒ 不宣称成功、不覆盖新 metadata', async () => {
-    const originalMetadata = JSON.stringify({
-      authority: { face: { level: 'primary' } },
-      referenceImages: ['https://img/current.png'],
+  it('多变更节点各钉各的版本（节点级锚无跨节点歧义）', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
+    const canvas = makeCanvas({
+      extraNode: {
+        id: 'image-2', type: 'image', position: { x: 0, y: 0 },
+        data: {
+          url: 'https://img/b.png',
+          currentVersionId: 'b-1',
+          imageVersions: [{ id: 'b-1', url: 'https://img/b.png' }],
+        },
+      },
     })
-    let currentMetadata = originalMetadata
-    const updateMany = vi.fn(async ({ where }: { where: { id: string; metadata: string } }) => {
-      // 模拟并发写入：读后 metadata 已变化 ⇒ 带原字符串的 CAS 必然落空
-      currentMetadata = JSON.stringify({ authority: {}, model: 'concurrent' })
-      return { count: where.metadata === currentMetadata ? 1 : 0 }
-    })
-    const tx = makeTx({
-      updateMany,
-      materials: [{ id: 'mat-1', status: 'completed', url: null, metadata: originalMetadata }],
-    })
-    expect(await svc.projectOnAccepted(tx, 's1', makeCanvas(), ['image-1'])).toBe(false)
-    expect(updateMany).toHaveBeenCalledTimes(1)
-    const [arg] = updateMany.mock.calls[0] as [{ where: { id: string; metadata: string }, data: { metadata: string } }]
-    expect(arg.where).toEqual({ id: 'mat-1', metadata: originalMetadata })
-    expect(JSON.parse(arg.data.metadata).authority.face).toEqual({ level: 'primary', pinnedVersionId: 'ver-2' })
-    expect(currentMetadata).not.toContain('pinnedVersionId')
+    expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1', 'image-2'])).toBe(true)
+    const written = writtenCanvas(update)
+    expect(written.nodes.find((n) => n.id === 'image-1')!.data.pinnedVersionId).toBe('ver-2')
+    expect(written.nodes.find((n) => n.id === 'image-2')!.data.pinnedVersionId).toBe('b-1')
+  })
+
+  it('节点 data 缺失/非对象 ⇒ 该节点跳过，不写', async () => {
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ update })
+    const canvas = {
+      nodes: [{ id: 'image-1', type: 'image', position: { x: 0, y: 0 } }],
+      edges: [],
+    } as never
+    expect(await svc.projectOnAccepted(tx, 's1', canvas, ['image-1'])).toBe(false)
+    expect(update).not.toHaveBeenCalled()
   })
 })

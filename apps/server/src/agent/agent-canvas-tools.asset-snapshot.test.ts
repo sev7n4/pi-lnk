@@ -33,17 +33,31 @@ interface FakeShot {
   materials: Array<{ id: string; status: string; metadata: string | null }>
 }
 
-function makeService(canvasNodes: unknown[], shots: FakeShot[], canvasData?: string) {
+interface FakeVideoRecord {
+  id: string
+  status: string
+  metadata: string | null
+  createdAt?: string
+}
+
+function makeService(
+  canvasNodes: unknown[],
+  shots: FakeShot[],
+  canvasData?: string,
+  videoRecords: FakeVideoRecord[] = [],
+) {
   const sessionFindUnique = vi.fn(async () => ({
     id: 's1',
     userId: 'u1',
     canvasData: canvasData ?? JSON.stringify({ nodes: canvasNodes, edges: [] }),
   }))
   const shotFindMany = vi.fn(async () => shots)
+  const generationRecordFindMany = vi.fn(async () => videoRecords)
   const svc = new AgentCanvasToolsService(
     {
       session: { findUnique: sessionFindUnique },
       shot: { findMany: shotFindMany },
+      generationRecord: { findMany: generationRecordFindMany },
     } as unknown as PrismaService,
     {} as never,
     {} as never,
@@ -52,7 +66,7 @@ function makeService(canvasNodes: unknown[], shots: FakeShot[], canvasData?: str
     {} as never,
     {} as never,
   )
-  return { svc, sessionFindUnique, shotFindMany }
+  return { svc, sessionFindUnique, shotFindMany, generationRecordFindMany }
 }
 
 const SNAPSHOT_NODE = { id: 'n1', type: 'text', position: { x: 0, y: 0 } }
@@ -281,6 +295,165 @@ describe('getAssetContractSnapshot 派生口径（裁决四条）', () => {
     expect(shotFindMany).toHaveBeenCalledTimes(1)
     expect(sessionUpdate).not.toHaveBeenCalled()
     expect(shotUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('getAssetContractSnapshot 活面推导（钉版事实源重锚，spec 2026-12-06）', () => {
+  const videoRecordMeta = (referenceImages: string[]) => JSON.stringify({ referenceImages })
+
+  it('无视频生成记录 ⇒ authorities 走 legacy（空数组，不造数）', async () => {
+    const { svc } = makeService([imageVersionNode('v1', 'v2')], [], undefined, [])
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([])
+  })
+
+  it('记录引用节点 + 未钉版 ⇒ 一行 {dimension:节点id, accepted, pinned:false}', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('v1', 'v2')],
+      [],
+      undefined,
+      [{ id: 'rec-1', status: 'completed', metadata: videoRecordMeta(['https://img/v2.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'img-1', materialId: 'rec-1', accepted: true, pinned: false },
+    ])
+  })
+
+  it('节点 data.pinnedVersionId ∈ 版本链 ⇒ pinned:true（oracle 分支可判）', async () => {
+    const node = {
+      ...SNAPSHOT_NODE,
+      id: 'img-1',
+      type: 'image',
+      data: {
+        imageVersions: [{ id: 'v1', url: 'https://img/v1.png' }, { id: 'v2', url: 'https://img/v2.png' }],
+        pinnedVersionId: 'v2',
+      },
+    }
+    const { svc } = makeService(
+      [node],
+      [],
+      undefined,
+      [{ id: 'rec-1', status: 'completed', metadata: videoRecordMeta(['https://img/v2.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'img-1', materialId: 'rec-1', accepted: true, pinned: true },
+    ])
+  })
+
+  it('节点 data.pinnedVersionId 不在版本链 ⇒ pinned:false（禁造数 fail-closed）', async () => {
+    const node = {
+      ...SNAPSHOT_NODE,
+      id: 'img-1',
+      type: 'image',
+      data: {
+        imageVersions: [{ id: 'v1', url: 'https://img/v1.png' }],
+        pinnedVersionId: 'ver-forged',
+      },
+    }
+    const { svc } = makeService(
+      [node],
+      [],
+      undefined,
+      [{ id: 'rec-1', status: 'completed', metadata: videoRecordMeta(['https://img/v1.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'img-1', materialId: 'rec-1', accepted: true, pinned: false },
+    ])
+  })
+
+  it('同节点多条记录：materialId=最近 completed（desc 序首条），更早 completed 不覆盖', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('v1')],
+      [],
+      undefined,
+      [
+        // 模拟 Prisma desc 序返回形状：首条=最近 completed，后续更早 completed 不得覆盖。
+        { id: 'rec-new', status: 'completed', metadata: videoRecordMeta(['https://img/v1.png']) },
+        { id: 'rec-old', status: 'completed', metadata: videoRecordMeta(['https://img/v1.png']) },
+      ],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'img-1', materialId: 'rec-new', accepted: true, pinned: false },
+    ])
+  })
+
+  it('仅 failed/generating 记录 ⇒ accepted:false（诚实未验收）', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('v1')],
+      [],
+      undefined,
+      [{ id: 'rec-fail', status: 'failed', metadata: videoRecordMeta(['https://img/v1.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'img-1', materialId: 'rec-fail', accepted: false, pinned: false },
+    ])
+  })
+
+  it('先失败后成功：accepted 升级为 true 且 materialId 取 completed 记录', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('v1')],
+      [],
+      undefined,
+      [
+        { id: 'rec-fail', status: 'failed', metadata: videoRecordMeta(['https://img/v1.png']) },
+        { id: 'rec-ok', status: 'completed', metadata: videoRecordMeta(['https://img/v1.png']) },
+      ],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'img-1', materialId: 'rec-ok', accepted: true, pinned: false },
+    ])
+  })
+
+  it('同一 URL 命中两个节点版本链 ⇒ 跨节点歧义，不出行（防跨节点误判）', async () => {
+    const nodeA = { ...SNAPSHOT_NODE, id: 'img-a', type: 'image', data: { imageVersions: [{ id: 'v1', url: 'https://img/shared.png' }] } }
+    const nodeB = { ...SNAPSHOT_NODE, id: 'img-b', type: 'image', data: { imageVersions: [{ id: 'v9', url: 'https://img/shared.png' }] } }
+    const { svc } = makeService(
+      [nodeA, nodeB],
+      [],
+      undefined,
+      [{ id: 'rec-1', status: 'completed', metadata: videoRecordMeta(['https://img/shared.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([])
+  })
+
+  it('引用 URL 不属于任何版本链节点（如直接上传图）⇒ 不出行', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('v1')],
+      [],
+      undefined,
+      [{ id: 'rec-1', status: 'completed', metadata: videoRecordMeta(['https://elsewhere/other.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([])
+  })
+
+  it('legacy material 行与活面行共存（material 维度名与节点 id 不碰撞）', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('v1', 'v2')],
+      [{ id: 'shot-1', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm1', status: 'completed', metadata: authorityMeta(2, 'ver-2', ['https://img/ver-2.png']) }] }],
+      undefined,
+      [{ id: 'rec-1', status: 'completed', metadata: videoRecordMeta(['https://img/v2.png']) }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    const dims = r.authorities.map((a: { dimension: string }) => a.dimension).sort()
+    expect(dims).toEqual(['face', 'img-1'])
+  })
+
+  it('查询形状：type=video + sessionId + desc 序', async () => {
+    const { svc, generationRecordFindMany } = makeService([imageVersionNode('v1')], [], undefined, [])
+    await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(generationRecordFindMany).toHaveBeenCalledWith({
+      where: { sessionId: 's1', type: 'video' },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, status: true, metadata: true },
+    })
   })
 })
 

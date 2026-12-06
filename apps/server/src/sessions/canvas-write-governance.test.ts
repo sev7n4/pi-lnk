@@ -37,6 +37,14 @@ const ALLOWLIST: Record<string, { expected: number; reason: string }> = {
     expected: 5,
     reason: 'persist 家族：事务 + stagedActions 409 + applier（C1 之前的既合规范式）',
   },
+  'agent/pin-version-projection.service.ts': {
+    expected: 1,
+    reason:
+      '钉版投影同事务二次写（2026-12-06 重锚 PR #1071）：由 persist 家族主写通道在事务内' +
+      '先行落库（stagedActions 守卫已把关），本写点把节点 data.pinnedVersionId 变更并入同一事务' +
+      '（canvas 即本事务已应用 staged 的最新画布，非事务外 read-modify-write，无丢更新窗口），' +
+      '同刀1 ScriptFreezeProjection 同事务二次写范式（其写 Story 表不在本守卫管辖）',
+  },
   'agent/agent.service.ts': {
     expected: 1,
     reason: 'finalizeTurn rewriteCanvasData 分支：applier op 语义（现无 rewriteCanvasData:true 调用方，保留兜底）',
