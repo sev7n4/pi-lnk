@@ -1,6 +1,6 @@
 # superpowers 文档索引
 
-> 全部 **683 份** spec/plan 的索引。生成于 2026-12-07，判定依据见文末「状态判定规则」。
+> 全部 **684 份** spec/plan 的索引。生成于 2026-12-07，判定依据见文末「状态判定规则」。
 > **文档正文未改动** —— 本索引只做导航与状态标注。
 
 ## 怎么用这份索引
@@ -14,7 +14,7 @@
 | 状态 | 份数 | 含义 |
 |---|---|---|
 | 🟢 living | 208 | 仍在演进，改动前先看这份 |
-| 🔒 frozen | 456 | 内容已定稿或功能已落地，作为历史依据 |
+| 🔒 frozen | 457 | 内容已定稿或功能已落地，作为历史依据 |
 | ⛔ superseded | 19 | 已被后续决策取代，勿再参考 |
 
 ## 主题分布
@@ -23,7 +23,7 @@
 |---|---|---|
 | 其他 | 240 | 55 |
 | 画布工具与交互 | 93 | 44 |
-| 生成管线（图像/视频/3D） | 59 | 10 |
+| 生成管线（图像/视频/3D） | 60 | 10 |
 | 工具与运行时内核 | 55 | 12 |
 | Agent 交互与可见性 | 41 | 18 |
 | 画布产品能力（原子/意图/neowow） | 37 | 9 |
@@ -409,7 +409,7 @@
 
 </details>
 
-### 生成管线（图像/视频/3D）（59 份）
+### 生成管线（图像/视频/3D）（60 份）
 
 <details><summary>🟢 living · 10 份</summary>
 
@@ -426,8 +426,9 @@
 
 </details>
 
-<details><summary>🔒 frozen · 49 份</summary>
+<details><summary>🔒 frozen · 50 份</summary>
 
+- `docs/superpowers/specs/2026-12-07-seedance25-apimart-routing-design.md` ★design
 - `docs/superpowers/specs/2026-12-04-seedance25-tasktype-frontend-design.md` ★design
 - `docs/superpowers/plans/2026-12-04-creative-harness-frameroles-agnes.md`
 - `docs/superpowers/specs/2026-12-04-agnes-ref-media-expansion-design.md` ★design

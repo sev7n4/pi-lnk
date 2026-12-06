@@ -403,7 +403,9 @@ export const STUDIO_MODEL_CATALOG: StudioModelEntry[] = [
   {
     modelKey: 'seedance-2.5',
     displayName: 'Seedance 2.5',
-    gatewayModelId: 'doubao-seedance-2.5',
+    // 2026-12-07：上游（APIMart）实际 wire id（当年预留注释 update when GA id known）。
+    // 火山名称 doubao-seedance-2-5，APIMart 调用须用 seedance-2.5。
+    gatewayModelId: 'seedance-2.5',
     modality: 'video',
     providerBinding: 'gateway-openai-compat',
     params: {
@@ -420,7 +422,9 @@ export const STUDIO_MODEL_CATALOG: StudioModelEntry[] = [
   {
     modelKey: 'seedance-2.5-flash',
     displayName: 'Seedance 2.5 Flash',
-    gatewayModelId: 'doubao-seedance-2.5-flash',
+    // 2026-12-07：上游（APIMart）实际 wire id = 连字符写法（文档明示带点的
+    // seedance-2.5-flash 不被接受）。
+    gatewayModelId: 'seedance-2-5-flash',
     modality: 'video',
     providerBinding: 'gateway-openai-compat',
     params: {

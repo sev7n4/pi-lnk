@@ -332,12 +332,31 @@ describe('种子静态断言（翻译表完整性）', () => {
     expect(apiP!).toBeGreaterThan(0)
   })
 
-  it('apimart 行 capability=image；fal/minimax/stepfun 行通配（legacy 判定器不分模态）', () => {
+  it('apimart 行 capability=image（seedance-2.5 video 行为 2026-12-07 接线例外）；fal/minimax/stepfun 行通配', () => {
     for (const seed of UPSTREAM_ROUTE_SEEDS) {
-      if (seed.upstream === 'apimart') expect(seed.capability, seed.pattern ?? seed.matchType).toBe('image')
+      if (seed.upstream === 'apimart') {
+        if (seed.pattern === 'seedance-2[.-]5') {
+          expect(seed.capability, seed.pattern).toBe('video')
+          expect(seed.priority, 'video 接线行与 image 行优先级域隔离').toBeGreaterThanOrEqual(10)
+        } else {
+          expect(seed.capability, seed.pattern ?? seed.matchType).toBe('image')
+        }
+      }
       if (seed.upstream === 'fal' || seed.upstream === 'minimax' || seed.upstream === 'stepfun') {
         expect(seed.capability, seed.pattern ?? seed.matchType).toBe('*')
       }
+    }
+  })
+
+  it('seedance-2.5 家族视频路由 → apimart（12-07 接线正向断言；model_not_found 缺口修复）', () => {
+    for (const key of ['seedance-2.5', 'seedance-2.5-flash']) {
+      expect(legacyResolveUpstream(key, 'video'), `legacy ${key}@video`).toBe('apimart')
+      expect(resolveUpstreamRoute(UPSTREAM_ROUTE_SEEDS, key, 'video').upstream, `routed ${key}@video`).toBe('apimart')
+    }
+    // 非 video capability 不受影响：仍走链尾 default → agnes_hub
+    for (const cap of ['text', 'image', 'audio'] as const) {
+      expect(resolveUpstreamRoute(UPSTREAM_ROUTE_SEEDS, 'seedance-2.5', cap).upstream, `seedance-2.5@${cap}`).toBe('agnes_hub')
+      expect(legacyResolveUpstream('seedance-2.5', cap), `legacy seedance-2.5@${cap}`).toBe('agnes_hub')
     }
   })
 
