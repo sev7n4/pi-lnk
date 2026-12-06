@@ -1491,9 +1491,25 @@ export function reconcileTimelineInterruption(
       existing.status = target
       changed = true
     }
-    if (isLive && questions.length && (!existing.questions || !existing.questions.length)) {
-      existing.questions = questions
-      changed = true
+    if (isLive && questions.length) {
+      const existingQs = existing.questions ?? []
+      for (let i = 0; i < questions.length; i++) {
+        const incoming = questions[i] as QuestionItem
+        const current = existingQs[i] as QuestionItem | undefined
+        if (current) {
+          // 字段级补全：只补缺失字段，不覆盖已有非空值
+          for (const key of ['intent', 'plan'] as const) {
+            if (current[key] === undefined && incoming[key] !== undefined) {
+              ;(current as Record<string, unknown>)[key] = incoming[key]
+              changed = true
+            }
+          }
+        }
+      }
+      if (!existingQs.length) {
+        existing.questions = questions
+        changed = true
+      }
     }
     return changed
   }

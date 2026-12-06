@@ -1015,4 +1015,27 @@ describe("waiting_user questions 透传（2026-11-30 连接器确认卡）", () 
     } as never);
     expect((out as { data: Record<string, unknown> }).data.questions).toBeUndefined();
   });
+
+  it("waiting_user 事件：questions 白名单透传 intent 与 plan（2026-12-06 刷新恢复徽标）", () => {
+    const out = mapPiEventToUiEvent({
+      type: "waiting_user",
+      ts: 5,
+      data: {
+        status: "waiting",
+        questions: [
+          {
+            id: "plan_confirm",
+            question: "是否按此方案执行",
+            options: [{ label: "开始执行", value: "execute" }],
+            intent: "script_freeze",
+            plan: { summary: "剧本冻结·8集定稿", steps: [{ content: "写入定稿正文" }] },
+          },
+        ],
+      },
+    } as never);
+    expect(out.type).toBe("waiting_user");
+    const data = (out as { data: { questions?: Record<string, unknown>[] } }).data;
+    expect(data.questions?.[0].intent).toBe("script_freeze");
+    expect(data.questions?.[0].plan).toMatchObject({ summary: "剧本冻结·8集定稿" });
+  });
 });

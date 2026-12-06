@@ -154,6 +154,37 @@ describe('reconcileTimelineInterruption · W1c-1（活门重建）', () => {
     expect(reconcileTimelineInterruption(t, liveSummary, NOW)).toBe(false)
     expect((t.parts[0] as any).status).toBe('pending_answer')
   })
+
+  it('W1c-1e: 活门 questions 带 intent/plan ⇒ 已存在的 question part 字段级补全（刷新恢复徽标）', () => {
+    const t = makeTimelineWithQuestion('call-1', 'pending_answer')
+    const withIntent = {
+      ...liveSummary,
+      questions: [{
+        id: 'plan_confirm',
+        question: '是否按此方案执行',
+        options: [{ label: '开始执行', value: 'execute' }],
+        intent: 'script_freeze',
+        plan: { summary: '剧本冻结·8集定稿', steps: [{ content: '写入定稿正文' }] },
+      }],
+    }
+    expect(reconcileTimelineInterruption(t, withIntent, NOW)).toBe(true)
+    const q = (t.parts[0] as any)
+    expect(q.questions[0].intent).toBe('script_freeze')
+    expect(q.questions[0].plan).toMatchObject({ summary: '剧本冻结·8集定稿' })
+  })
+
+  it('W1c-1f: 字段级补全不覆盖已有非空 intent、不改 status', () => {
+    const t = makeTimelineWithQuestion('call-1', 'pending_answer')
+    const q = t.parts[0] as any
+    q.questions = [{ id: 'plan_confirm', question: '旧题面', options: [], intent: 'script_freeze' }]
+    const withOther = {
+      ...liveSummary,
+      questions: [{ id: 'plan_confirm', question: '新题面', options: [], intent: 'script_freeze' }],
+    }
+    expect(reconcileTimelineInterruption(t, withOther, NOW)).toBe(false)
+    expect(q.questions[0].question).toBe('旧题面')
+    expect(q.status).toBe('pending_answer')
+  })
 })
 
 describe('reconcileTimelineInterruption · W1c-2（终态卡）', () => {

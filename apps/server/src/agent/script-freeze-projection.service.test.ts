@@ -149,10 +149,9 @@ describe('ScriptFreezeProjectionService.projectOnTextWrite（语义锚：本次�
     expect(findFirst.mock.calls[0][0].where.threadId).toBe('s1:fork')
   })
 
-  it('无 Story + session 存在 + 有正文 → 自愈建行（userId/title/sessionId）并落锁', async () => {
+  it('无 Story + session 存在 + 有正文 → 自愈建行（userId/title/sessionId）一次带齐锁定三列', async () => {
     const update = vi.fn(async () => ({}))
-    // 真实 Prisma create 返回 lockedVersion: null（schema Int?，DB 默认 NULL）
-    const create = vi.fn(async () => ({ id: 'story-healed', lockedVersion: null }))
+    const create = vi.fn(async () => ({ id: 'story-healed', lockedVersion: 1 }))
     const tx = makeTx({
       gate: approvedGate,
       story: null,
@@ -162,11 +161,15 @@ describe('ScriptFreezeProjectionService.projectOnTextWrite（语义锚：本次�
     })
     expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(true)
     expect(create).toHaveBeenCalledTimes(1)
-    expect(create.mock.calls[0][0]).toEqual({ data: { userId: 'user-1', title: '复测-剧本冻结', sessionId: 's1' } })
-    expect(update.mock.calls[0][0].data.contentHash).toBe(
-      createHash('sha256').update('第一集剧本正文', 'utf8').digest('hex').slice(0, 12),
-    )
-    expect(update.mock.calls[0][0].data.lockedVersion).toBe(1)
+    expect(create.mock.calls[0][0].data).toMatchObject({
+      userId: 'user-1',
+      title: '复测-剧本冻结',
+      sessionId: 's1',
+      contentHash: createHash('sha256').update('第一集剧本正文', 'utf8').digest('hex').slice(0, 12),
+      lockedAt: expect.any(Date),
+      lockedVersion: 1,
+    })
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('门未 approved（带 note）+ session 存在 + 有正文 → 不建行不落锁（门先于自愈）', async () => {
@@ -226,5 +229,27 @@ describe('ScriptFreezeProjectionService.projectOnTextWrite（语义锚：本次�
     expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(false)
     expect(create).not.toHaveBeenCalled()
     expect(update).not.toHaveBeenCalled()
+  })
+
+  it('自愈分支：查无 Story 一次 create 带齐三列，零 update（消除未锁中间态）', async () => {
+    const create = vi.fn(async () => ({ id: 'story-healed', lockedVersion: 1 }))
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ gate: approvedGate, story: null, session: { userId: 'user-1', title: 't' }, create, update })
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(true)
+    expect(create).toHaveBeenCalledTimes(1)
+    const data = create.mock.calls[0]![0].data
+    expect(data).toMatchObject({ userId: 'user-1', title: 't', sessionId: 's1', lockedVersion: 1 })
+    expect(data.contentHash).toBe(createHash('sha256').update('第一集剧本正文', 'utf8').digest('hex').slice(0, 12))
+    expect(data.lockedAt).toBeInstanceOf(Date)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('已有未锁 Story 仍走 update 落锁（旧会话兼容）', async () => {
+    const create = vi.fn(async () => ({}))
+    const update = vi.fn(async () => ({}))
+    const tx = makeTx({ gate: approvedGate, story: { id: 'old', lockedVersion: null }, session: null, create, update })
+    expect(await svc.projectOnTextWrite(tx, 's1', timestampCanvas, ['text-1796474817952-1'])).toBe(true)
+    expect(create).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledTimes(1)
   })
 })
