@@ -224,6 +224,8 @@ export function mapPiEventToUiEvent(event: PiRuntimeEvent): UiEvent | null {
 					question: string;
 					options?: { label: string; value: string }[];
 					multiSelect?: boolean;
+					intent?: "script_freeze";
+					plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[] };
 				}>;
 			};
 			return ui("waiting_user", {
@@ -240,6 +242,8 @@ export function mapPiEventToUiEvent(event: PiRuntimeEvent): UiEvent | null {
 								question: q.question,
 								options: (q.options ?? []).map((o) => ({ label: o.label, value: o.value })),
 								...(q.multiSelect ? { multiSelect: q.multiSelect } : {}),
+								...(q.intent ? { intent: q.intent } : {}),
+								...(q.plan ? { plan: q.plan } : {}),
 							})),
 						}
 					: {}),

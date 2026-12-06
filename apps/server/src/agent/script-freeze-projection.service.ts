@@ -70,6 +70,7 @@ export class ScriptFreezeProjectionService {
       }
       if (!content) return false
 
+      const hash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12)
       let story = await tx.story.findFirst({ where: { sessionId } })
       if (!story) {
         const session = await tx.session.findUnique({
@@ -77,13 +78,20 @@ export class ScriptFreezeProjectionService {
           select: { userId: true, title: true },
         })
         if (!session) return false
-        story = await tx.story.create({
-          data: { userId: session.userId, title: session.title, sessionId },
+        await tx.story.create({
+          data: {
+            userId: session.userId,
+            title: session.title,
+            sessionId,
+            contentHash: hash,
+            lockedAt: new Date(),
+            lockedVersion: 1,
+          },
         })
+        return true
       }
       if (story.lockedVersion !== null) return false
 
-      const hash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12)
       await tx.story.update({
         where: { id: story.id },
         data: { contentHash: hash, lockedAt: new Date(), lockedVersion: 1 },
