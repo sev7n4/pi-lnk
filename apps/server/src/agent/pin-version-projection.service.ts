@@ -9,8 +9,6 @@ export interface PinVersionGateSnapshot {
   answerJson: string | null
 }
 
-const AUTHORITY_DIMENSIONS = ['face', 'firstFrame', 'lastFrame', 'scene', 'prop'] as const
-
 function parseArray(raw: string | null): unknown[] {
   if (!raw) return []
   try {
@@ -48,15 +46,64 @@ export function isPinVersionApproved(gate: PinVersionGateSnapshot): boolean {
 interface VersionAnchor {
   nodeId: string
   versionId: string
-  url: string
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function isPinned(value: unknown): boolean {
-  return typeof value === 'string' && value.trim().length > 0
+/**
+ * 引用钉版写者（spec 2026-12-06-pin-truth-source-reanchor，候选 B：画布节点锚）。
+ *
+ * 判据逻辑与刀2 (#1070) 完全一致：gate（answered + plan_confirm=['execute'] + 无 __note）
+ * + collectAnchors（changedNodeIds ∩ image 节点、currentVersionId ∈ 自身版本链、URL 唯一）。
+ * 写目标从 Material.metadata.authority[dim].pinnedVersionId（死面：Material 无生产者，
+ * 2026-12-06 生产取证）重锚到画布节点 data.pinnedVersionId（latest-wins）。
+ * 并发语义由画布写事务本身串行化承载；同事务二次 session.update 先例 = 刀1 投影同事务写 Story。
+ */
+@Injectable()
+export class PinVersionProjectionService {
+  private readonly logger = new Logger(PinVersionProjectionService.name)
+  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+
+  async projectOnAccepted(tx: Prisma.TransactionClient, sessionId: string, canvas: CanvasData, changedNodeIds: string[]): Promise<boolean> {
+    try {
+      const gate = await tx.pendingInterruption.findFirst({
+        where: { threadId: sessionId, status: 'answered' },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (!gate || !isPinVersionApproved({
+        status: gate.status,
+        questionsJson: gate.questionsJson ?? null,
+        answerJson: gate.answerJson ?? null,
+      })) return false
+
+      // collectAnchors 已查证 versionId ∈ 该节点版本链（fail-closed），锚即合法钉版值。
+      const anchors = collectAnchors(canvas, changedNodeIds)
+      if (anchors.length === 0) return false
+
+      let mutated = 0
+      for (const anchor of anchors) {
+        const node = canvas.nodes.find((n) => n?.id === anchor.nodeId)
+        if (!node || !isObject(node.data)) continue
+        // latest-wins：已钉同值 ⇒ 幂等跳过；已钉旧值 ⇒ 新验收覆盖。
+        if (node.data.pinnedVersionId === anchor.versionId) continue
+        node.data.pinnedVersionId = anchor.versionId
+        mutated++
+      }
+      if (mutated === 0) return false
+
+      // 同事务二次写：canvasData 已在本事务先行落库（persist 主写），此处把钉版变更并入同一事务。
+      await tx.session.update({
+        where: { id: sessionId },
+        data: { canvasData: JSON.stringify(canvas) },
+      })
+      return true
+    } catch (err) {
+      this.logger.warn(`pin_version_projection_failed session=${sessionId}: ${err instanceof Error ? err.message : String(err)}`)
+      return false
+    }
+  }
 }
 
 function collectAnchors(canvas: CanvasData, changedNodeIds: string[]): VersionAnchor[] {
@@ -77,95 +124,7 @@ function collectAnchors(canvas: CanvasData, changedNodeIds: string[]): VersionAn
     if (urls.length === 0) continue
     const uniqueUrls = new Set(urls)
     if (uniqueUrls.size !== 1) continue
-    anchors.push({ nodeId, versionId, url: urls[0] })
+    anchors.push({ nodeId, versionId })
   }
   return anchors
-}
-
-function materialReferences(meta: Record<string, unknown>, url: string): boolean {
-  const refs = meta.referenceImages
-  if (Array.isArray(refs) && refs.some((ref) => typeof ref === 'string' && ref === url)) return true
-  return typeof meta.image === 'string' && meta.image === url
-}
-
-interface PendingWrite {
-  meta: Record<string, unknown>
-  /** 读到的原始 metadata 字符串：写回时必须作为 CAS 前置条件，避免覆盖并发生成回写。 */
-  originalMetadata: string
-  authority: Record<string, unknown>
-  versionId: string
-  dimensions: string[]
-}
-
-@Injectable()
-export class PinVersionProjectionService {
-  private readonly logger = new Logger(PinVersionProjectionService.name)
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
-
-  async projectOnAccepted(tx: Prisma.TransactionClient, sessionId: string, canvas: CanvasData, changedNodeIds: string[]): Promise<boolean> {
-    try {
-      const gate = await tx.pendingInterruption.findFirst({
-        where: { threadId: sessionId, status: 'answered' },
-        orderBy: { createdAt: 'desc' },
-      })
-      if (!gate || !isPinVersionApproved({
-        status: gate.status,
-        questionsJson: gate.questionsJson ?? null,
-        answerJson: gate.answerJson ?? null,
-      })) return false
-
-      const anchors = collectAnchors(canvas, changedNodeIds)
-      if (anchors.length === 0) return false
-
-      const materials = await tx.material.findMany({
-        where: { shot: { sessionId } },
-        select: { id: true, status: true, metadata: true, url: true },
-      })
-      const pending = new Map<string, PendingWrite>()
-      for (const material of materials) {
-        if (material.status !== 'completed' || material.metadata === null) continue
-        const meta = parseObject(material.metadata)
-        if (!meta) {
-          this.logger.warn(`pin_version_projection_invalid_metadata session=${sessionId} material=${material.id}`)
-          continue
-        }
-        const matched = anchors.filter((anchor) => materialReferences(meta, anchor.url))
-        if (matched.length === 0) continue
-        const versionIds = new Set(matched.map((anchor) => anchor.versionId))
-        if (versionIds.size !== 1) continue
-        const authority = meta.authority
-        if (!isObject(authority)) continue
-        const versionId = [...versionIds][0]
-        const dimensions = AUTHORITY_DIMENSIONS.filter((dim) => {
-          const entry = authority[dim]
-          return isObject(entry) && !isPinned(entry.pinnedVersionId)
-        })
-        if (dimensions.length === 0) continue
-        pending.set(material.id, { meta, originalMetadata: material.metadata, authority, versionId, dimensions })
-      }
-      if (pending.size === 0) return false
-
-      for (const [materialId, write] of pending) {
-        const nextAuthority = { ...write.authority }
-        for (const dim of write.dimensions) {
-          const entry = write.authority[dim]
-          if (!isObject(entry) || isPinned(entry.pinnedVersionId)) continue
-          nextAuthority[dim] = { ...entry, pinnedVersionId: write.versionId }
-        }
-        // 条件更新：metadata 若在读后已被生成回调等并发路径改写，count=0 ⇒ 不覆盖、不报成功。
-        const result = await tx.material.updateMany({
-          where: { id: materialId, metadata: write.originalMetadata },
-          data: { metadata: JSON.stringify({ ...write.meta, authority: nextAuthority }) },
-        })
-        if (result?.count !== 1) {
-          this.logger.warn(`pin_version_projection_cas_failed session=${sessionId} material=${materialId} count=${result?.count ?? 'unknown'}`)
-          return false
-        }
-      }
-      return true
-    } catch (err) {
-      this.logger.warn(`pin_version_projection_failed session=${sessionId}: ${err instanceof Error ? err.message : String(err)}`)
-      return false
-    }
-  }
 }
