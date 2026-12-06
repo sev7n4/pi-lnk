@@ -61,9 +61,7 @@ export class ScriptFreezeProjectionService {
         answerJson: gate.answerJson ?? null,
       })) return false
 
-      const story = await tx.story.findFirst({ where: { sessionId } })
-      if (!story || story.lockedVersion !== null) return false
-
+      // 正文提取先于自愈建行，避免 prompt-only / 空白写入造空 Story
       let content = ''
       for (const id of changedNodeIds) {
         const node = canvas.nodes.find((n) => n?.id === id && n.type === 'text')
@@ -71,6 +69,19 @@ export class ScriptFreezeProjectionService {
         if (raw) { content = raw; break }
       }
       if (!content) return false
+
+      let story = await tx.story.findFirst({ where: { sessionId } })
+      if (!story) {
+        const session = await tx.session.findUnique({
+          where: { id: sessionId },
+          select: { userId: true, title: true },
+        })
+        if (!session) return false
+        story = await tx.story.create({
+          data: { userId: session.userId, title: session.title, sessionId },
+        })
+      }
+      if (story.lockedVersion !== null) return false
 
       const hash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12)
       await tx.story.update({
