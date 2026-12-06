@@ -23,6 +23,9 @@ export function judgeIdClosure(input: { registeredIds: readonly string[]; refere
   return { verdict: "pass" };
 }
 
+/** authority 引用判据：pinned 布尔由 authority 组装方给出。新版字符串版本 id 经组装方
+ * 查证在画布版本链内时也会置为 pinned=true；本函数只消费布尔，不解 JSON / 不查链。
+ * 判据逻辑零变化（纯函数与空证据 fail-closed 保持）。 */
 export function judgeAuthorityRef(input: {
   authorities: ReadonlyArray<{ dimension: string; materialId: string; accepted: boolean; pinned: boolean }>;
 }): OracleVerdict {

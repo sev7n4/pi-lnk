@@ -1,6 +1,6 @@
 # superpowers 文档索引
 
-> 全部 **673 份** spec/plan 的索引。生成于 2026-12-05，判定依据见文末「状态判定规则」。
+> 全部 **681 份** spec/plan 的索引。生成于 2026-12-06，判定依据见文末「状态判定规则」。
 > **文档正文未改动** —— 本索引只做导航与状态标注。
 
 ## 怎么用这份索引
@@ -13,15 +13,15 @@
 
 | 状态 | 份数 | 含义 |
 |---|---|---|
-| 🟢 living | 207 | 仍在演进，改动前先看这份 |
-| 🔒 frozen | 447 | 内容已定稿或功能已落地，作为历史依据 |
+| 🟢 living | 208 | 仍在演进，改动前先看这份 |
+| 🔒 frozen | 454 | 内容已定稿或功能已落地，作为历史依据 |
 | ⛔ superseded | 19 | 已被后续决策取代，勿再参考 |
 
 ## 主题分布
 
 | 主题 | 份数 | 其中 living |
 |---|---|---|
-| 其他 | 230 | 54 |
+| 其他 | 238 | 55 |
 | 画布工具与交互 | 93 | 44 |
 | 生成管线（图像/视频/3D） | 59 | 10 |
 | 工具与运行时内核 | 55 | 12 |
@@ -42,10 +42,11 @@
 
 ## 按主题浏览
 
-### 其他（230 份）
+### 其他（238 份）
 
-<details><summary>🟢 living · 54 份</summary>
+<details><summary>🟢 living · 55 份</summary>
 
+- `docs/superpowers/plans/2026-12-06-series-knife2-version-unification.md`
 - `docs/superpowers/specs/2026-12-01-reference-slot-prompt-design.md` ★design
 - `docs/superpowers/specs/2026-11-29-mcp-connector-design.md` ★design
 - `docs/superpowers/plans/2026-11-27-video-timeline-editor-p2-capcut-parity.md`
@@ -103,8 +104,15 @@
 
 </details>
 
-<details><summary>🔒 frozen · 168 份</summary>
+<details><summary>🔒 frozen · 175 份</summary>
 
+- `docs/superpowers/specs/2026-12-06-series-knife2-version-unification-design.md` ★design
+- `docs/superpowers/plans/2026-12-06-script-freeze-story-selfheal.md`
+- `docs/superpowers/specs/2026-12-06-script-freeze-story-selfheal-design.md` ★design
+- `docs/superpowers/plans/2026-12-06-script-freeze-parked-cleanup.md`
+- `docs/superpowers/specs/2026-12-06-script-freeze-parked-cleanup-design.md` ★design
+- `docs/superpowers/plans/2026-12-06-refresh-restore-live-pending-card.md`
+- `docs/superpowers/specs/2026-12-06-refresh-restore-live-pending-card-design.md` ★design
 - `docs/superpowers/plans/2026-12-05-series-git-workflow-knife1-review-loop.md`
 - `docs/superpowers/plans/2026-12-05-script-freeze-trigger-contract.md`
 - `docs/superpowers/specs/2026-12-05-script-freeze-trigger-contract-design.md` ★design

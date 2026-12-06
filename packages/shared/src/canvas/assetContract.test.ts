@@ -43,6 +43,38 @@ describe("MaterialMeta", () => {
     const bad = JSON.stringify({ authority: { face: { level: "best" } } });
     expect(parseMaterialMeta(bad).ok).toBe(false);
   });
+  it("authority.pinnedVersionId：非空字符串版本 id 解析通过", () => {
+    const r = parseMaterialMeta(JSON.stringify({
+      authority: { face: { level: "primary", pinnedVersionId: "ver-uuid" } },
+    }));
+    expect(r).toEqual({
+      ok: true,
+      value: { authority: { face: { level: "primary", pinnedVersionId: "ver-uuid" } } },
+    });
+  });
+  it("authority.pinnedVersionId：空串拒绝并指向该字段", () => {
+    const r = parseMaterialMeta(JSON.stringify({
+      authority: { face: { level: "primary", pinnedVersionId: "" } },
+    }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/^authority\.face\.pinnedVersionId:/);
+  });
+  it("authority.pinnedVersionId：非字符串拒绝并指向该字段", () => {
+    const r = parseMaterialMeta(JSON.stringify({
+      authority: { face: { level: "primary", pinnedVersionId: 123 } },
+    }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/^authority\.face\.pinnedVersionId:/);
+  });
+  it("authority.pinnedVersion：旧 int 钉版仍解析通过（deprecated 不删）", () => {
+    const r = parseMaterialMeta(JSON.stringify({
+      authority: { face: { level: "primary", pinnedVersion: 2 } },
+    }));
+    expect(r).toEqual({
+      ok: true,
+      value: { authority: { face: { level: "primary", pinnedVersion: 2 } } },
+    });
+  });
   it("P1：真实 metadata（诊断键）不再被 strict parser 全盘拒收，且只摘取 authority", () => {
     const real = JSON.stringify({
       model: "agnes-2.5-flash",

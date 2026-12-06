@@ -40,7 +40,10 @@ export function parseAssetNodeData(data: unknown):
 const AUTHORITY_DIMENSIONS = ["face", "firstFrame", "lastFrame", "scene", "prop"] as const;
 const AuthorityEntrySchema = z.object({
   level: z.enum(["primary", "fallback"]),
+  /** @deprecated 历史 int 钉版字段；新写者使用 pinnedVersionId，旧数据继续兼容。 */
   pinnedVersion: z.number().int().positive().optional(),
+  /** 版本 id（字符串）；与历史 pinnedVersion 并存，用于版本统一后的引用钉版。 */
+  pinnedVersionId: z.string().min(1).optional(),
 }).strict();
 
 export const MaterialMetaSchema = z

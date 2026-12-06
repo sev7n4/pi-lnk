@@ -82,6 +82,7 @@ import {
 import { PiRuntimeClient } from './pi-runtime/pi-runtime.client'
 import { GenerationRecoveryService } from './generation-recovery/generation-recovery.service'
 import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
+import { PinVersionProjectionService } from './pin-version-projection.service'
 import { loadReadMediaImage } from './read-media'
 import { loadReadAudio } from './read-audio'
 import { registerVoiceProfile } from './voice-profile-registry'
@@ -1004,6 +1005,9 @@ export class AgentCanvasToolsService {
     @Optional()
     @Inject(ScriptFreezeProjectionService)
     private readonly scriptFreezeProjection?: ScriptFreezeProjectionService,
+    @Optional()
+    @Inject(PinVersionProjectionService)
+    private readonly pinVersionProjection?: PinVersionProjectionService,
   ) {}
 
   /** 运行时惰性解析回注服务（构造环见上）。解析失败 = 未装配 = 不发射（fail-open）。 */
@@ -3775,7 +3779,9 @@ export class AgentCanvasToolsService {
    *       idle|generating|completed|failed|fallback_pending（@lnkpi/shared index.ts），
    *       'completed' 是唯一的生产终态成功值（createFromAgent 缺省、生成成功回调落
    *       'completed'；failed/fallback_pending/error 非验收态，见 material.service.ts）。
-   *     · pinned = entry.pinnedVersion 存在。
+   *     · pinned = 元数据中的新版字符串钉版标识存在，且其值在该素材 metadata
+   *       referenceImages/image 所引用的唯一 image 节点自身 imageVersions[].id 内
+   *       （按节点逐个查证；无法解析引用节点或引用到多个节点 ⇒ fail-closed，历史整数位不满足）。
    *   metadata 解析失败的素材跳过（不产生 authority，裁决口径「未解析 metadata 跳过」）。
    * - durationRows：全部 Shot 输出 {shotId, durationMs}；dialogueChars 无结构化源 ⇒ 缺省
    *   不造数（client 组装边界把缺 dialogueChars 归 missing ⇒ durationBudget oracle
@@ -3786,6 +3792,42 @@ export class AgentCanvasToolsService {
     const session = await this.prisma.session.findUnique({ where: { id: input.sessionId } })
     if (!session) throw new NotFoundException('会话不存在')
     const canvas = parseCanvas(session.canvasData)
+    // 每条 image 节点各存一份版本 id 域：钉版查证必须按素材引用节点定位，禁用会话全集。
+    const versionNodes: Array<{ nodeId: string; versionIds: Set<string>; urls: Set<string> }> = []
+    for (const node of canvas.nodes) {
+      if (node.type !== 'image') continue
+      const data = (node as { data?: unknown }).data
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) continue
+      const rec = data as Record<string, unknown>
+      const versions = rec.imageVersions
+      if (!Array.isArray(versions)) continue
+      const versionIds = new Set<string>()
+      const urls = new Set<string>()
+      for (const version of versions) {
+        if (version === null || typeof version !== 'object') continue
+        const entry = version as { id?: unknown; url?: unknown }
+        if (typeof entry.id === 'string' && entry.id.length > 0) versionIds.add(entry.id)
+        if (typeof entry.url === 'string' && entry.url.length > 0) urls.add(entry.url)
+      }
+      if (typeof rec.url === 'string' && rec.url.length > 0) urls.add(rec.url)
+      if (versionIds.size > 0) versionNodes.push({ nodeId: node.id, versionIds, urls })
+    }
+    // parseMaterialMeta 只保留 authority；引用 URL 必须从原始 metadata 直接读取。
+    const referencedUrls = (raw: string | null): string[] => {
+      if (raw === null) return []
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { return [] }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+      const rec = parsed as Record<string, unknown>
+      const urls: string[] = []
+      if (Array.isArray(rec.referenceImages)) {
+        for (const ref of rec.referenceImages) {
+          if (typeof ref === 'string' && ref.length > 0) urls.push(ref)
+        }
+      }
+      if (typeof rec.image === 'string' && rec.image.length > 0) urls.push(rec.image)
+      return urls
+    }
     const shots = await this.prisma.shot.findMany({
       where: { sessionId: input.sessionId },
       select: {
@@ -3837,12 +3879,18 @@ export class AgentCanvasToolsService {
       for (const material of shot.materials) {
         const meta = parseMaterialMeta(material.metadata)
         if (!meta.ok) continue // 未解析 metadata ⇒ 跳过该素材（不产生 authority）
+        const refs = new Set(referencedUrls(material.metadata))
+        const matchedNodes = refs.size === 0
+          ? []
+          : versionNodes.filter((node) => [...node.urls].some((url) => refs.has(url)))
+        // 引用节点不唯一 / 无法解析 ⇒ 不给钉版背书（防跨节点误判）
+        const pinnedDomain = matchedNodes.length === 1 ? matchedNodes[0].versionIds : new Set<string>()
         for (const [dimension, entry] of Object.entries(meta.value.authority ?? {})) {
           authorities.push({
             dimension,
             materialId: material.id,
             accepted: material.status === 'completed',
-            pinned: entry.pinnedVersion !== undefined,
+            pinned: entry.pinnedVersionId !== undefined && pinnedDomain.has(entry.pinnedVersionId),
           })
         }
       }
@@ -4955,6 +5003,9 @@ export class AgentCanvasToolsService {
       })
       if (this.scriptFreezeProjection && changedNodeIds.length > 0) {
         await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, merged, changedNodeIds)
+      }
+      if (this.pinVersionProjection && changedNodeIds.length > 0) {
+        await this.pinVersionProjection.projectOnAccepted(tx, sessionId, merged, changedNodeIds)
       }
       return merged
     })

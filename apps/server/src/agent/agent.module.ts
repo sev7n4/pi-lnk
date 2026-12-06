@@ -35,6 +35,7 @@ import { SubagentTaskService } from './subagent-task.service'
 import { AutomationModule } from '../automation/automation.module'
 import { SkillsModule } from '../skills/skills.module'
 import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
+import { PinVersionProjectionService } from './pin-version-projection.service'
 
 @Module({
   imports: [
@@ -61,6 +62,7 @@ import { ScriptFreezeProjectionService } from './script-freeze-projection.servic
     SubagentTaskService,
     AgentCanvasToolsService,
     ScriptFreezeProjectionService,
+    PinVersionProjectionService,
     VideoTimelineService,
     AgentInternalGuard,
     WorkflowRecipeService,
