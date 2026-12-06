@@ -19,7 +19,8 @@ import { AgentCanvasToolsService } from './agent-canvas-tools.service'
  * 3. authorities：Material.status ∈ MaterialStatus 闭集（idle|generating|completed|
  *    failed|fallback_pending）——「已验收」映射到唯一生产终态成功值 'completed'
  *    （createFromAgent 缺省值、生成成功回调落值；failed/fallback_pending 非验收）；
- *    pinned = entry.pinnedVersion 存在；未解析 metadata 的素材跳过；
+ *    pinned = 元数据中的新版字符串钉版标识经画布版本链查证通过（历史整数位不构成钉版）；
+ *    未解析 metadata 的素材跳过；
  * 4. durationRows：全部 Shot {shotId, durationMs}；dialogueChars 无结构化源 ⇒ 缺省不造数
  *    （client 组装边界归 missing ⇒ durationBudget fail-closed，dialogue 源留 follow-up）。
  * 测试基建照 agent-canvas-tools.parse-canvas.test.ts（fake PrismaService 直构造 service）。
@@ -55,6 +56,27 @@ function makeService(canvasNodes: unknown[], shots: FakeShot[], canvasData?: str
 }
 
 const SNAPSHOT_NODE = { id: 'n1', type: 'text', position: { x: 0, y: 0 } }
+const imageVersionNode = (...versionIds: string[]) => ({
+  ...SNAPSHOT_NODE,
+  id: 'img-1',
+  type: 'image',
+  data: { imageVersions: versionIds.map((id) => ({ id, url: `https://img/${id}.png` })) },
+})
+const authorityMeta = (
+  pinnedVersion?: number,
+  pinnedVersionId?: string,
+  referenceImages: string[] = ['https://img/ver-live.png'],
+) =>
+  JSON.stringify({
+    authority: {
+      face: {
+        level: 'primary',
+        ...(pinnedVersion !== undefined ? { pinnedVersion } : {}),
+        ...(pinnedVersionId !== undefined ? { pinnedVersionId } : {}),
+      },
+    },
+    referenceImages,
+  })
 
 describe('getAssetContractSnapshot 派生口径（裁决四条）', () => {
   it('① registeredIds：data.assetId 节点计入；混合业务键 data（strict 解析失败）降级直接字段读取仍计入；无 assetId / 无 data 存量节点不计入；字段类型垃圾 ⇒ skippedNodes', async () => {
@@ -93,18 +115,16 @@ describe('getAssetContractSnapshot 派生口径（裁决四条）', () => {
     expect(r.skippedNodes).toBe(1)
   })
 
-  it('③ authorities：accepted 映射 status==="completed"（唯一生产终态成功值），pinned=pinnedVersion 存在；未解析 metadata 跳过；null/空 metadata 无 authority', async () => {
-    const authority = (pinnedVersion?: number) =>
-      JSON.stringify({ authority: { face: { level: 'primary', ...(pinnedVersion !== undefined ? { pinnedVersion } : {}) } } })
+  it('③ authorities：accepted 映射 status==="completed"（唯一生产终态成功值），新版字符串钉版在版本链内才算 pinned；未解析 metadata 跳过；null/空 metadata 无 authority', async () => {
     const { svc } = makeService(
-      [],
+      [imageVersionNode('ver-2', 'ver-3')],
       [
         // 已验收 + 已钉版 ⇒ accepted:true pinned:true
-        { id: 'shot-1', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm1', status: 'completed', metadata: authority(2) }] },
+        { id: 'shot-1', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm1', status: 'completed', metadata: authorityMeta(2, 'ver-2', ['https://img/ver-2.png']) }] },
         // generating（生成中）⇒ accepted:false（同闭集内 failed/fallback_pending 语义相同）
-        { id: 'shot-2', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm2', status: 'generating', metadata: authority(3) }] },
+        { id: 'shot-2', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm2', status: 'generating', metadata: authorityMeta(3, 'ver-3', ['https://img/ver-3.png']) }] },
         // 已验收但未钉版 ⇒ pinned:false
-        { id: 'shot-3', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm3', status: 'completed', metadata: authority() }] },
+        { id: 'shot-3', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm3', status: 'completed', metadata: authorityMeta() }] },
         // 未解析 metadata（非法 JSON）⇒ 整个素材跳过
         { id: 'shot-4', durationMs: null, pinnedAssetId: null, materials: [{ id: 'm4', status: 'completed', metadata: '{not-json' }] },
         // metadata null / 空对象 ⇒ 无 authority 键 ⇒ 不产生条目
@@ -116,6 +136,90 @@ describe('getAssetContractSnapshot 派生口径（裁决四条）', () => {
       { dimension: 'face', materialId: 'm1', accepted: true, pinned: true },
       { dimension: 'face', materialId: 'm2', accepted: false, pinned: true },
       { dimension: 'face', materialId: 'm3', accepted: true, pinned: false },
+    ])
+  })
+
+  it('⑤ 权威条目带合法字符串钉版（id 出现在 image 节点版本链）⇒ authorities[].pinned === true', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('ver-live')],
+      [
+        {
+          id: 'shot-1',
+          durationMs: null,
+          pinnedAssetId: null,
+          materials: [{ id: 'm-valid', status: 'completed', metadata: authorityMeta(undefined, 'ver-live') }],
+        },
+      ],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'face', materialId: 'm-valid', accepted: true, pinned: true },
+    ])
+  })
+
+  it('⑥ 权威条目字符串钉版不在任何节点版本链 ⇒ authorities[].pinned === false（历史整数位不满足）', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('ver-live')],
+      [
+        {
+          id: 'shot-1',
+          durationMs: null,
+          pinnedAssetId: null,
+          materials: [{ id: 'm-unknown', status: 'completed', metadata: authorityMeta(7, 'ver-unknown') }],
+        },
+      ],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'face', materialId: 'm-unknown', accepted: true, pinned: false },
+    ])
+  })
+
+  it('pinned 按素材引用节点查证：同一引用节点版本链内的 id ⇒ true', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('ver-live', 'ver-next')],
+      [{
+        id: 'shot-1', durationMs: null, pinnedAssetId: null,
+        materials: [{ id: 'm-same', status: 'completed', metadata: authorityMeta(undefined, 'ver-next', ['https://img/ver-live.png']) }],
+      }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'face', materialId: 'm-same', accepted: true, pinned: true },
+    ])
+  })
+
+  it('pinned 按素材引用节点查证：id 仅存在于另一节点的版本链 ⇒ false（跨节点误判回归）', async () => {
+    const foreignNode = {
+      ...SNAPSHOT_NODE,
+      id: 'img-2',
+      type: 'image',
+      data: { imageVersions: [{ id: 'ver-foreign', url: 'https://img/ver-foreign.png' }] },
+    }
+    const { svc } = makeService(
+      [imageVersionNode('ver-live'), foreignNode],
+      [{
+        id: 'shot-1', durationMs: null, pinnedAssetId: null,
+        materials: [{ id: 'm-cross', status: 'completed', metadata: authorityMeta(undefined, 'ver-foreign', ['https://img/ver-live.png']) }],
+      }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'face', materialId: 'm-cross', accepted: true, pinned: false },
+    ])
+  })
+
+  it('pinned 按素材引用节点查证：仅有历史整数位（无字符串 pinnedVersionId）⇒ false', async () => {
+    const { svc } = makeService(
+      [imageVersionNode('ver-live')],
+      [{
+        id: 'shot-1', durationMs: null, pinnedAssetId: null,
+        materials: [{ id: 'm-legacy', status: 'completed', metadata: authorityMeta(2, undefined, ['https://img/ver-live.png']) }],
+      }],
+    )
+    const r = await svc.getAssetContractSnapshot({ sessionId: 's1' })
+    expect(r.authorities).toEqual([
+      { dimension: 'face', materialId: 'm-legacy', accepted: true, pinned: false },
     ])
   })
 

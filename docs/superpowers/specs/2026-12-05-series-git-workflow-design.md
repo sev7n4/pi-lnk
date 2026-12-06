@@ -196,6 +196,8 @@
 | **刀 3** | 事实源：扩展 role 枚举、authority 三维生产、`dialogueChars` 派生 | 契约扩展 + 派生逻辑 | **是**（role 枚举扩展） |
 | **刀 4** | 成片：开渲染开关 + 启动 worker + EP01 级成片入口 | 部署形态变更 | **是**（扩容授权） |
 
+> **刀2 状态回填（2026-12-06，仅此一刀）**：刀2 已在本地分支 `feat/series-knife2-version` 完成 T1–T4（版本统一 + 引用钉版写者），**未推 PR / 未合并 / 未部署**；实施契约见 `2026-12-06-series-knife2-version-unification-design.md` 与 `2026-12-06-series-knife2-version-unification.md`。上表保留立项时原文，不回写历史正文。
+
 ### 4.1 刀 1 详细范围（建议优先，唯一不需要拍板即可动的一刀）
 
 - EP 容器：`text` 节点 + 边表达 EP01/EP02，复用 `Story.episodeCount`，**不建 Episode 表**
