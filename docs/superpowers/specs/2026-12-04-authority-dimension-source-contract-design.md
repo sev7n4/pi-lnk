@@ -1,8 +1,8 @@
 # 规格 · 遗留② face/scene/prop 权威维度来源契约
 
-> 日期：2026-12-04 · 类型：docs-only 规格，**停审阅 gate 等拍板**
+> 日期：2026-12-04 · 类型：docs-only 规格
 > 父规格：`2026-12-03-creative-harness-evidence-failclosed-design.md`（方案 B）；配套：`2026-12-04-pinned-version-producer-contract-design.md`（遗留①）
-> 状态：🟢 living（待拍板后出 plan）
+> 状态：✅ closed-by-decision（2026-12-06 拍板候选 C，见 §6；三维维持诚实 fail-closed = 合法终态）
 
 ## 1. 根因（master `5d0baaf0` 取证）
 
@@ -53,3 +53,14 @@
 
 - 本 spec 不实现代码；拍板前三维不派生是**正确行为**。
 - 无论选哪个候选，都禁止从 prompt/label/模型自报派生三维权威（#815 红线，不设例外）。
+
+## 6. 拍板记录（2026-12-06，候选 C）
+
+**裁决：候选 C（维持现状）**。依据 §4 判据「短剧创作线 V1 验收标准不含 face/scene/prop 权威门 ⇒ 选 C 是合法终态而非欠账」，四条证据链全部命中 C：
+
+1. **V1 验收面不含三维权威门**：已采纳并闭环的方案 B / D-1 契约（`2026-12-03-creative-harness-evidence-failclosed-design.md`）明确：身份一致性走生成时条件注入（T 槽 `mergeRefsToPrompt(strategy:'verbatim')` + 具名 ref），L0 只核引用与模板一致性，L1–L4 人工审片；明确「不新增 VLM 硬门、不新增 face embedding」。
+2. **oracle 判据维度无关**：`judgeAuthorityRef`（pi-runtime `asset-oracle.ts`）只消费 authorities 布尔数组；三维不派生即不进数组，门天然只覆盖帧维度，fail-closed 语义诚实。
+3. **前置目的已达成**：本规格停拍板期间发现的 pin 写入链断路（Material 死面）已由钉版事实源重锚刀（PR #1071，master `4b552f20`）根治并生产实锤（正向 pin：节点 `data.pinnedVersionId` 落值 + internal 快照 `pinned:true`）；帧维度钉版全链真实生效，V1 钉版环节闭环。
+4. **第一原则否决 A/B**：A（扩 role 枚举 + UI role 选择器 + 服务端投影）为当前不需要的门增加产品面（枚举语义外扩 + 电商 QA/routing 回归 + 选择器交互成本），重复投入；B 已被 §2 等价物检索判「重复造轮子嫌疑」。
+
+**重触发条件**（C ≠ 砍掉）：若短剧线后续产品决策引入多参考角色一致性验收（V1 之后），再启候选 A；届时三维 authority 存储语义按重锚刀交接结论落**节点锚**（`2026-12-06-pin-truth-source-reanchor-design.md` §3.3：「两刀共享节点锚 + 引用关系推导骨架」），face/scene/prop 声明落点跟画布节点走，不复活 Material 写面。
