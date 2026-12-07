@@ -233,3 +233,44 @@ describe("reconcileAffected", () => {
 		assert.equal(reconcileAffected(undefined, undefined), undefined);
 	});
 });
+
+// ── 刀 2（spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2）─────
+// ⭐ 信号行与闸必须同一口径：propose-gate 已把「无副作用的门禁拒绝」放宽为「拒绝预算内可重提」，
+//    信号行就**不能**再说「不要再次 propose_generation」——否则模型被文案劝退，
+//    即使闸放行也不会重提（生产实证 S1：修好 preset 后重提被劝退 + latch 锁死 ⇒ 节点停在 draft）。
+describe("刀2：propose_generation 信号行按「有无副作用」分流", () => {
+	const proposeSignal = (errorCode: string | undefined, status = "failed") =>
+		appendSignalLine(
+			"propose_generation",
+			"write_light",
+			false,
+			[{ type: "text", text: '{"ok":false}' }],
+			{ ok: false, _signal: { status, retryable: false, errorCode } },
+		);
+
+	it("门禁拒绝（invalid_prompt_preset）→ 提示「修正后可再次 propose_generation」（不是终局劝退）", () => {
+		const out = proposeSignal("invalid_prompt_preset");
+		assert.ok(out, "异常结果必须有 patch");
+		const last = out.content[out.content.length - 1];
+		assert.ok(last.text?.includes("可再次 propose_generation"), `必须允许重提：${last.text}`);
+		assert.ok(!last.text?.includes("不要再次 propose_generation"), `不得劝退重提：${last.text}`);
+	});
+
+	it("门禁拒绝（invalid_ref_slots / ref_upstream_not_ready / missing_refs）→ 同样允许重提", () => {
+		for (const code of ["invalid_ref_slots", "ref_upstream_not_ready", "missing_refs"]) {
+			const out = proposeSignal(code);
+			assert.ok(out, `${code} 必须有 patch`);
+			const last = out!.content[out!.content.length - 1];
+			assert.ok(last.text?.includes("可再次 propose_generation"), `${code} 必须允许重提：${last.text}`);
+		}
+	});
+
+	it("结算类（timeout / 无 errorCode）→ 保留终局引导行（老黄牛护栏不破）", () => {
+		for (const code of ["timeout", undefined]) {
+			const out = proposeSignal(code);
+			assert.ok(out, `${code} 必须有 patch`);
+			const last = out!.content[out!.content.length - 1];
+			assert.ok(last.text?.includes("不要再次 propose_generation"), `${code} 必须终局引导：${last.text}`);
+		}
+	});
+});

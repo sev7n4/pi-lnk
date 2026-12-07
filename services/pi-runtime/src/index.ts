@@ -13,7 +13,7 @@ import { SkillRegistry, approxTokens } from "./skills/registry.js";
 import { buildConnectorTools, resolveToolsWithClient, setConnectorManifests } from "./tools/config.js";
 import { ConnectorGrantCache, bindConnectorGrants } from "./connectors/enabled.js";
 import { setToolVisibility } from "./tools/tiering.js";
-import { GenerationGateStore, checkGenerationGate } from "./gate/generation-gate.js";
+import { GenerationGateStore, checkGenerationGate, GATE_REJECT_ERROR_CODES } from "./gate/generation-gate.js";
 import { clearPlanRunFlag, getToolsetNarrow, isPlanPending } from "./gate/plan-gate.js";
 import { registerPlanGateHooks } from "./gate/plan-gate-wiring.js";
 import { registerPlanDisclosureHook } from "./gate/plan-disclosure-wiring.js";
@@ -197,18 +197,30 @@ const manager = new SessionManager(
 						const confirmed = readBooleanField(event.details, "confirmed", "after_tool.details");
 						// A1（2026-11-02 死循环护栏）：无副作用失败（missing_refs）不锁重提议——
 						// 模型补绑 refs 后必须能在同轮重提议；其余结算一律锁到本 user turn 结束。
+						// 刀 2（spec 2026-12-08 §2.2）：门禁类拒绝（invalid_ref_slots /
+						// missing_object_slot_section / invalid_mode_or_capability /
+						// ref_upstream_not_ready）同样是**无副作用失败**——提议没落盘、节点仍在
+						// draft，没有任何东西被结算。旧语义把它当「结算」⇒ 被拒一次即锁死本轮
+						// （生产事故 S2：上游出图后同轮重提被 latch 拦，节点停在 draft）。
+						// 这里把它标成 rejected：交给 propose-gate 的拒绝预算判定（默认 2 次/轮），
+						// 预算内允许模型自我纠正重提，超预算才拦并要求如实告知用户。
 						let transient = false;
+						let rejected = false;
 						const drec = readRecord(event.details, "after_tool.details");
 						if (drec.ok) {
 							const sig = readRecord(drec.value._signal, "after_tool.details._signal");
 							if (sig.ok) {
 								const ec = readStringField(sig.value, "errorCode", "after_tool.details._signal.errorCode");
-								if (ec.ok && ec.value === "missing_refs") transient = true;
+								if (ec.ok) {
+									if (ec.value === "missing_refs") transient = true;
+									else if (GATE_REJECT_ERROR_CODES.has(ec.value)) rejected = true;
+								}
 							}
 						}
 						gateStore.markProposed(sessionId, nodeId.value, {
 							confirmed: confirmed.ok && confirmed.value,
 							transient,
+							rejected,
 						});
 					}
 				}

@@ -15,6 +15,7 @@
  * _signal 的形态校验复用 Task 1 的 isToolResultSignal（本仓单点，非 vendor）。
  */
 import { isToolResultSignal, type ToolResultSignal } from "./result-signal.js";
+import { GATE_REJECT_ERROR_CODES } from "../gate/generation-gate.js";
 
 /** content 块窄形态（对齐 AgentToolResult["content"] 的文本/图片子集，避免 import vendor 类型）。 */
 export type SignalContentBlock = { type: string; text?: string };
@@ -61,16 +62,39 @@ export function signalFromErrorContent(content: SignalContentBlock[]): ToolResul
 	return undefined;
 }
 
+/**
+ * 无副作用的门禁拒绝码（提议**没落盘**：节点状态未转移、无确认卡、无生成记录）。
+ *
+ * spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2：
+ * 这一类拒绝**不是「结算」**，模型修好节点后可以在同一轮重提（受 propose-gate 的拒绝预算约束）。
+ * ⭐ 信号行与闸必须同一口径（A2 原纪律）：闸已放宽为「预算内可重提」，信号行就**不能**再说
+ * 「不要再次 propose_generation」——否则模型被文案劝退，即使闸放行也不会重提
+ * （生产实证 S1：第一次被 `invalid_prompt_preset` 拒 → 修好 preset 后重提 → 信号行劝退 +
+ *   latch 锁死 ⇒ 节点停在 draft，用户拿不到任何提议卡）。
+ */
+const NO_SIDE_EFFECT_REJECT_CODES: ReadonlySet<string> = new Set([
+	// A1（2026-11-02）既有语义：missing_refs 一直是「无副作用失败」，可同轮重提。
+	"missing_refs",
+	...GATE_REJECT_ERROR_CODES,
+]);
+
 /** 按信号内容组装告警行（15-30 token 预算；自解释——prompt 预算仅剩 3 字符，禁止外加解读规则）。
- *  A2（2026-11-02 死循环护栏 RCA v2 §4-A2）：propose_generation 的非 ok 结算一律替换为
+ *  A2（2026-11-02 死循环护栏 RCA v2 §4-A2）：propose_generation 的**结算类**非 ok 一律替换为
  *  「终局引导」行——旧的「调整参数后重试 / 可退避重试」正是事故循环燃料（模型照办重提议 ×5）。
- *  重提议闸由 propose-gate latch 兜底，信号行与闸必须同一口径：不重试，交还用户。 */
+ *  重提议闸由 propose-gate latch 兜底，信号行与闸必须同一口径：不重试，交还用户。
+ *  ⚠️ 刀 2 例外：**无副作用的门禁拒绝**（NO_SIDE_EFFECT_REJECT_CODES）不是结算，闸已放宽为
+ *  「拒绝预算内可重提」⇒ 这里必须同步改成「修正后可重提」，否则闸放行而模型被文案劝退。 */
 function signalLines(sig: ToolResultSignal, tier: string, extraLine: string | undefined, toolName?: string): string[] {
 	const lines: string[] = [];
 	const tag = `⚠️[${tier}]`;
 	if (sig.status !== "ok") {
 		if (toolName === "propose_generation") {
-			lines.push(`${tag} 提议未获用户确认或未生效：不要再次 propose_generation，结束本轮等待用户指示`);
+			const noSideEffect = sig.errorCode !== undefined && NO_SIDE_EFFECT_REJECT_CODES.has(sig.errorCode);
+			lines.push(
+				noSideEffect
+					? `${tag} 提议未生效（门禁拒绝，无副作用）：按上面给出的原因修正节点内容后，可再次 propose_generation；勿同参反复重提，若提示上游未出图则等上游出图后再提。`
+					: `${tag} 提议未获用户确认或未生效：不要再次 propose_generation，结束本轮等待用户指示`,
+			);
 		} else if (sig.retryable === true) {
 			// §5 三态：确知可重试（vendor 判 429 限流/5xx/timeout 类）→ 退避提示。
 			lines.push(`${tag} ${sig.errorCode ?? "上游请求失败"}：瞬时失败，可退避重试`);

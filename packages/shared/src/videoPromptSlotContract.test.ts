@@ -157,6 +157,45 @@ describe('validateVideoPromptSlotContract', () => {
     expect(validateVideoPromptSlotContract({ prompt, refs: refs() }).ok).toBe(true)
   })
 
+  // spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2
+  it('reports ref_upstream_not_ready when the slot is connected but the upstream is not produced yet', () => {
+    const verdict = validateVideoPromptSlotContract({
+      prompt: '对象引用段\n定帧图(I1)=定帧参考：人物与构图\n镜头：I1 里的角色回头。',
+      refs: [],
+      pendingRefs: [
+        { refKey: 'I1', mediaType: 'image', label: '定帧图', sourceNodeLabel: '定帧图（image-1796-13）' },
+      ],
+    })
+    expect(verdict.ok).toBe(false)
+    expect(verdict.reason).toBe('ref_upstream_not_ready')
+    expect(verdict.message).toContain('上游参考尚未出图')
+    expect(verdict.message).toContain('不要重新连线')
+    // 关键：不能再谎报「本节点当前无绑定 ref，请先在画布连线」
+    expect(verdict.message).not.toContain('请先在画布连线')
+    expect(verdict.analysis.pendingSlots).toEqual(['I1'])
+    expect(verdict.analysis.orphanSlots).toEqual([])
+  })
+
+  it('keeps a truly orphan slot as invalid_ref_slots', () => {
+    const verdict = validateVideoPromptSlotContract({
+      prompt: '对象引用段\n角色A(I1)=身份锚点\n镜头：I2 里的角色回头。',
+      refs: [{ refKey: 'I1', mediaType: 'image', label: '角色A' }],
+    })
+    expect(verdict.reason).toBe('invalid_ref_slots')
+    expect(verdict.analysis.orphanSlots).toEqual(['I2'])
+    expect(verdict.analysis.pendingSlots).toEqual([])
+  })
+
+  it('lists pending refs alongside bound refs when an orphan is reported', () => {
+    const verdict = validateVideoPromptSlotContract({
+      prompt: '对象引用段\n角色A(I1)=身份锚点\n镜头：I9 里的角色回头。',
+      refs: [{ refKey: 'I1', mediaType: 'image', label: '角色A' }],
+      pendingRefs: [{ refKey: 'I2', mediaType: 'image', label: '定帧图' }],
+    })
+    expect(verdict.reason).toBe('invalid_ref_slots')
+    expect(verdict.message).toContain('已连线但上游尚未出图')
+  })
+
   it('does not treat full-width parentheses as canonical slot', () => {
     const verdict = validateVideoPromptSlotContract({
       prompt: '对象引用段\n角色A（I1）=身份锚点\n镜头：角色A（I1）做动作。',

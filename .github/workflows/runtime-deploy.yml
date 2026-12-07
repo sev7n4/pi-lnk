@@ -280,6 +280,7 @@ jobs:
             --set-string env.ASK_USER_BLOCKING=true \
             --set-string env.ASK_USER_TIMEOUT_MS=120000 \
             --set-string env.PI_RUNTIME_QUEUE_FRESHNESS_MS=600000 \
+            --set-string env.PI_RUNTIME_PROPOSE_REJECT_RETRY_BUDGET=2 \
             --set-string env.PI_RUNTIME_DYNAMIC_BUDGET=true \
             --set-string env.PI_RUNTIME_DYNAMIC_BUDGET_TOTAL_CHARS=48000 \
             --set-string env.PI_RUNTIME_DIRECT_IMAGES=true \
@@ -326,6 +327,11 @@ jobs:
           # 沿用历史值或缺键静默回落到代码缺省（23min 陈旧指令被静默消费的根因防线）。
           echo "$ENV_OUT" | grep -qx "PI_RUNTIME_QUEUE_FRESHNESS_MS=600000" \
             || { echo "ERROR: PI_RUNTIME_QUEUE_FRESHNESS_MS 非期望精确值"; exit 1; }
+          # 刀 2 拒绝重提预算（2026-12-08）：--reuse-values 沿用旧 release env，新键不会从
+          # chart 默认值生效 ⇒ 必须精确落地，否则静默回落到代码缺省（虽同为 2，但失去部署面可见性
+          # 与 printenv 断言的锁定能力）；0 = 紧急回滚到「拒绝即锁死」旧语义。
+          echo "$ENV_OUT" | grep -qx "PI_RUNTIME_PROPOSE_REJECT_RETRY_BUDGET=2" \
+            || { echo "ERROR: PI_RUNTIME_PROPOSE_REJECT_RETRY_BUDGET 非期望精确值（应为 2）"; exit 1; }
           # 队列模式（2026-10-02 新增）：--reuse-values 沿用历史 env，本仓历史里没有这两个键，
           # 一旦漏写就静默回落到 vendor 默认 all —— 与「配置写 A 实际跑 B」的旧病同形，必须精确比对。
           echo "$ENV_OUT" | grep -qx "PI_RUNTIME_STEERING_MODE=one-at-a-time" \

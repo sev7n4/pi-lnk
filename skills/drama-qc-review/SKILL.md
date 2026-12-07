@@ -1,6 +1,6 @@
 ---
 name: drama-qc-review
-version: "0.2.1"
+version: "0.3.0"
 description: 短剧/漫剧审片与一致性审计。当用户要求审片、质检、检查角色或风格漂移、跨集一致性核对、交付前复核、找哪几镜要重做，或提到审片、QC、质检报告、一致性、漂移、返工时使用。只做审查与派发修复；不重新生成、不改剧本。
 ---
 
@@ -48,8 +48,17 @@ description: 短剧/漫剧审片与一致性审计。当用户要求审片、质
 | `missing_prompt_preset_marker` | prompt 缺 marker、marker 格式错或与 preset 不一致 | 回 drama-motion-video 按工具返回 blocks 补齐 `[风格=...]` / `[配色=...]` / `[构图=...]` / `[节奏=...]` / `[相机=...]` |
 | `invalid_time_segments` | 长镜头缺时间分段，或时间段断裂/重叠/超界，或短镜写了时间段 | 回 drama-motion-video 按 `duration>=8 && continuousTake=true` 补连续分段；短镜删掉时间段 |
 | `incompatible_preset_combination` | `continuousTake=true` 与快切/交叉剪辑/多景别交替/正反交替冲突 | 回 drama-motion-video 改节奏 preset，或关闭 continuousTake 并拆镜 |
+| `ref_upstream_not_ready` | refKey **已连到本节点**，但上游参考**尚未出图**（连线在、产物没就绪） | 回 drama-motion-video **等上游出图后重提**；**不要重新连线、不要改 refKey** |
 
 L0 只能证明「引用接线、模板结构与 prompt 一致」，不能证明脸没漂移或审美质量；身份 / 光向 / 道具状态仍按 L1–L4 人工审片。
+
+**anchor 覆盖可执行审计（代替「看起来一致」）**：
+
+1. 取角色/场景**基准卡**里的 anchor 短语文本——按**整串**取，不许自己摘词、不许改写；
+2. 取视频节点 `prompt`，按时间分段标记切出**每个 beat** 的正文；
+3. 对每个 anchor 串做**整串连续子串检索**，逐 beat 记 ✓ / ✗（截断成前缀、换同义词、调换语序、改标点都算 ✗）；
+4. 覆盖矩阵写进报告：`anchor 串 × beat`，缺哪一格写清「**第 N 拍 · 缺哪条整串**」；
+5. 任一格缺失 ⇒ 该镜 **REVISE**（不是「建议关注」），派发 drama-motion-video。
 
 **平台读能力**（2026-10-06 起读类工具默认不在工具列表，**开工前先 tool_search 搜「画布」加载**）：概览工具给节点清单；节点详情工具给单节点 data（含 prompt / status / 模型）；布局工具给 **nodes + groups + edges（source/target 节点 id 对）** → **引用关系（哪个分镜挂了哪张资产图）可直接审计**，错连还能用 edge id 走 `remove_edges` 修正；`update_node` 可改标题与模型芯片。
 
@@ -108,6 +117,7 @@ L0 只能证明「引用接线、模板结构与 prompt 一致」，不能证明
 
 - 只审不改；不调用 `run_*`（重跑由对应 skill 在用户确认后进行）
 - 判据必须落到锚点条目；抽样覆盖率必须声明
+- **不虚构确认卡**：报告里写「确认卡已生成 / 待用户确认」前必须先读该节点 `status`；读到 `pending_confirm` 才可写，否则写「提议未生效 + 原因」
 - 不虚构已修复；不替代用户做"能不能上线"的商业决策（给三色结论与依据，不做平台承诺）
 - **成片剪辑、合成、发布不在本 skill 范围**（平台能力缺口）
 
@@ -115,6 +125,7 @@ L0 只能证明「引用接线、模板结构与 prompt 一致」，不能证明
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.3.0** (2026-12-08)：**anchor 覆盖可执行审计 + 确认卡诚实性（B 收口刀 · 刀 1/刀 2 文案侧，流程性变更）**——①新增 **anchor 覆盖可执行审计**五步（基准卡取整串 → 切 beat → 逐 beat 整串连续子串检索 → 覆盖矩阵进报告 → 缺格即 REVISE 并指名第 N 拍）；②L0 机器 reason 表补 `ref_upstream_not_ready`（已连线但上游未出图 ≠ 没连线，派发动作是「等出图后重提」而非「重新连线」）；③规则段补**不虚构确认卡**——宣称前先读节点 `status`，`pending_confirm` 才可写。依据 spec `2026-12-08-bible-knife-anchor-and-refslot-design.md` §2。
 - **0.2.1** (2026-12-01)：**专业模板 L0 映射**——登记 `invalid_prompt_preset` / `missing_prompt_preset_marker` / `invalid_time_segments` / `incompatible_preset_combination` 四类机器硬拒与派发目标；L0 仍不替代审美与人工审片。
 - **0.2.0** (2026-12-01)：**L0 引用槽位契约映射**——登记 `invalid_ref_slots` / `missing_object_slot_section` / `invalid_mode_or_capability` 三类机器硬拒与派发目标；明确 L0 不替代 L1–L4 人工审片。
 - **0.1.2** (2026-10-06)：**点名撤改**（配套 pi-runtime 工具分层：读类诊断工具下沉延迟集）——「平台读能力」段不再写读工具名，改为「先 tool_search 搜『画布』加载」；changelog 里的旧工具名一并改为能力描述，防止模型直调未加载工具。

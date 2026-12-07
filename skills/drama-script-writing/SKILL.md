@@ -1,7 +1,7 @@
 ---
 name: drama-script-writing
-version: "0.3.0"
-description: 短剧/漫剧原创 IP 剧本创作。当用户要求写剧本、短剧脚本、分集大纲、故事梗概、分集梗概、台词、反转设计、钩子设计、把创意改编成短剧，或提到剧本、编剧、脚本、logline、故事线、集数规划时使用。产出文本剧本与大纲（画布文本节点）；分镜拆解与视频提示词不在范围。
+version: "0.4.0"
+description: 短剧/漫剧原创 IP 剧本创作。用户要「做个短剧 / 短片 / 剧情片段 / 写个故事」但没给剧本时**先看本 skill**——负责 logline、故事线、集数规划与台词。也适用于：写剧本、短剧脚本、分集大纲、故事梗概、分集梗概、台词、反转设计、钩子设计、把创意改编成短剧，或提到剧本、编剧、脚本、logline、故事线、集数规划。产出文本剧本与大纲（画布文本节点）；分镜拆解走 drama-storyboard skill，视频提示词走 drama-motion-video skill。
 ---
 
 # 短剧/漫剧原创 IP 剧本创作
@@ -149,6 +149,7 @@ description: 短剧/漫剧原创 IP 剧本创作。当用户要求写剧本、�
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.4.0** (2026-12-08)：**description 补用户入口词（刀 3-lite，文案微调）**——description 头部补「做个短剧 / 短片 / 剧情片段」等**真实用户入口词**并前置「先看本 skill」，让「用户还没给剧本」也能命中本 skill；并把下游 skill 名写清（分镜→drama-storyboard、视频→drama-motion-video）。依据 spec `2026-12-08-bible-knife-anchor-and-refslot-design.md` §1.3 根因 A（真实用户气泡「短剧/短片/剧情片段」匹配不上旧 description ⇒ load_skill 0/6 ⇒ A-1 无载体）与 §2 刀 3-lite。 纯文案，零平台代码。
 - **0.3.0** (2026-12-05)：冻结锚改为「确认后首个非空 text 正文写入」，删除字面种子节点要求（真实会话无此节点，旧契约导致冻结 no-op）；配合确认卡「这是剧本冻结」可见标识。
 - **0.2.0** (2026-12-05)：新增确认①剧本冻结 producer——QA 全 PASS 后 `propose_plan(intent:"script_freeze")` 征确认，execute 且无 note 才写 `text-1.content`；带 note 重提议。明确 `prompt` 是标题、`content` 才是冻结指纹锚。
 - **0.1.1** (2026-09-29)：交接小节扩展为全链路上游（角色 / 场景 / 分镜），补情绪峰值位置交接；边界指向实际存在的 drama-storyboard skill。

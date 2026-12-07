@@ -21,10 +21,16 @@ import type { LnkpiToolContext } from "../tools/types.js";
 import type { Metrics } from "../metrics.js";
 import type { GenerationGateStore } from "./generation-gate.js";
 import type { PendingToolRegistry } from "../pending-registry.js";
-import { proposeGateEnabled } from "../runtime-config.js";
+import { proposeGateEnabled, proposeRejectRetryBudget } from "../runtime-config.js";
 
 /** 拦截原因分类（观测用）。 */
-export type ProposeGateBlockKind = "latch" | "pending" | "in_flight" | "ssot_unavailable";
+export type ProposeGateBlockKind =
+	| "latch"
+	| "pending"
+	| "in_flight"
+	| "ssot_unavailable"
+	/** spec 2026-12-08-bible-knife §2 刀 2：同轮拒绝次数超预算（老黄牛护栏仍生效）。 */
+	| "reject_budget";
 
 /** 有活跃生成语义的节点状态（与 Nest markProposeGeneration 的 B1 守卫同词表）。 */
 const IN_FLIGHT_STATUSES = new Set(["generating", "fallback_pending"]);
@@ -51,12 +57,27 @@ function isNotFound(err: unknown): boolean {
 	return err instanceof Error && /\bhttp 404\b/.test(err.message);
 }
 
+/** 同轮拒绝次数是否已超预算（观测用：区分「已结算锁」与「拒绝预算用尽」）。 */
+function isRejectBudgetExhausted(
+	store: Pick<GenerationGateStore, "shouldBlockRePropose"> & {
+		rejectCount?: (sessionId: string, nodeId: string) => number;
+	},
+	sessionId: string,
+	nodeId: string,
+	budget: number,
+): boolean {
+	const count = store.rejectCount?.(sessionId, nodeId) ?? 0;
+	return count > budget;
+}
+
 /**
  * 纯函数裁决（便于单测）：propose_generation 的三臂单飞校验。
  * 非 propose 工具 / 缺 node_id → 放行（schema 层拦）。SSOT 查询失败非 404 → fail-closed。
  */
 export async function checkProposeGate(
-	store: Pick<GenerationGateStore, "shouldBlockRePropose">,
+	store: Pick<GenerationGateStore, "shouldBlockRePropose"> & {
+		rejectCount?: (sessionId: string, nodeId: string) => number;
+	},
 	registry: Pick<PendingToolRegistry, "hasPendingForNode">,
 	client: ProposeGateClient,
 	sessionId: string,
@@ -67,12 +88,18 @@ export async function checkProposeGate(
 	if (toolName !== "propose_generation") return { allowed: true };
 	const nodeId = typeof args.node_id === "string" ? args.node_id : "";
 	if (!nodeId) return { allowed: true }; // 工具 schema 校验负责
-	// ① latch：本 turn 已结算过一次（confirmed/timeout/rejected 等一切有副作用结算）
-	if (store.shouldBlockRePropose(sessionId, nodeId)) {
+	// ① latch：本 turn 已结算过一次（confirmed/timeout 等有副作用结算）。
+	//    「被门禁拒绝」不算结算——模型修好节点（例：上游参考出图后）必须能在同轮重提，
+	//    否则用户永远拿不到提议卡（spec 2026-12-08-bible-knife §2 刀 2）。
+	const rejectBudget = proposeRejectRetryBudget();
+	if (store.shouldBlockRePropose(sessionId, nodeId, rejectBudget)) {
+		const overBudget = rejectBudget > 0 && isRejectBudgetExhausted(store, sessionId, nodeId, rejectBudget);
 		return {
 			allowed: false,
-			kind: "latch",
-			reason: `节点 ${nodeId} 本轮已提议过并已结算。不要再次 propose_generation：等待用户在提议卡上操作、在画布上操作或回复新消息；需要修改参数时，等用户下一条消息后再提议。`,
+			kind: overBudget ? "reject_budget" : "latch",
+			reason: overBudget
+				? `节点 ${nodeId} 本轮已被门禁拒绝 ${rejectBudget} 次以上，停止重试 propose_generation：结束本轮并把拒绝原因如实告诉用户，等用户下一条消息后再提议。`
+				: `节点 ${nodeId} 本轮已提议过并已结算。不要再次 propose_generation：等待用户在提议卡上操作、在画布上操作或回复新消息；需要修改参数时，等用户下一条消息后再提议。`,
 		};
 	}
 	// ② 在途：同节点已有未结算的阻塞提议（防御 ① 覆盖不到的 settle 前窗口与跨 run 竞态）
@@ -112,7 +139,9 @@ export function registerProposeGateHooks(
 	opts: {
 		/** pi 会话键（latch 键域，与 index.ts after_tool 的 gateStore.markProposed 同域）。 */
 		sessionKey: string;
-		store: Pick<GenerationGateStore, "shouldBlockRePropose">;
+		store: Pick<GenerationGateStore, "shouldBlockRePropose"> & {
+			rejectCount?: (sessionId: string, nodeId: string) => number;
+		};
 		registry: Pick<PendingToolRegistry, "hasPendingForNode">;
 		client: ProposeGateClient;
 		/** 键域解析器：canvasSessionId 每轮可能自愈（doCreate），钩子内必须现算。 */

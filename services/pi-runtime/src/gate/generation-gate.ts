@@ -7,7 +7,7 @@
 export class GenerationGateStore {
 	private readonly proposals = new Map<
 		string,
-		Map<string, { turn: number; confirmed: boolean; transient?: boolean }>
+		Map<string, { turn: number; confirmed: boolean; transient?: boolean; rejected?: boolean; rejects?: number }>
 	>();
 	private readonly turns = new Map<string, number>();
 	private readonly runs = new Map<string, Map<string, number>>(); // 会话 → 节点 → 已放行 run 次数（V-γ）
@@ -18,11 +18,21 @@ export class GenerationGateStore {
 	markProposed(
 		sessionId: string,
 		nodeId: string,
-		opts: { confirmed?: boolean; transient?: boolean } = {},
+		opts: { confirmed?: boolean; transient?: boolean; rejected?: boolean } = {},
 	): void {
 		const turn = this.turns.get(sessionId) ?? 0;
-		const map = this.proposals.get(sessionId) ?? new Map<string, { turn: number; confirmed: boolean; transient?: boolean }>();
-		map.set(nodeId, { turn, confirmed: opts.confirmed === true, transient: opts.transient === true });
+		const map = this.proposals.get(sessionId) ?? new Map<string, { turn: number; confirmed: boolean; transient?: boolean; rejected?: boolean; rejects?: number }>();
+		// 拒绝计数按 turn 累计（同一轮内连续被门禁拒绝的次数），跨轮清零。
+		const prev = map.get(nodeId);
+		const prevRejects = prev && prev.turn === turn ? prev.rejects ?? 0 : 0;
+		const rejects = opts.rejected ? prevRejects + 1 : 0;
+		map.set(nodeId, {
+			turn,
+			confirmed: opts.confirmed === true,
+			transient: opts.transient === true,
+			rejected: opts.rejected === true,
+			rejects,
+		});
 		this.proposals.set(sessionId, map);
 	}
 
@@ -46,10 +56,24 @@ export class GenerationGateStore {
 	 * 文案诱导），每次阻塞 5min 直到超时，run 永不结束。fail-closed：宁可误拦（用户下一条
 	 * 消息即解锁），绝不放行第二次同节点提议。
 	 */
-	shouldBlockRePropose(sessionId: string, nodeId: string): boolean {
+	shouldBlockRePropose(sessionId: string, nodeId: string, rejectBudget = 0): boolean {
 		const turn = this.turns.get(sessionId) ?? 0;
 		const rec = this.proposals.get(sessionId)?.get(nodeId);
-		return !!rec && rec.turn === turn && !rec.transient;
+		if (!rec || rec.turn !== turn) return false;
+		// spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2：
+		// **被门禁拒绝（无副作用）不锁死本轮**——旧口径把「拒绝」也算「结算」，
+		// 于是模型修好节点（如上游参考出图后）也无法在同一轮重提，节点永远停在 draft。
+		// 护栏不破：同一轮内拒绝次数超预算（默认 2）即重新锁死（老黄牛死循环防线）。
+		if (rec.rejected) return (rec.rejects ?? 0) > rejectBudget;
+		return !rec.transient;
+	}
+
+	/** 本轮该节点被门禁拒绝的次数（观测用；spec 2026-12-08-bible-knife §2 刀 2）。 */
+	rejectCount(sessionId: string, nodeId: string): number {
+		const turn = this.turns.get(sessionId) ?? 0;
+		const rec = this.proposals.get(sessionId)?.get(nodeId);
+		if (!rec || rec.turn !== turn) return 0;
+		return rec.rejects ?? 0;
 	}
 
 	/** V-γ：该会话该节点已放行的 run 次数（0/1/2）。 */
@@ -85,6 +109,32 @@ export const GATED_TOOLS: ReadonlySet<string> = new Set([
 	// 被删历史（2026-10-17 prompt 节点下线）："run_prompt_generation" 曾在本门禁集合。
 	"run_audio_generation",
 	"video_timeline_render",
+]);
+
+/**
+ * 门禁类拒绝码白名单（spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2）。
+ *
+ * 语义：这些 errorCode 全部代表「**提议没落盘、无任何副作用**」——节点状态未转移、
+ * 没有确认卡、没有生成记录。旧口径把它们当「结算」⇒ 被拒一次即锁死本轮（生产事故 S2：
+ * 上游参考出图后，同一轮重提被 latch 拦下，节点永远停在 draft，模型却宣称「确认卡已挂上」）。
+ *
+ * 修法：标记为 rejected ⇒ 本轮内允许模型自我纠正重提，但受**拒绝预算**约束
+ * （默认 2 次/轮，见 runtime-config.proposeRejectRetryBudget），超预算才重新锁死，
+ * 老黄牛死循环护栏不被打破。
+ *
+ * ⭐ 白名单而非黑名单：新增拒绝码默认**不**进白名单（保守＝维持旧锁死语义），
+ * 避免漏登记导致护栏失效。
+ */
+export const GATE_REJECT_ERROR_CODES: ReadonlySet<string> = new Set([
+	"invalid_ref_slots",
+	"missing_object_slot_section",
+	"invalid_mode_or_capability",
+	"invalid_prompt_preset",
+	"missing_prompt_preset_marker",
+	"invalid_time_segments",
+	"incompatible_preset_combination",
+	// spec 2026-12-08 §2 刀 2 新增：连线在，但上游参考尚未出图（无副作用，可重提）。
+	"ref_upstream_not_ready",
 ]);
 
 export interface GateCheckResult {

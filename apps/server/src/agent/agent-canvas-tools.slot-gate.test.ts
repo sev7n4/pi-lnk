@@ -192,4 +192,67 @@ describe('AgentCanvasToolsService video slot QA gate', () => {
     const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
     expect('summary' in result).toBe(true)
   })
+
+  // ── 刀 2（spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2）────────
+  // 根因：上游图在 generating 期间没有 url ⇒ 旧口径把整条 ref 丢掉 ⇒ 门禁报
+  // 「本节点当前无绑定 ref，请先在画布连线」——**与事实相反**（连线一直都在）。
+
+  const pendingUpstreamCanvas = (prompt: string) => {
+    canvas = {
+      nodes: [
+        {
+          id: 'image-1',
+          type: 'image',
+          position: { x: 0, y: 0 },
+          // ⭐ 没有 url ⇒ 上游未就绪（generating 中）
+          data: { status: 'generating', title: '定帧图' },
+        },
+        {
+          id: 'video-1',
+          type: 'video',
+          position: { x: 0, y: 0 },
+          data: { prompt, status: 'draft' },
+        },
+      ],
+      edges: [{ id: 'edge-1', source: 'image-1', target: 'video-1' }],
+    } as unknown as CanvasData
+  }
+
+  it('刀2：连线在 + 上游未出图 → reason=ref_upstream_not_ready，且消息**不含**「请先在画布连线」', async () => {
+    pendingUpstreamCanvas('对象引用段\n角色A(I1)=身份锚点\n镜头：I1 做动作。')
+    const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
+    expect(result).toMatchObject({ confirmed: false, reason: 'ref_upstream_not_ready' })
+    const message = 'message' in result ? String(result.message) : ''
+    expect(message).not.toContain('请先在画布连线')
+    expect(message).toContain('上游参考尚未出图')
+    // 节点不得发生状态转移（fail-closed 不变：上游未就绪仍不许出片）
+    expect(canvas.nodes[1]?.data?.status).toBe('draft')
+  })
+
+  it('刀2：真孤儿（既不在 refs 也不在 pending）仍返回 invalid_ref_slots（不得被 pending 分支吞掉）', async () => {
+    pendingUpstreamCanvas('对象引用段\n角色A(I9)=身份锚点\n镜头：I9 做动作。')
+    const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
+    expect(result).toMatchObject({ confirmed: false, reason: 'invalid_ref_slots' })
+  })
+
+  it('刀2：拒绝时回传 nodeStatus / pendingConfirmExists（模型据此如实汇报，不许宣称「确认卡已挂」）', async () => {
+    pendingUpstreamCanvas('对象引用段\n角色A(I1)=身份锚点\n镜头：I1 做动作。')
+    const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
+    expect(result).toMatchObject({
+      confirmed: false,
+      nodeStatus: 'draft',
+      pendingConfirmExists: false,
+    })
+  })
+
+  it('刀2：节点确实处于 pending_confirm 时，pendingConfirmExists=true（不谎报「没有卡」）', async () => {
+    pendingUpstreamCanvas('对象引用段\n角色A(I1)=身份锚点\n镜头：I1 做动作。')
+    canvas.nodes[1]!.data.status = 'pending_confirm'
+    const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
+    expect(result).toMatchObject({
+      confirmed: false,
+      nodeStatus: 'pending_confirm',
+      pendingConfirmExists: true,
+    })
+  })
 })

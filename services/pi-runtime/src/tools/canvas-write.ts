@@ -553,7 +553,15 @@ export function createCanvasWriteTools(
 			// confirmed === false——生产实证（EP 会话 cmx4a7qh，2026-12-02）：旧代码只认
 			// reason==='missing_refs'，其余门禁短路（missing_object_slot_section 等）漏进
 			// 4 秒阻塞确认窗 → waiting_user 卡照发 → 轮询见 draft×2 → 误判「用户取消」。
-			const gate = (base ?? null) as { confirmed?: unknown; reason?: unknown; message?: unknown } | null;
+			const gate = (base ?? null) as {
+				confirmed?: unknown
+				reason?: unknown
+				message?: unknown
+				/** spec 2026-12-08-bible-knife §2 刀 2：拒绝时的节点真实状态（Nest 侧回传）。 */
+				nodeStatus?: unknown
+				/** spec 2026-12-08-bible-knife §2 刀 2：是否真的存在待确认卡（Nest 侧回传）。 */
+				pendingConfirmExists?: unknown
+			} | null;
 			if (gate && gate.confirmed === false) {
 				const reason =
 					typeof gate.reason === "string" && gate.reason ? gate.reason : "gate_rejected";
@@ -589,16 +597,40 @@ export function createCanvasWriteTools(
 					typeof gate.message === "string" && gate.message
 						? gate.message
 						: "生成门禁拒绝了本次提议（prompt/参考不满足契约），未向用户弹出确认卡；请按上述原因修正节点内容后重试 propose_generation。";
+				// spec 2026-12-08-bible-knife §2 刀 2（根因 D「虚假承诺」）：
+				// 生产实证 S2——提议被门禁拒绝、节点仍是 draft、**没有任何确认卡**，
+				// 但模型仍对用户宣称「生成确认卡此刻挂在画布上」。
+				// 修法：把**服务端事实**（节点真实状态 + 是否真有 pending_confirm）原样透传，
+				// 并在工具结果里明写「没有确认卡」——模型据此如实汇报，
+				// 而不是凭空宣称（虚构承诺 = 用户侧最严重的失败形态）。
+				const nodeStatus =
+					typeof gate.nodeStatus === "string" && gate.nodeStatus ? gate.nodeStatus : undefined;
+				const pendingConfirmExists = gate.pendingConfirmExists === true;
+				const facts = {
+					nodeStatus: nodeStatus ?? "unknown",
+					pendingConfirmExists,
+				};
+				const honestyNote = pendingConfirmExists
+					? `画布上存在待确认卡（nodeStatus=${facts.nodeStatus}）。`
+					: `本次提议**未生效**：画布上**没有**待确认卡（nodeStatus=${facts.nodeStatus}）。请如实告诉用户「提议未生效 + 原因 + 下一步」，禁止宣称确认卡已挂上、禁止宣称已生成。`;
 				return {
 					content: [
 						{
 							type: "text",
-							text: JSON.stringify({ ok: false, confirmed: false, reason, message: gateMessage }),
+							text: JSON.stringify({
+								ok: false,
+								confirmed: false,
+								reason,
+								message: gateMessage,
+								...facts,
+								note: honestyNote,
+							}),
 						},
 					],
 					details: {
 						ok: false,
 						confirmed: false,
+						...facts,
 						_signal: { status: "failed", retryable: false, errorCode: reason },
 					},
 				};
