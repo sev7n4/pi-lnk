@@ -23,6 +23,7 @@
     "verify-reference-slot-docs": "npx tsx scripts/verify-reference-slot-docs.ts",
     "verify-video-prompt-preset-docs": "npx tsx scripts/verify-video-prompt-preset-docs.ts",
     "verify-drama-shot-duration-docs": "npx tsx scripts/verify-drama-shot-duration-docs.ts",
+    "verify-drama-b-docs": "npx tsx scripts/verify-drama-b-docs.ts",
     "verify-claims": "npx tsx scripts/verify-claims.ts",
     "verify-links": "npx tsx scripts/verify-links.ts",
     "verify-thread-unify": "npx tsx apps/server/verify-thread-unify.ts",

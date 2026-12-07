@@ -1,6 +1,6 @@
 ---
 name: drama-audio-design
-version: "0.3.0"
+version: "0.4.0"
 description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白、台词念白、选声线、调情绪或语速、做音效与配乐、音画对齐、设计静默点、克隆或设计专属音色、对生成音频做转写回读 QC 时使用。覆盖 run_audio_generation 的三类能力：voice 配音朗读、design 多角色台词+音效+氛围、music 配乐/BGM，以及本地声纹引擎的音色克隆/设计与音频转写。
 ---
 
@@ -49,6 +49,7 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
    - 主角 / 主要配角各占一个 voice，**同一角色全剧同一 voice**
    - 旁白统一用 `narrator`；旁白与角色对白不要用同一 voice
    - 角色声音气质与角色定位一致（从角色 bible 的性格取：毒舌老板娘 ≠ 女声·温柔）
+   - **角色→音色绑定登记进角色 bible**：多角色台词（`kind="design"`）要建「角色 → voice / profile_id」表，一个角色一个 id、全剧复用；专属音色用下面的克隆/设计工具产 `profile_id` 后登记（用前 `tool_search` 搜「音色」激活，勿直呼其名）。**定妆图只管身份外观、音色只管声音，两者解耦**——图进视频节点的参考图（见 `drama-motion-video` 的多模态参考），声进本 skill 的 `roles`，不要指望「用视频全能参考生成一段视频」产出可复用音色（视频产物是文件，不是音色 id，此为能力错配）
 4. **情绪映射**（剧本情绪 → 4 档 + 参数微调）：
 
 | 剧本情绪 | emotion | speed | pitch |
@@ -81,8 +82,8 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 - **Gate 1 台词保真**：TTS 文本与剧本台词**逐字一致**（未改写、未擅加语气词解释性内容）
 - **Gate 2 情绪一致**：emotion 档位与剧本情绪峰值一致；同一场情绪不来回跳档
 - **Gate 3 时长匹配**：语速 × 字数 ≤ 镜头时长格；无溢出、无硬挤
-- **Gate 4 声线一致**：同角色全剧同一 voice；旁白独立；无两角色共用一声线
-- **Gate 5 不重复出声**：`generateAudio` 与 `voice` 二选一的决策被遵守，无双重人声
+- **Gate 4 声线一致**：同角色全剧同一 voice（或同一 `profile_id`）；旁白独立；无两角色共用一声线；角色 bible 的「角色→音色」表与 `kind="design"` 的 `roles` 一致
+- **Gate 5 不重复出声**：视频 `generateAudio=false` 与本 skill 的 TTS 二选一决策被遵守，无双重人声；定妆图仅作视频参考图，未被冒充为音色来源
 - **Gate 6 静默有效**：关键静默点已标注且未被 BGM 覆盖
 - **Gate 7 分类正确**：每次 `run_audio_generation` 的 `kind` 与用户诉求一致（要 BGM 却落 `voice` 即 FAIL）；该 `kind` 模型不可用时如实说明、无静默换分类
 
@@ -143,6 +144,7 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.4.0** (2026-12-07)：**多角色换声绑定（B-2 推荐方案，流程性变更）**——流程步骤 3 与 Gate 4/5 明确「角色→voice/profile_id 绑定登记进角色 bible」、`kind="design"` 的 `roles` 全剧复用、定妆图只管外观与音色解耦、视频 `generateAudio=false` 二选一；明确否决「用视频全能参考生成视频来造音色库」（视频产物是文件不是音色 id，能力错配）。音色库用既有 clone/design（产 `profile_id`，tool_search 搜「音色」激活，正文不点名延迟工具）。决策见 spec 2026-12-07-multi-role-voice-design.md。
 - **0.3.0** (2026-11-24)：**本地声纹引擎接入**（VoiceStudio P2，spec 2026-11-24-voicestudio-p1p2-implementation-spec.md §5）——新增「克隆与设计声线」「转写回读 QC」两节：克隆（合规三件套：仅自有参考音频 + 声音权利确认 + AI 水印/来源标记；落库名 `lnk-<用户>-` 前缀）、设计（属性词表 + unmatched 如实转达）、转写（Gate 1 台词保真的回读核对手段）。四件工具全在**延迟集**，激活方式 = `tool_search` 搜「音色」/「转写」——**正文刻意不出现工具名字面量**（verify-tool-tiering A1 红线：skill 点名延迟工具 = 模型直调吃 vendor unavailable）。克隆音色的 `profile_id` 作为 `run_audio_generation` 的 `voice` 参数使用（VS OpenAI 兼容层按精确 id 解析，spec §5.2）。
 - **0.2.0** (2026-10-07)：**音频三分类能力统一**（配套 `run_audio_generation` 扩 `kind` 与内联参数）——删除「音乐/音效生成不在范围」类声明，能力边界表改按 `kind`（`voice` / `design` / `music`）列出并标注各自的传参；说明单第 9 步改为区分「已生成」与「需人工补做」；新增 Gate 7 分类正确性与两条踩坑；混音仍不在范围。规则侧同步：prompt 规则 23 由「只做配音」改为按 `kind` 描述三类。
 - **0.1.2** (2026-10-06)：**点名撤改**（配套读类工具下沉延迟集）——「ref 须来自模型选项列表工具」不再写工具名，改为「先 tool_search 搜『模型』加载」。

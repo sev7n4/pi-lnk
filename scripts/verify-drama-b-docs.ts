@@ -1,0 +1,61 @@
+import { readFileSync } from 'node:fs'
+
+/**
+ * B 项 skill 文案纪律契约（B-1 多 beat 长镜头 + B-2 多角色换声，2026-12-07）。
+ *
+ * 守住两组不变量（规格）：
+ *   B-1 docs/superpowers/specs/2026-12-07-multi-beat-long-shot-design.md §4 阶段一：
+ *     - 长镜头分段变体 = motion 提示词变体（非新工具、不点名延迟工具），默认一镜一信息点，
+ *       受 duration.max 约束，seedance 分段语义待真实出片 QC 不臆断；
+ *     - storyboard 静帧阶段回指「不写分段」。
+ *   B-2 docs/superpowers/specs/2026-12-07-multi-role-voice-design.md §5：
+ *     - 角色→voice/profile_id 绑定登记进角色 bible，定妆图与音色解耦，
+ *       视频 generateAudio=false 二选一，否决「视频造音色库」能力错配。
+ *
+ * 模式复用 verify-drama-shot-duration-docs.ts / verify-video-prompt-preset-docs.ts（轻量 readFileSync + includes）。
+ * A1 红线：脚本本身只查 skill 正文含「tool_search 搜法、不点名延迟工具」的措辞，不引入延迟工具名字面量到 skill。
+ */
+const root = process.cwd()
+const checks: Array<[string, string[]]> = [
+  [
+    'skills/drama-motion-video/SKILL.md',
+    [
+      '长镜头分段变体',
+      '默认仍是「一镜一信息点」',
+      'duration.max',
+      '分段是 motion 提示词的**变体写法**',
+      '不点名延迟工具',
+      '待真实出片验证，不臆断',
+      'generateAudio=false',
+    ],
+  ],
+  [
+    'skills/drama-storyboard/SKILL.md',
+    ['长镜头分段变体', '静帧阶段仍不写分段'],
+  ],
+  [
+    'skills/drama-audio-design/SKILL.md',
+    [
+      '角色→音色绑定登记进角色 bible',
+      '定妆图只管身份外观、音色只管声音',
+      '能力错配',
+      '角色 bible 的「角色→音色」表与 `kind="design"` 的 `roles` 一致',
+      '视频 `generateAudio=false` 与本 skill 的 TTS 二选一',
+      '定妆图仅作视频参考图，未被冒充为音色来源',
+    ],
+  ],
+]
+
+const missing: string[] = []
+for (const [file, needles] of checks) {
+  const text = readFileSync(`${root}/${file}`, 'utf8')
+  for (const needle of needles) {
+    if (!text.includes(needle)) missing.push(`${file}: ${needle}`)
+  }
+}
+
+if (missing.length) {
+  console.error(missing.join('\n'))
+  process.exit(1)
+}
+console.log('drama B docs contract OK')
