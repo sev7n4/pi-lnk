@@ -200,8 +200,22 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag }}"
+          DIST_FILE="/app/services/pi-runtime/dist/${{ inputs.feature_file }}"
+          # 2026-12-07（run214 判例）：feature_file 漏 tools/ 前缀时，grep 目标文件
+          # 不存在 → 上游报「No such file」而被误读成「特征串不在镜像里」，排查方向
+          # 被带偏。先探测文件存在性；不存在时 find 列出 dist 下同名候选路径
+          # （不猜路径、不自动改写，给自助线索后 fail-closed）。
+          if ! ssh deploy-cvm "docker run --rm --entrypoint sh 127.0.0.1:5000/pi-runtime:${TAG} \
+              -c 'test -f ${DIST_FILE}'"; then
+            echo "ERROR: dist 内不存在 ${DIST_FILE}"
+            echo "候选路径（dist 下同名文件）："
+            ssh deploy-cvm "docker run --rm --entrypoint sh 127.0.0.1:5000/pi-runtime:${TAG} \
+              -c 'find /app/services/pi-runtime/dist -name \"$(basename "${{ inputs.feature_file }}")\" -type f 2>/dev/null'" || true
+            echo "提示：feature_file 相对 dist/（如 tools/asset-oracle.js）；常见漏 tools/ 前缀。"
+            exit 1
+          fi
           COUNT=$(ssh deploy-cvm "docker run --rm --entrypoint sh 127.0.0.1:5000/pi-runtime:${TAG} \
-            -c 'grep -c \"${{ inputs.feature_grep }}\" /app/services/pi-runtime/dist/${{ inputs.feature_file }}'" )
+            -c 'grep -c \"${{ inputs.feature_grep }}\" ${DIST_FILE}'" )
           echo "feature hits: ${COUNT}"
           [[ "$COUNT" -gt 0 ]] || { echo "ERROR: 特征串未出现在镜像 dist 中"; exit 1; }
 
@@ -210,9 +224,20 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag }}"
-          if [[ "${{ inputs.skip_build }}" != "true" ]]; then
-            ssh deploy-cvm "docker push 127.0.0.1:5000/pi-runtime:${TAG}" | tail -2
+          # 本地镜像存在性前置断言（2026-12-07 run215 判例）：skip_build 重部署时
+          # CVM docker 本地可能没有该 tag（如换机/清理后）——inspect 失败会被误读。
+          # 先显式报「本地无镜像」并查 registry，指向正确修复动作（跑一次 build）。
+          if ! ssh deploy-cvm "docker inspect 127.0.0.1:5000/pi-runtime:${TAG} >/dev/null 2>&1"; then
+            echo "ERROR: CVM docker 本地无镜像 127.0.0.1:5000/pi-runtime:${TAG}"
+            echo "registry 中该镜像的全部 tag："
+            ssh deploy-cvm "curl -sf http://127.0.0.1:5000/v2/pi-runtime/tags/list || echo '(registry 查询失败)'"
+            echo "修复动作：tag 不在 registry 时用 skip_build=false 跑一次构建；在时先 docker pull 再重试。"
+            exit 1
           fi
+          # push 无条件执行（幂等）：skip_build 重部署时本地/registry 可能不同步
+          # （run215 实锤：build 成功但 verify 失败 ⇒ push 未执行 ⇒ registry 无 tag
+          # ⇒ helm 上去后 ImagePullBackOff）。无条件 push 保证两者一致。
+          ssh deploy-cvm "docker push 127.0.0.1:5000/pi-runtime:${TAG}" | tail -2
           IMAGE_ID=$(ssh deploy-cvm "docker inspect 127.0.0.1:5000/pi-runtime:${TAG} --format '{{.Id}}'")
           echo "image_id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
 
@@ -268,8 +293,10 @@ jobs:
           set -euo pipefail
           TAG="${{ inputs.tag }}"
           IMAGE_ID="${{ steps.push.outputs.image_id }}"
+          # rollout timeout 600s（2026-12-07 run215 判例）：镜像拉取/启动慢时 180s
+          # 不够（ImagePullBackOff 窗口内直接判死，且掩盖真实拉取问题）。
           ssh deploy-cvm "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n pi-lnk-runtime \
-            rollout status deploy/pi-lnk-runtime --timeout=180s"
+            rollout status deploy/pi-lnk-runtime --timeout=600s"
           sleep 10
           POD_ID=$(ssh deploy-cvm "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n pi-lnk-runtime \
             get pods -o jsonpath='{.items[0].status.containerStatuses[0].imageID}'")
