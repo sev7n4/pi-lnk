@@ -57,6 +57,9 @@ jobs:
       - name: Verify markdown links (no broken relative links)
         run: pnpm verify-links
 
+      - name: Verify drama shot duration docs contract
+        run: pnpm verify-drama-shot-duration-docs
+
       - name: Verify web dist upload contract
         run: pnpm verify-web-upload
 

@@ -21,6 +21,7 @@ import {
   isRootNode,
   normalizeModelRef,
   remapWorkflowIds,
+  resolveVideoModelCapabilities,
   resolveDuplicateSourceIds,
   resolveNodeRefs,
   resolveCanonicalVideoRequest,
@@ -2228,6 +2229,8 @@ export class AgentCanvasToolsService {
         channelName: string
         source: ProviderSource
         audioKind?: AudioKind
+        /** video 模态专属：模型支持的时长区间，供 agent 写镜头表前校验，避免把 15s 写进 12s 模型。 */
+        duration?: { min: number; max: number; allowed?: number[] }
       }>
     >
   }> {
@@ -2250,6 +2253,20 @@ export class AgentCanvasToolsService {
           source: (channelId === PLATFORM_CHANNEL_ID ? 'platform' : 'user') as ProviderSource,
           ...(modality === 'audio'
             ? { audioKind: entry && entry.modality === 'audio' ? audioKindOf(entry) : 'voice' }
+            : {}),
+          ...(modality === 'video'
+            ? (() => {
+                // 能力 SSOT 在 @lnkpi/shared 的 profile；此处只接线不复制数字，
+                // 避免模型上下架时 skill/服务端的硬编码漂移。
+                const caps = resolveVideoModelCapabilities(model, entry?.gatewayModelId ?? model)
+                return {
+                  duration: {
+                    min: caps.minDuration,
+                    max: caps.maxDuration,
+                    ...(caps.allowedDurations?.length ? { allowed: caps.allowedDurations } : {}),
+                  },
+                }
+              })()
             : {}),
         }
       })
