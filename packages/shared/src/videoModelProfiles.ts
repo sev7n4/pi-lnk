@@ -431,10 +431,21 @@ export function buildSeedance20Profile(gatewayModelId: string): VideoModelProfil
   }
 }
 
-/** 第3刀：Seedance 2.5 家族（任务类型 edit/extend + draft + 大容量 30/10/10 + 30s/4K）。 */
+/**
+ * 第3刀：Seedance 2.5 家族（任务类型 edit/extend + draft + 大容量 30/10/10 + 30s/4K）。
+ *
+ * ⚠️ 值 = 拨号 wire id（resolveVideoGatewayModelId 的返回值直接进上游请求体
+ * `model` 字段）。2026-12-07 按上游（APIMart）官方模型页修正：
+ * - standard：`seedance-2.5`（带点写法；上游名称 doubao-seedance-2-5，APIMart
+ *   调用必须用 seedance-2.5，带 doubao- 前缀的 id 不被接受）。
+ * - flash：`seedance-2-5-flash`（**连字符写法**——上游文档明示带点的
+ *   seedance-2.5-flash 不被接受）。
+ * 旧 doubao- 前缀 id 的兼容判定保留在 resolveSeedance25Gateway 的正则分支
+ * （/^doubao-seedance-2[.-]5/），历史渠道行/BytePlus hyphen id 不受影响。
+ */
 export const SEEDANCE_25_GATEWAYS = {
-  standard: 'doubao-seedance-2.5',
-  flash: 'doubao-seedance-2.5-flash',
+  standard: 'seedance-2.5',
+  flash: 'seedance-2-5-flash',
 } as const
 
 export function isSeedance25Family(modelKey: string, gatewayModelId: string): boolean {
@@ -467,9 +478,11 @@ export function buildSeedance25Profile(gatewayModelId: string): VideoModelProfil
     variantTag: isFlash ? 'flash' : 'standard',
     maxResolution: isFlash ? '720p' : '4k',
     supportsAssetUrl: true,
-    maxImageRefs: 30,
-    maxVideoRefs: 10,
-    maxAudioRefs: 10,
+    // 2026-12-07 对齐上游（APIMart）契约：flash 参考上限 10图/5视频/5音频
+    //（standard 30图/10视频/10音频）；超限上游 400 拒——前置收紧属诚实刻画非造数。
+    maxImageRefs: isFlash ? 10 : 30,
+    maxVideoRefs: isFlash ? 5 : 10,
+    maxAudioRefs: isFlash ? 5 : 10,
     minDuration: 4,
     maxDuration: 30,
     allowedAspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'],

@@ -287,6 +287,10 @@ export function legacyResolveUpstream(modelKey: string, capability: ModelCapabil
   if (capability === 'image' && usesApimartImageGateway(modelKey)) return 'apimart'
   // 2026-10-10：智谱 cogvideox 视频族（免费档），与种子 prefix 行 'cogvideox-' 对拍同步。
   if (/^cogvideox/i.test(modelKey)) return 'zhipu'
+  // 2026-12-07（PR #1073）：Seedance 2.5 家族视频路由接 apimart（APIMart 已上架，
+  // model id seedance-2.5 / seedance-2-5-flash），与种子 regex 行 'seedance-2[.-]5'
+  // 对拍同步——修复 modelKey 走 default→agnes_hub（无该模型）⇒ model_not_found。
+  if (capability === 'video' && /^seedance-2[.-]5/i.test(modelKey)) return 'apimart'
   // 2026-11-24：VoiceStudio 本地引擎族，与种子 prefix 行 'voicestudio' 对拍同步
   //（判定 helper 单源：platformCredentials.isVoiceStudioPlatformModel）。
   if (isVoiceStudioPlatformModel(modelKey)) return 'voicestudio'
@@ -311,7 +315,8 @@ export type UpstreamRouteSeed = Omit<UpstreamRouteRow, 'id'>
  * | 7 | prefix | `gpt-image-2` | image | apimart | 10 | 同上（gpt-image-2 gateway id 前缀） |
  * | 8 | regex | `^gemini-3\.[0-9]+-flash$` | image | apimart | 10 | 同上（APIMart 把 image2 更名为 gemini-3.x-flash） |
  * | 9 | regex | `gemini-.*-flash-image` | image | apimart | 10 | 同上（gemini flash-image 形态） |
- * | 10 | default | (null) | * | agnes_hub | 0 | 链尾兜底（OpenAI 链） |
+ * | 10 | regex | `seedance-2[.-]5` | video | apimart | 15 | 2026-12-07 接线（#1073）：APIMart 上架 seedance-2.5/seedance-2-5-flash；legacy 判定器同日对拍同步（cogvideox/voicestudio 同型） |
+ * | 11 | default | (null) | * | agnes_hub | 0 | 链尾兜底（OpenAI 链） |
  *
  * fal/minimax/stepfun 行用 capability `'*'`：legacy 判定器不区分模态；
  * apimart 行用 `'image'`：legacy 仅在 `modality === 'image'` 分支检查。
@@ -343,6 +348,13 @@ export const UPSTREAM_ROUTE_SEEDS: UpstreamRouteSeed[] = [
   { matchType: 'regex', pattern: 'gemini-.*-flash-image', capability: 'image', upstream: 'apimart', priority: 10, enabled: true, fallbackApiKeyEnvName: 'OPENAI_API_KEY' },
   // 智谱 cogvideox 免费视频（2026-10-10 接入实测通过；cogvideox-flash 官方免费档）
   { matchType: 'prefix', pattern: 'cogvideox-', capability: 'video', upstream: 'zhipu', priority: 10, enabled: true },
+  // Seedance 2.5 家族（2026-12-07 接线，PR #1073）：APIMart 已上架（model id
+  // seedance-2.5 / seedance-2-5-flash，官方模型页实锤），本表此前无 seedance
+  // 规则 ⇒ modelKey 走链尾 default→agnes_hub（/models 清单无该模型）⇒
+  // model_not_found（12-04/12-05 生产 canary 三重铁证）。fallbackApiKeyEnvName
+  // 同 apimart 系（APIMART_API_KEY 缺失回落 OPENAI_API_KEY）。regex `seedance-2[.-]5`
+  // 覆盖 modelKey seedance-2.5 / seedance-2.5-flash（assertRoutePatternSafe 安全）。
+  { matchType: 'regex', pattern: 'seedance-2[.-]5', capability: 'video', upstream: 'apimart', priority: 15, enabled: true, fallbackApiKeyEnvName: 'OPENAI_API_KEY' },
   // VoiceStudio 本地引擎（2026-11-24 P1）：自托管 TTS。prefix 行（≡
   // isVoiceStudioPlatformModel 的 /^voicestudio/i）通配 capability——与
   // fal/minimax/stepfun 行同风格（判定器不分模态）；目录当前仅 voicestudio-local。

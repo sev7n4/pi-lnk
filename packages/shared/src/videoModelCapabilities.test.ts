@@ -299,7 +299,7 @@ describe('resolveNativeVideoMode', () => {
 
 describe('seedance-2.5 任务接入（第3刀）', () => {
   it('seedance-2.5: 容量 30/10/10、4K/30s、taskTypes 四值、draft 支持', () => {
-    const c = resolveVideoModelCapabilities('seedance-2.5', 'doubao-seedance-2.5')
+    const c = resolveVideoModelCapabilities('seedance-2.5', 'seedance-2.5')
     expect(c.maxImageRefs).toBe(30)
     expect(c.maxVideoRefs).toBe(10)
     expect(c.maxAudioRefs).toBe(10)
@@ -313,13 +313,15 @@ describe('seedance-2.5 任务接入（第3刀）', () => {
     expect(c.singleImageNativeMode).toBe('i2v')
   })
 
-  it('seedance-2.5-flash: 仅 480p/720p，taskTypes 与 draft 同 2.5', () => {
-    const c = resolveVideoModelCapabilities('seedance-2.5-flash', 'doubao-seedance-2.5-flash')
+  it('seedance-2.5-flash: 仅 480p/720p，参考上限 10图/5视频/5音频（2026-12-07 对齐 APIMart 契约），taskTypes 四值', () => {
+    const c = resolveVideoModelCapabilities('seedance-2.5-flash', 'seedance-2-5-flash')
     expect(c.allowedResolutions).toEqual(['480p', '720p'])
     expect(c.allowedResolutions).not.toContain('4k')
+    expect(c.allowedResolutions).not.toContain('1080p')
     expect(c.supportedTaskTypes).toEqual(['auto', 'reference', 'edit', 'extend'])
-    expect(c.supportsDraftPreview).toBe(true)
-    expect(c.maxImageRefs).toBe(30)
+    expect(c.maxImageRefs).toBe(10)
+    expect(c.maxVideoRefs).toBe(5)
+    expect(c.maxAudioRefs).toBe(5)
   })
 
   it('seedance-2.0 家族 supportsReferenceToVideo=true（D5.5 上游文档修正）', () => {
