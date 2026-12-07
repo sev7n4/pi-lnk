@@ -3289,8 +3289,31 @@ describe('AgentCanvasToolsService', () => {
         { ref: 'ch_byok_1::custom-image', model: 'custom-image', channelId: 'ch_byok_1', channelName: '我的渠道', source: 'user' },
       ])
       expect(out.modalities.video).toEqual([
-        { ref: 'platform::agnes-video-v2.0', model: 'agnes-video-v2.0', channelId: 'platform', channelName: '平台', source: 'platform' },
+        {
+          ref: 'platform::agnes-video-v2.0', model: 'agnes-video-v2.0', channelId: 'platform', channelName: '平台', source: 'platform',
+          duration: { min: 5, max: 15 },
+        },
       ])
+    })
+
+    it('video 条目带 duration 能力区间（agent 写镜头表前据此校验，杜绝 15s 写进 12s 模型）', async () => {
+      providerBootstrap.mockResolvedValue({
+        platformChannel: { id: 'platform', name: '平台', models: [] },
+        channels: [],
+        preferences: {
+          selectableImageModels: [],
+          selectableVideoModels: ['platform::agnes-video-2.5-flash', 'platform::seedance-2.0'],
+          selectableTextModels: [],
+          selectableAudioModels: [],
+        },
+      })
+      const out = await svc.listNodeModelOptions({ userId: 'u1' })
+      const flash = out.modalities.video.find((m) => m.model === 'agnes-video-2.5-flash')
+      const seedance = out.modalities.video.find((m) => m.model === 'seedance-2.0')
+      expect(flash?.duration).toEqual({ min: 4, max: 12 })
+      expect(seedance?.duration).toEqual({ min: 4, max: 15 })
+      // 非 video 模态不带 duration 字段
+      expect(out.modalities.text.every((m) => !('duration' in m))).toBe(true)
     })
 
     it('Review Focus 5：无 BYOK 渠道时仍返回平台目录（不空不抛）', async () => {
