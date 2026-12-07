@@ -3679,7 +3679,10 @@ export class SessionManager {
 			this.toolEnsemble = buildToolEnsemble(
 				[...this.tools, ...(this.skills?.tools ?? [])] as LnkpiTool[],
 				this.config.toolTiering ?? true,
-				this.metrics ? (outcome, activated) => this.metrics!.observeToolSearch(outcome, activated) : undefined,
+				this.metrics
+					? (outcome, activated, gatePending) =>
+							this.metrics!.observeToolSearch(outcome, activated, gatePending)
+					: undefined,
 			);
 		}
 		return this.toolEnsemble;

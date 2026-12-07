@@ -315,13 +315,16 @@ describe("tool_search（官方 search_tools 语义：搜索 → addedToolNames �
 		assert.deepEqual(res.addedToolNames, ["undo"]);
 	});
 
-	it("未命中 → 文本给完整目录（可点名再试），不激活；目录明示未激活不可直调（2026-11-05 事故守卫）", async () => {
+	it("未命中 → 文本给目录（可点名再试），不激活；目录标注仅延迟池、不含常驻工具（2026-12-07 诚实性修正）", async () => {
 		const { loader, deferredNames } = setup();
 		const res = await run(loader, { query: "no_such_capability_xyz" });
 		assert.ok(!res.addedToolNames || res.addedToolNames.length === 0);
 		const text = textOf(res);
 		assert.match(text, /没有匹配/);
-		assert.match(text, /未激活/);
+		assert.match(text, /延迟工具目录/);
+		assert.match(text, /不含常驻工具/);
+		assert.doesNotMatch(text, /完整目录/);
+		assert.doesNotMatch(text, /直接调用会报 unavailable/);
 		assert.match(text, /再调一次|再搜/);
 		for (const n of deferredNames.slice(0, 5)) assert.match(text, new RegExp(n));
 	});
@@ -523,5 +526,83 @@ describe("C4 spawn_subagent 必须常驻（2026-11-11：延迟集导致 schema �
 			"常驻工具必须在初始 activeToolNames 内（generation 只下发 active schema）",
 		);
 		assert.ok(!e.activeToolNames.includes("tool_search"), "单工具全常驻时无需 tool_search");
+	});
+});
+
+// 2026-12-07 P1-1：tool_search miss 在 plan-pending 期必须诚实披露「常驻工具被门禁临时隐藏」。
+// 根因会话 cmxcr3jkh005fn701jzmz9ah4：模型 18 次搜 upsert_media_node 全 miss → 误判平台无此工具。
+describe("tool_search miss 诚实性（plan-pending 披露，spec 2026-12-07）", () => {
+	const pendingTool = fakeTool("delete_nodes", "删除节点");
+	const execute = (loader: LnkpiTool, query: string, tc?: unknown) =>
+		loader.execute("call-x", { query } as never, () => {}, undefined as never, tc as never, undefined as never);
+	const textOf = (res: { content: Array<{ type: string; text?: string }> }) =>
+		res.content[0].type === "text" ? (res.content[0].text ?? "") : "";
+
+	it("pending=true miss ⇒ 文案点名常驻工具被门禁临时隐藏 + tool_search 无法找回", async () => {
+		const loader = createLoadToolsTool([pendingTool], undefined, {
+			getGateState: () => ({ pending: true }),
+		});
+		const res = await execute(loader, "upsert_media_node", { sessionId: "s1" });
+		const text = textOf(res);
+		assert.match(text, /常驻工具/);
+		assert.match(text, /临时从工具列表移除|临时不可用/);
+		assert.match(text, /tool_search.{0,12}无法找回/);
+		assert.match(text, /upsert_media_node/);
+	});
+
+	it("pending=false miss ⇒ 不出现门禁披露文案（逐字节旧语义除目录措辞外）", async () => {
+		const loader = createLoadToolsTool([pendingTool], undefined, {
+			getGateState: () => ({ pending: false }),
+		});
+		const text = textOf(await execute(loader, "upsert_media_node", { sessionId: "s2" }));
+		assert.doesNotMatch(text, /常驻工具.*临时从工具列表移除/);
+		assert.match(text, /延迟工具目录/);
+	});
+
+	it("无 getGateState 钩子 ⇒ 老行为（非 pending 文案），不破坏未装配场景", async () => {
+		const loader = createLoadToolsTool([pendingTool]);
+		const text = textOf(await execute(loader, "upsert_media_node", { sessionId: "s3" }));
+		assert.doesNotMatch(text, /常驻工具.*临时从工具列表移除/);
+	});
+
+	it("pending miss ⇒ onSearch 观测回调仍被调用（miss 维度，不破坏既有指标）", async () => {
+		const seen: Array<[string, number]> = [];
+		const loader = createLoadToolsTool([pendingTool], (o, a) => seen.push([o, a]), {
+			getGateState: () => ({ pending: true }),
+		});
+		await execute(loader, "upsert_media_node", { sessionId: "s4" });
+		assert.deepEqual(seen, [["miss", 0]]);
+	});
+});
+
+
+// 2026-12-07：setToolVisibility 合并语义——多次注册叠加钩子，后注册不吞前序钩子。
+// 动机：index.ts 需先注册 getGateState（plan-pending），connectors 块再叠加 grants 钩子。
+describe("setToolVisibility 合并语义", () => {
+	it("多次 setToolVisibility 叠加：后注册不覆盖前序钩子", async () => {
+		const { setToolVisibility } = await import("./tiering.js");
+		let visibleSeen = false;
+		setToolVisibility({ getGateState: () => ({ pending: true }) });
+		setToolVisibility({
+			isToolVisible: () => {
+				visibleSeen = true;
+				return true;
+			},
+		});
+		// 用 buildToolEnsemble：它读全局 defaultVisibility（生产装配路径）。
+		const e = buildToolEnsemble([fakeTool("delete_nodes")], true);
+		const loader = e.registered.find((t) => t.name === "tool_search")!;
+		const res = await loader.execute(
+			"c",
+			{ query: "no_match_xyz" } as never,
+			() => {},
+			undefined as never,
+			{ sessionId: "s" } as never,
+			undefined as never,
+		);
+		const text = res.content[0].type === "text" ? (res.content[0].text ?? "") : "";
+		assert.ok(/常驻工具/.test(text), "先前注册的 getGateState 必须仍生效（未被后注册覆盖）");
+		assert.ok(visibleSeen, "后注册的 isToolVisible 也必须生效");
+		setToolVisibility({ isToolVisible: undefined, onBeforeSearch: undefined, getGateState: undefined }); // 复位，防污染其他测试
 	});
 });

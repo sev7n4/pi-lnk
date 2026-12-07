@@ -460,3 +460,20 @@ test("tool_call_sanitizer：剔除计数累计，未打点输出 0", () => {
 	assert.match(out, /pi_runtime_tool_call_sanitized_results_total 3/);
 	assert.match(new Metrics().render(0, "test"), /pi_runtime_tool_call_sanitized_calls_total 0/);
 });
+
+// 2026-12-07 P1-2：tool_search miss × plan-pending 关联观测——让本次事故在指标层可见。
+test("tool_search miss 在 plan-pending 期单独计数并渲染", () => {
+	const m = new Metrics();
+	m.observeToolSearch("miss", 0, true);
+	m.observeToolSearch("miss", 0, false);
+	m.observeToolSearch("miss", 0, false);
+	m.observeToolSearch("hit", 2, undefined);
+	const out = m.render(0, "test");
+	assert.match(out, /pi_runtime_tool_search_gate_miss_total 1/);
+	assert.match(out, /pi_runtime_tool_search_calls_total\{outcome="miss"\} 3/);
+	assert.match(out, /pi_runtime_tool_search_calls_total\{outcome="hit"\} 1/);
+	// 从未触发过 gate miss 时不渲染数据行（counter Map 空形态）
+	const fresh = new Metrics();
+	assert.doesNotMatch(fresh.render(0, "test"), /pi_runtime_tool_search_gate_miss_total \d/);
+	assert.match(fresh.render(0, "test"), /# HELP pi_runtime_tool_search_gate_miss_total/);
+});

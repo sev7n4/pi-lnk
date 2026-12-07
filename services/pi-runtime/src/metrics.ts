@@ -114,6 +114,8 @@ export class Metrics {
 	private planGateBlocked = new Map<string, number>(); // key: tool——planPending 期间被拦的写工具
 	private planAssumptions = new Map<string, number>(); // A-3：key: present|absent —— assumptions 显式化观测
 	private toolsetGateNarrow = new Map<string, number>(); // B-1：key: narrow|restore —— 门禁态声明集收缩观测
+	/** P1-2（spec 2026-12-07）：tool_search miss 且 plan-pending 的次数——本次事故指标盲区的补丁。 */
+	private toolSearchGateMiss = 0;
 	private turnBudgetWarned = 0; // C2 预算将尽 steer 提醒次数
 	private turnBudgetExceeded = 0; // C2 超限硬停次数
 	private subagentSpawned = 0; // C4 spawn_subagent 成功受理次数
@@ -511,9 +513,15 @@ export class Metrics {
 
 	/** tool_search 搜索语义观测（官方模式健康度）：hit=命中并激活 / miss=未命中只回目录 /
 	 *  empty=空 query。activated = 本次激活的工具个数（仅 hit 非零）。 */
-	observeToolSearch(outcome: "hit" | "miss" | "empty", activated: number): void {
+	observeToolSearch(
+		outcome: "hit" | "miss" | "empty",
+		activated: number,
+		gatePending?: boolean,
+	): void {
 		this.toolSearchCalls.set(outcome, (this.toolSearchCalls.get(outcome) ?? 0) + 1);
 		if (activated > 0) this.toolSearchActivated += activated;
+		// P1-2：只有 miss + plan-pending 才计入——区分「工具未注册」与「被门禁临时隐藏」。
+		if (outcome === "miss" && gatePending === true) this.toolSearchGateMiss += 1;
 	}
 
 	/**
@@ -896,6 +904,13 @@ export class Metrics {
 	lines.push("# HELP pi_runtime_tool_search_activated_total Deferred tools activated via tool_search (cumulative count).");
 	lines.push("# TYPE pi_runtime_tool_search_activated_total counter");
 	lines.push(`pi_runtime_tool_search_activated_total ${this.toolSearchActivated}`);
+
+	// P1-2：plan-pending 期 tool_search miss——恒渲染 HELP/TYPE，数据行仅触发过才出（counter 形态）。
+	lines.push("# HELP pi_runtime_tool_search_gate_miss_total tool_search misses while plan-gate pending (hidden resident tools).");
+	lines.push("# TYPE pi_runtime_tool_search_gate_miss_total counter");
+	if (this.toolSearchGateMiss > 0) {
+		lines.push(`pi_runtime_tool_search_gate_miss_total ${this.toolSearchGateMiss}`);
+	}
 
 	// 与 tool_search 同形态：counter 型 Map 为空时不渲染数据行，使「从未触发」与「触发过但 0」可区分。
 	lines.push("# HELP pi_runtime_skill_loads_total load_skill invocations by requested skill name and outcome.");
