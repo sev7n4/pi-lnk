@@ -158,7 +158,7 @@ S2 最后一轮回复：
 | 参考就绪状态 | `nodeRefs.ts` 的 `stale` 标记**已存在**，只是被整条丢弃 | **接线优先**：复用 `stale`，不改数据模型 |
 | 参考绑定口径 | `resolveNodeRefs` 是唯一 SSOT（边 → refKey），`refOrder` 已含 edge id | **不新建**；沿用 |
 | propose 重试 | `propose-gate.ts` latch + `PendingToolRegistry` + 节点 SSOT 三臂**已在位** | **改 latch 语义 + 加计数预算**，不新建第四臂 |
-| skill 路由 | 无 | 登记为独立刀 |
+| skill 路由 | skills index 每轮注入（上游 `formatSkillsForSystemPrompt`，**无截断**）、`load_skill` 在**常驻集** ⇒ **注入链路无缺口，是匹配缺口**：真实用户说「短剧/短片/剧情片段」，旧 description 入口全是「拆分镜/剧本转分镜/把分镜变成视频」⇒ 零条命中 | **改 description 即可**（刀 3-lite）：把真实用户入口词写进 3 条核心 drama skill 的 description 头部 + 静态门禁锁住（含 ≤1024 字符上限校验，**超限 loader 会跳过该 skill ⇒ 静默失效**）。**不改注入链路**（改了就等于新建路由能力） |
 
 ---
 
@@ -166,12 +166,14 @@ S2 最后一轮回复：
 
 1. **静态**：`verify-drama-b-docs` / `verify-tool-tiering` / `verify-drama-shot-duration-docs` / `verify-spec-figures` / `verify-claims` / `verify-links` 全绿；新增 anchor 校验器单测全绿；两处关键句变异自检转红、恢复转绿。
 2. **单测（刀 2）**：门禁在「连线存在 + 上游未就绪」时返回 `ref_upstream_not_ready` 且消息不含「请先在画布连线」；「真孤儿」仍返回 `invalid_ref_slots`；被拒后同轮重提在预算内放行、超预算被拦；成功提议后的 latch 行为不变（老黄牛护栏回归）。
-3. **生产 UI CDP（刀 1+2，n≥4，带技能胶囊）**：
-   - 无 `invalid_ref_slots` 误报；上游未就绪时消息准确且可行动；
+3. **生产 UI CDP（刀 1+2+3-lite，两条路径分开记账：带技能胶囊 n≥6 + 无胶囊对照组 n≥6，同批气泡）**：
+   - 无 `invalid_ref_slots` 误报；上游未就绪时消息准确且可行动（`ref_upstream_not_ready` 不含「请先在画布连线」）；
    - 视频节点最终 `status=pending_confirm`（不是 `draft`）；
    - agent 对用户的最终回复**不得**宣称不存在的确认卡（判据：回复文本若含「确认卡/提议卡…挂」字样，服务端必须有对应 `pending_confirm` 节点）；
    - anchor phrase 整串逐 beat 覆盖 100%；
-   - 对照组（不选胶囊）通过率一并记录，如实报告差异。
+   - **A-2 必须有载体**（至少一条已就绪 ref）才计入分子，无载体轮次记为「无法评估」而非「失败」；
+   - 对照组（不选胶囊）通过率与 `load_skill` 调用率一并记录，如实报告差异；
+   - ⭐ **禁止单样本外推 100%**：结论必须带 n 与失败样本。
 
 ---
 
