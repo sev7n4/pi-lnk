@@ -60,6 +60,9 @@ jobs:
       - name: Verify drama shot duration docs contract
         run: pnpm verify-drama-shot-duration-docs
 
+      - name: Verify drama B docs contract (multi-beat + multi-role voice)
+        run: pnpm verify-drama-b-docs
+
       - name: Verify web dist upload contract
         run: pnpm verify-web-upload
 
