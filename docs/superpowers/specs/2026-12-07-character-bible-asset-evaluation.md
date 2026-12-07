@@ -1,7 +1,7 @@
 # 立项评估：Character Bible / Location Bible 资产层（战略决策 B 项）
 
 日期：2026-12-07
-状态：**立项评估（docs-only，只评估不实施）**——用户 2026-12-07 拍板「A→B」，本文 = B；A = `2026-12-07-longshot-default-and-ref-duty-design.md`
+状态：**B-0 等价物接线已落地（skill 文案 + 静态门禁，待 PR/部署）；B-1 平台立项条件未触发、当前不启动**——用户 2026-12-07 拍板「A→B」，本文 = B；A = `2026-12-07-longshot-default-and-ref-duty-design.md`
 基线：权威 HEAD `2a48d981`（本地 worktree `470f32ef` 树 sha `5451592d` 一致）
 关联：A 项本规格、B-1 `2026-12-07-multi-beat-long-shot-design.md`、B-2 `2026-12-07-multi-role-voice-design.md`
 
@@ -31,7 +31,7 @@
 
 ## 3. 裁决：不新立项平台能力，走 B-0 接线方案
 
-### 3.1 B-0（推荐，零成本，本评估附带的建议落地）
+### 3.1 B-0（已按本评估接线，零成本）
 
 **范围**：纯 skill 文案 + memory 用法纪律，零平台代码、零 DB、零 migration。
 
@@ -65,7 +65,7 @@
 
 ## 5. 不变量与风险
 
-- 本文只评估不实施；B-0 是建议落地路径，需用户授权才动 skill 文案。
+- 本文先评估后按用户授权落地 B-0；B-0 仅动 skill 文案 + 静态门禁，零平台代码/DB/migration，部署后仍不替代真实出片一致性 QC。
 - 不臆断「Bible 一定需要」——缺口 A/B 是否真实存在，须真实出片 QC 取证后定；当前判断基于代码等价物检索。
 - 一致性链/turnaround/D-1 是既有立项，本文不重述其状态、不回写其 SSOT。
 - 若 B-0 落地，仍遵守 A 项时长纪律、B-2 音频分工、tiering A1 红线。

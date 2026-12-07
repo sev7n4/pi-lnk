@@ -41,11 +41,23 @@ const checks: Array<[string, string[]]> = [
       'anchor phrase 逐 beat 逐字复制',
       '身份交给参考图',
       '文字只描述变化',
+      // B-0 基准卡接线
+      'anchor phrase 从基准卡取',
+      '不现场重新编',
+      '卡里没有就回上游补齐并回填',
     ],
   ],
   [
     'skills/drama-storyboard/SKILL.md',
-    ['长镜头分段变体', '静帧阶段仍不写分段'],
+    [
+      '长镜头分段变体',
+      '静帧阶段仍不写分段',
+      // B-0 基准卡接线
+      '角色/场景基准卡（B-0）',
+      '一剧一卡、一角色一卡、跨镜复用',
+      '音色 `profile_id`',
+      '来自角色/场景基准卡且逐字一致',
+    ],
   ],
   [
     'skills/drama-audio-design/SKILL.md',
