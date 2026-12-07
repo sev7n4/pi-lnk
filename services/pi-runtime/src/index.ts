@@ -14,8 +14,9 @@ import { buildConnectorTools, resolveToolsWithClient, setConnectorManifests } fr
 import { ConnectorGrantCache, bindConnectorGrants } from "./connectors/enabled.js";
 import { setToolVisibility } from "./tools/tiering.js";
 import { GenerationGateStore, checkGenerationGate } from "./gate/generation-gate.js";
-import { clearPlanRunFlag } from "./gate/plan-gate.js";
+import { clearPlanRunFlag, getToolsetNarrow, isPlanPending } from "./gate/plan-gate.js";
 import { registerPlanGateHooks } from "./gate/plan-gate-wiring.js";
+import { registerPlanDisclosureHook } from "./gate/plan-disclosure-wiring.js";
 import { registerRunEndHooks } from "./gate/subagent-barrier.js";
 import { registerProposeGateHooks } from "./gate/propose-gate.js";
 import { registerToolRejectionFlag } from "./tool-rejection-flag.js";
@@ -95,6 +96,13 @@ const subagentCoordinator = new SubagentCoordinator(subtaskLedger);
 const { tools, client: nestClient } = resolveToolsWithClient(metrics, {
 	registry,
 	coordinator: subagentCoordinator,
+});
+
+// P1-1（spec 2026-12-07-plan-gate-state-disclosure-design.md）：先注册 plan-pending 态查询。
+// setToolVisibility 为合并语义——下方 connectors 块再叠加 grants 钩子时不会吞掉本钩子。
+// 状态从既有 isPlanPending 派生（sessionId 键域 = canvasSessionId ?? pi 键，与 plan-gate 同公式）。
+setToolVisibility({
+	getGateState: (sessionId) => ({ pending: isPlanPending(sessionId) }),
 });
 
 // 连接器装配（CONNECTORS_ENABLED=true 且 Nest client 存在才生效；纯文本模式零工具/零网络）。
@@ -299,6 +307,17 @@ const manager = new SessionManager(
 					planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
 					tiers: toolTiers,
 					metrics,
+				});
+				// P0-1（spec 2026-12-07-plan-gate-state-disclosure-design.md）：门禁收缩写工具后
+				// 向模型显式披露「临时不可用 + 恢复路径」，堵住「工具消失→误判平台没有」的
+				// 认知断链。状态从既有 isPlanPending/getToolsetNarrow 派生（零新字段）；
+				// 注册在 transform_context 既有 sanitizer/trust-boundary handler 之后（链式共存）。
+				registerPlanDisclosureHook(harness, {
+					planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
+					stateOf: (key) => {
+						const { narrowed, removed } = getToolsetNarrow(key);
+						return { pending: isPlanPending(key), narrowed, removed };
+					},
 				});
 			}
 			// P1（spec 2026-11-15）：唯一 before_run_end handler——合成 plan-gate 续跑 + 后台子任务结果回注。

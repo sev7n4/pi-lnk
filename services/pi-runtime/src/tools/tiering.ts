@@ -220,13 +220,26 @@ export interface ToolEnsemble {
 export interface ToolVisibility {
 	isToolVisible?: (sessionId: string, toolName: string) => boolean;
 	onBeforeSearch?: (sessionId: string, userId?: string) => void | Promise<void>;
+	/**
+	 * P1-1（spec 2026-12-07-plan-gate-state-disclosure-design.md）：plan-pending 态查询。
+	 * 仅用于 miss 文案的诚实披露——告诉模型「常驻工具因方案待确认被门禁临时隐藏，
+	 * tool_search 搜不到它们」。宿主从既有 isPlanPending(sessionId) 派生（禁造数）。
+	 * 默认缺失 ⇒ 老行为逐字节不变。只影响文案，不碰打分/阈值/激活语义。
+	 */
+	getGateState?: (sessionId: string) => { pending: boolean };
 }
 
 let defaultVisibility: ToolVisibility = {};
 
-/** bootstrap 期注册全局可见性钩子；传空对象即恢复「全部延迟工具可见」的旧行为。 */
+/**
+ * bootstrap 期注册全局可见性钩子。2026-12-07 起为**合并语义**：只覆盖传入的键，
+ * 未传的键保留——支持「先注册 getGateState（plan-pending），connectors 块再叠加
+ * grants 钩子」两阶段装配，后注册不吞前序钩子。
+ * 复位用 `setToolVisibility({ isToolVisible: undefined, onBeforeSearch: undefined, getGateState: undefined })`；
+ * 传空对象 `{}` 不动已有钩子（与旧「空对象=全可见」的语义差异仅在多次调用时体现）。
+ */
 export function setToolVisibility(visibility: ToolVisibility): void {
-	defaultVisibility = visibility;
+	defaultVisibility = { ...defaultVisibility, ...visibility };
 }
 
 /**
@@ -240,7 +253,7 @@ export function setToolVisibility(visibility: ToolVisibility): void {
 export function buildToolEnsemble(
 	tools: LnkpiTool[],
 	enabled: boolean,
-	onSearch?: (outcome: "hit" | "miss" | "empty", activated: number) => void,
+	onSearch?: (outcome: "hit" | "miss" | "empty", activated: number, gatePending?: boolean) => void,
 	visibility: ToolVisibility = defaultVisibility,
 ): ToolEnsemble {
 	if (!enabled) {
@@ -340,7 +353,7 @@ function scoreTool(tool: LnkpiTool, grams: string[]): number {
 
 export function createLoadToolsTool(
 	deferred: LnkpiTool[],
-	onSearch?: (outcome: "hit" | "miss" | "empty", activated: number) => void,
+	onSearch?: (outcome: "hit" | "miss" | "empty", activated: number, gatePending?: boolean) => void,
 	visibility: ToolVisibility = {},
 ): LnkpiTool {
 	return {
@@ -382,19 +395,30 @@ export function createLoadToolsTool(
 				.filter((r) => r.score >= threshold)
 				.sort((a, b) => b.score - a.score)
 				.map((r) => r.tool);
-			// 未命中：返回完整目录（名字+摘要）但不激活——模型下一步可以点名再搜或换词。
-			// 2026-11-05 生产观察（composer 图不可见事故次生缺陷）：目录 dump 列出未激活工具
-			// 会诱导模型直接调用 → 吃 vendor「Tool X is unavailable」硬错误。必须显式声明
-			// 「目录仅供参考，直接调用不可用，需带名字再搜一次以激活」。
+			// 未命中：返回目录（名字+摘要）但不激活——模型下一步可以点名再搜或换词。
+			// 2026-11-05 事故守卫：目录 dump 会诱导模型直接调用 → vendor「Tool X is unavailable」
+			// 硬错误，必须声明「目录仅供参考、直接调用不可用、需带名字再搜一次激活」。
+			// 2026-12-07 P1-1 诚实性修正（会话 cmxcr3jkh005fn701jzmz9ah4）：
+			//   ① 目录是**延迟池**，不含常驻工具——旧文案称「完整目录」是语义错误；
+			//   ② plan-pending 时点名披露「upsert_media_node/set_node_text 等常驻工具
+			//      被门禁临时从工具列表移除、tool_search 无法找回」，消除「平台没有此工具」
+			//      的错误推断（本次事故 18 次无效搜索 + 输出「工具不可用」的直接来源）。
 			if (matches.length === 0) {
-				onSearch?.("miss", 0);
+				const gateState = visibility.getGateState?.(sessionId);
+				onSearch?.("miss", 0, gateState?.pending);
+				const gateHint = gateState?.pending
+					? `\n注意：当前处于方案待确认态，写画布与生成类常驻工具（如 \`upsert_media_node\`、\`set_node_text\`）` +
+						`已被门禁**临时从工具列表移除**——它们是常驻工具，tool_search 只搜延迟工具目录，` +
+						`无法找回它们。请等待确认卡点「开始执行」或重新 propose_plan，不要反复搜索。`
+					: "";
 				return {
 					content: [
 						{
 							type: "text",
 							text:
-								`没有匹配「${p.query.trim()}」的工具。以下目录仅供参考——这些工具当前【未激活，直接调用会报 unavailable】；` +
-								`如需使用其中某个，请带上它的名字（或更贴近的关键词）再调一次本工具以激活。完整目录：\n${catalog}`,
+								`没有匹配「${p.query.trim()}」的工具。${gateHint}` +
+								`以下为延迟工具目录（不含常驻工具）仅供参考——如需使用其中某个，请带上它的名字` +
+								`（或更贴近的关键词）再调一次本工具以激活：\n${catalog}`,
 						},
 					],
 					details: { loaded: [] as string[] },
