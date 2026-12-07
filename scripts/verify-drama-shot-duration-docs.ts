@@ -14,9 +14,10 @@ const checks: Array<[string, string[]]> = [
   [
     'skills/drama-storyboard/SKILL.md',
     [
-      'list_model_options(modality="video")',
+      'tool_search',
       'duration.max',
       '超出即拆镜或换模型',
+      '勿直呼其名',
     ],
   ],
   [
@@ -26,6 +27,8 @@ const checks: Array<[string, string[]]> = [
       '必须按镜头表时长重出',
       'duration.max',
       '把便宜测试档当交付即 FAIL',
+      'tool_search',
+      '勿直呼其名',
     ],
   ],
   [
