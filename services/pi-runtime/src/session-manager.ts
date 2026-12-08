@@ -3020,12 +3020,30 @@ export class SessionManager {
 	 * 失败不重试：撞 busy 时把文案补回队列，下一条 prompt 到来时自然再被消费一次。
 	 */
 	private async drainQueued(entry: SessionEntry, lane: AgentLane): Promise<void> {
-		if (entry.draining) return;
+		// 缺口 A：排空路径全程可观测。此前除 stale_dropped 外**没有任何** drain 指标，
+		// 导致「排空是否送达」在生产上不可观测（详见 spec 2026-12-08-gap-a-drain-observability-design.md）。
+		// 约定：动作级路径用 kind="queued"；消息级路径用该条消息自身 kind（与 stale_dropped 粒度一致）。
+		if (entry.draining) {
+			this.metrics?.observeQueueOp("drain", "queued", "rejected");
+			return;
+		}
 		// 压缩在途时 lane 判 busy（Critical #1 同构）：排空必失败，保留积压等下一次时机，
 		// 不在此处刷 warn——那是正常状态而非故障，刷了只会淹没真错误。
-		if (entry.compacting) return;
-		const items = await this.queuedTriggerItems(lane);
-		if (items.length === 0) return; // 没有可排空的尾随指令，保留积压等下一次时机。
+		if (entry.compacting) {
+			this.metrics?.observeQueueOp("drain", "queued", "busy");
+			return;
+		}
+		const q = await this.queuedTriggerItems(lane);
+		if (q.status === "read_failed") {
+			// 读取失败 ≠ 队列真空：必须与 empty 分开记，否则故障会被误报成「无事发生」。
+			this.metrics?.observeQueueOp("drain", "queued", "not_found");
+			return;
+		}
+		const items = q.items;
+		if (items.length === 0) {
+			this.metrics?.observeQueueOp("drain", "queued", "empty");
+			return; // 没有可排空的尾随指令，保留积压等下一次时机。
+		}
 
 		// 兜底清理：消费/撤回后 lane 已无此 entryId 的残留 key，避免 queuedEnqueueAt 无限增长。
 		const liveIds = new Set(items.map((i) => i.entryId));
@@ -3055,7 +3073,12 @@ export class SessionManager {
 				fresh.push(it);
 			}
 		}
-		if (fresh.length === 0) return; // 全部过期丢弃：无需开轮，积压已清。
+		if (fresh.length === 0) {
+			// 全部过期丢弃：无需开轮，积压已清。逐条 stale_dropped 已在上面记过，
+			// 这里再记一条聚合口径（动作级），便于一眼看出「这一轮排空全部被新鲜度门禁拦下」。
+			this.metrics?.observeQueueOp("drain", "queued", "stale_dropped");
+			return;
+		}
 
 		entry.draining = true;
 		try {
@@ -3072,6 +3095,11 @@ export class SessionManager {
 			if (res.ok) {
 				entry.queued.clear();
 				for (const it of fresh) entry.queuedEnqueueAt.delete(it.entryId);
+				// 排空送达（缺口 A 的核心信号）：此前成功路径完全无指标 ⇒ 「是否送达」不可观测。
+				for (const it of fresh) {
+					const kind = it.kind === "steer" ? "steer" : it.kind === "followUp" ? "followUp" : "queued";
+					this.metrics?.observeQueueOp("drain", kind, "ok");
+				}
 				return;
 			}
 			// 仍忙（压缩在途 / 别的 operation）：把文案补回队列，等下一次时机。
@@ -3085,18 +3113,36 @@ export class SessionManager {
 						/* best-effort */
 					}
 				}
+				for (const it of fresh) {
+					const kind = it.kind === "steer" ? "steer" : it.kind === "followUp" ? "followUp" : "queued";
+					this.metrics?.observeQueueOp("drain", kind, "busy");
+				}
 				return;
 			}
 			console.warn(`[pi-runtime] drain queued messages failed for ${entry.id}: ${msg}`);
+			for (const it of fresh) {
+				const kind = it.kind === "steer" ? "steer" : it.kind === "followUp" ? "followUp" : "queued";
+				this.metrics?.observeQueueOp("drain", kind, "rejected");
+			}
 		} finally {
 			entry.draining = false;
 		}
 	}
 
 	/** 取 inbox 中待排空的 followUp / steer / nextRun 文案（含 entryId 以便撤回）。 */
+	/**
+	 * 返回**可区分**的读取结果（缺口 A）：`read_failed` 与「队列真空」必须分开。
+	 *
+	 * 此前 catch 直接 `return []`，把「lane.watch 读取失败」伪装成「队列里没有东西」——
+	 * 两者在调用方眼里完全同形 ⇒ 排空路径上「什么都没发生」既可能是正常空闲、
+	 * 也可能是读取故障，**生产上无法区分**（`drain` 指标当时也只覆盖 stale_dropped 一个分支）。
+	 */
 	private async queuedTriggerItems(
 		lane: AgentLane,
-	): Promise<Array<{ entryId: string; kind: string; text: string }>> {
+	): Promise<
+		| { status: "ok"; items: Array<{ entryId: string; kind: string; text: string }> }
+		| { status: "read_failed" }
+	> {
 		try {
 			const watcher = await lane.watch(this.context);
 			try {
@@ -3117,12 +3163,12 @@ export class SessionManager {
 						if (text) out.push({ entryId: q.entryId, kind: q.kind, text });
 					}
 				}
-				return out;
+				return { status: "ok", items: out };
 			} finally {
 				watcher.unsubscribe();
 			}
 		} catch {
-			return [];
+			return { status: "read_failed" };
 		}
 	}
 
