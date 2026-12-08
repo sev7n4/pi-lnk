@@ -369,3 +369,17 @@ export function canvasIdBindingEnabled(env: Record<string, string | undefined> =
 export function proposeGateEnabled(env: Record<string, string | undefined> = process.env): boolean {
 	return parseBool(env.PI_RUNTIME_PROPOSE_GATE, true);
 }
+
+/**
+ * 被门禁拒绝后的同轮重提预算（spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2）。
+ *
+ * 0 = 退回旧行为（拒绝也锁死本轮）；≥1 = 同轮内最多允许这么多次被拒后的重提。
+ * 默认 2：足以让模型「等上游出图 → 重绑 → 重提」，又不给老黄牛死循环开口子。
+ */
+export function proposeRejectRetryBudget(env: Record<string, string | undefined> = process.env): number {
+	const raw = env.PI_RUNTIME_PROPOSE_REJECT_RETRY_BUDGET;
+	if (raw === undefined || raw === "") return 2;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n < 0) return 2;
+	return Math.floor(n);
+}

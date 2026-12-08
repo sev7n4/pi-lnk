@@ -209,6 +209,75 @@ export function assignRefKeys(refs: NodeRefDraft[]): NodeRef[] {
 }
 
 export function resolveNodeRefs(input: ResolveNodeRefsInput): NodeRef[] {
+  const drafts = collectNodeRefDrafts(input)
+
+  // 上游内容为空（stale）的引用不生成芯片
+  const visible = drafts.filter((draft) => !draft.stale)
+
+  return assignRefKeys(applyRefOrder(visible, input.refOrder))
+}
+
+/** 已连接但上游尚未产出（stale）的引用绑定。 */
+export interface PendingNodeRefBinding {
+  /** 上游全部就绪后该引用将拿到的 refKey（与 resolveNodeRefs 同一套编号规则）。 */
+  refKey: string
+  mediaType: RefMediaType
+  label: string
+  sourceNodeId?: string
+  edgeId?: string
+  /** 上游可读标识（label + 节点 id），用于错误消息点名「哪个上游还没出图」。 */
+  sourceNodeLabel: string
+}
+
+export interface ResolvedNodeRefBindings {
+  /** 已就绪的引用（与 resolveNodeRefs 逐字节一致）。 */
+  refs: NodeRef[]
+  /** 已连接但上游未就绪的引用（连线在、产物没出）。 */
+  pending: PendingNodeRefBinding[]
+}
+
+/**
+ * 解析节点引用绑定，**区分「没连线」与「连线了但上游还没出图」**。
+ *
+ * 为什么需要（spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2）：
+ *  上游图片在 `generating` 期间没有 `url` ⇒ `resolveNodeRefs` 把它整条丢掉 ⇒
+ *  槽位门禁看到 `refs=[]` ⇒ 报「本节点当前无绑定 ref，请先在画布连线」——
+ *  **与事实相反（连线一直都在）**，模型因此误以为要重连，且同轮重提议被 latch 拦死。
+ *
+ * 口径：
+ *  - `refs` 与 `resolveNodeRefs(input)` 逐字节一致（既有调用方零行为变化）。
+ *  - `pending[].refKey` 用「全部上游就绪」时的编号（模型在 prompt 里写的槽位号），
+ *    这样「槽位号 → 上游是谁」可判定，报错能点名。
+ */
+export function resolveNodeRefBindings(input: ResolveNodeRefsInput): ResolvedNodeRefBindings {
+  const drafts = collectNodeRefDrafts(input)
+  const visible = drafts.filter((draft) => !draft.stale)
+  const refs = assignRefKeys(applyRefOrder(visible, input.refOrder))
+
+  // 全量编号（含 stale）：stale 引用在「上游就绪后」拿到的 refKey
+  const readyKeys = new Map<string, string>()
+  for (const ref of assignRefKeys(applyRefOrder(drafts, input.refOrder))) {
+    readyKeys.set(ref.refId, ref.refKey)
+  }
+
+  const pending: PendingNodeRefBinding[] = []
+  for (const draft of applyRefOrder(drafts, input.refOrder)) {
+    if (!draft.stale) continue
+    pending.push({
+      refKey: readyKeys.get(draft.refId) ?? draft.refId,
+      mediaType: draft.mediaType,
+      label: draft.label,
+      sourceNodeId: draft.sourceNodeId,
+      edgeId: draft.edgeId,
+      sourceNodeLabel: draft.sourceNodeId ? `${draft.label}（${draft.sourceNodeId}）` : draft.label,
+    })
+  }
+
+  return { refs, pending }
+}
+
+/** 收集目标节点的引用草稿（边 + 侧栏绑定），不做就绪过滤。 */
+function collectNodeRefDrafts(input: ResolveNodeRefsInput): NodeRefDraft[] {
   const nodeMap = new Map(input.nodes.map((node) => [node.id, node]))
   const drafts: NodeRefDraft[] = []
 
@@ -224,10 +293,7 @@ export function resolveNodeRefs(input: ResolveNodeRefsInput): NodeRef[] {
     drafts.push(resolveLocalRef(binding))
   }
 
-  // 上游内容为空（stale）的引用不生成芯片
-  const visible = drafts.filter((draft) => !draft.stale)
-
-  return assignRefKeys(applyRefOrder(visible, input.refOrder))
+  return drafts
 }
 
 export interface GenerationRefPayload {

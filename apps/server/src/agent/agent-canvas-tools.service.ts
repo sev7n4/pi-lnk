@@ -24,6 +24,7 @@ import {
   resolveVideoModelCapabilities,
   resolveDuplicateSourceIds,
   resolveNodeRefs,
+  resolveNodeRefBindings,
   resolveCanonicalVideoRequest,
   validateVideoPromptSlotContract,
   assertPromptHasPresetMarkers,
@@ -1504,7 +1505,12 @@ export class AgentCanvasToolsService {
           | 'missing_prompt_preset_marker'
           | 'invalid_time_segments'
           | 'incompatible_preset_combination'
+          /** spec 2026-12-08-bible-knife §2 刀 2：连线在，但上游参考尚未出图。 */
+          | 'ref_upstream_not_ready'
         message: string
+        /** 拒绝时的节点真实状态（模型据此如实汇报，不许凭空宣称「确认卡已挂」）。 */
+        nodeStatus?: string
+        pendingConfirmExists?: boolean
       }
     | {
         /** P1-D（spec 2026-11-02-p1d-approval-tiering-design §3.2）：tier=auto 直达。 */
@@ -1546,7 +1552,9 @@ export class AgentCanvasToolsService {
     // 引用槽位 QA 硬门（spec 2026-12-01-reference-slot-prompt-design R1-R6）：
     // 只认 resolveNodeRefs 产出的 refKey 与 prompt 中的槽位声明，不做语义/画质评分。
     if (node.type === 'video') {
-      const refs = resolveNodeRefs({
+      // spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2：
+      // 区分「没连线」与「连线了但上游还没出图」——后者旧口径会谎报「请先在画布连线」。
+      const bindings = resolveNodeRefBindings({
         targetNodeId: node.id,
         targetType: String(node.type),
         nodes: canvas.nodes,
@@ -1554,6 +1562,7 @@ export class AgentCanvasToolsService {
         localRefs: (node.data?.localRefs as LocalRefBinding[] | undefined) ?? [],
         refOrder: (node.data?.refOrder as string[]) ?? [],
       })
+      const refs = bindings.refs
         .filter((r) => !r.stale)
         .map((r) => ({
           refKey: r.refKey,
@@ -1562,14 +1571,28 @@ export class AgentCanvasToolsService {
           text: r.payload.text,
           url: r.payload.url,
         }))
+      const pendingRefs = bindings.pending.map((p) => ({
+        refKey: p.refKey,
+        mediaType: p.mediaType,
+        label: p.label,
+        sourceNodeLabel: p.sourceNodeLabel,
+      }))
 
       const verdict = validateVideoPromptSlotContract({
         prompt,
         refs,
+        pendingRefs,
         videoMode: typeof node.data?.videoMode === 'string' ? node.data.videoMode : undefined,
       })
       if (!verdict.ok && verdict.reason && verdict.message) {
-        return { confirmed: false, reason: verdict.reason, message: verdict.message }
+        // 附带节点真实状态：模型据此如实汇报「提议未生效 / 卡已挂上」，不许凭空宣称。
+        return {
+          confirmed: false,
+          reason: verdict.reason,
+          message: verdict.message,
+          nodeStatus: typeof node.data?.status === 'string' ? node.data.status : undefined,
+          pendingConfirmExists: node.data?.status === 'pending_confirm',
+        }
       }
 
       const preset = node.data?.videoPromptPreset as VideoPromptPresetData | undefined

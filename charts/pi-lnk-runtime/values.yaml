@@ -107,6 +107,16 @@ env:
   #   与 runtime-config.ts 缺省 600_000 对齐；显式声明只为部署面可见可调 + 可被精确断言锁定。
   #   ⚠️ 数字型 env 一律 --set-string；runtime-deploy.yml 必须同步设同值并加 printenv 断言。
   PI_RUNTIME_QUEUE_FRESHNESS_MS: "600000"
+  # 刀 2（spec 2026-12-08-bible-knife-anchor-and-refslot-design §2 刀 2）：被门禁拒绝后
+  # 同一轮内允许的重提次数上限（代码缺省 2，与 runtime-config.proposeRejectRetryBudget 对齐）。
+  #   语义：propose 被**门禁拒绝**（invalid_ref_slots / ref_upstream_not_ready 等）= 无副作用失败，
+  #   旧口径把它当「结算」⇒ 被拒一次即锁死本轮 ⇒ 用户永远拿不到提议卡（生产事故 S2）。
+  #   本值给「自我纠正重提」有限预算：预算内放行，超预算重新锁死（老黄牛死循环护栏不破）。
+  #   0 = 退回旧行为（拒绝也锁死本轮），是本刀的紧急回滚出口。
+  #   ⚠️ 生产真源是 runtime-deploy.yml 的 --set-string（--reuse-values 沿用旧 release env，
+  #   新键不会从 chart 默认值生效）；改本值必须同步改 workflow 的 --set-string 与 printenv 断言。
+  #   ⚠️ 数字型 env 一律 --set-string，禁用 --set（科学计数法事故）。
+  PI_RUNTIME_PROPOSE_REJECT_RETRY_BUDGET: "2"
 
 # D-ζ' 双 runtime 开关（shadow/active 由部署侧控制，Day-1 默认 off）
 piRuntimeMode: "off"
