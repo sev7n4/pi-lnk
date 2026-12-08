@@ -599,6 +599,10 @@ C2 的 thinking 摘要质量很高（自己推出了「身份归到参考图」�
 
 ## 14. 【P1 已定性】生成终态通报的送达是「窄窗口」事件 —— 结构缺陷，不是概率竞态
 
+> ⛔ **本节结论已被 §17 订正为不成立**（探针判据量错了对象：读的是 Nest 主流账本，
+> 而回合外简报走的是 `/runs/events` 旁听流）。原文保留供复盘「尺子怎么坏的」，
+> **不要据本节下结论**——见 §17。
+
 > 第 4 波 §12.4 把 P1 记为「n=1，丢失点在 followUp 注入 → 回合收尾的竞态，先复采再定性」。
 > 本节用 **2 例真实失败（C3/C4）+ 2 例受控实验 + 1 例微实验** 把「竞态偶发」推翻，改为**结构缺陷**。
 
@@ -758,6 +762,9 @@ POST /api/agent/internal/video-timeline/propose-render
 
 ## 16. 【P1 复采】受控复采 n=4 ⇒ 零感知 4/4，确定性结构缺陷成立
 
+> ⛔ **本节结论已被 §17 订正为不成立**（判据失真 + 实验装置绕过 Nest reaper 真实触发链）。
+> 原文保留供复盘，**不要据本节下结论**——见 §17。
+
 > §14 用 n=2 受控实验把 P1 定性为结构性缺陷。本节按「3–5 例确认可复现性」的要求复采，
 > 并**先交代自然路径为何没产出样本**（避免把「拿不到失败样本」误读成「P1 不可复现」）。
 
@@ -815,3 +822,177 @@ POST /api/agent/internal/video-timeline/propose-render
 ③ Python f-string 里的 JS 花括号会被 Python 解析 ⇒ 改普通字符串拼接；
 ④ `urllib` 返回 bytes ⇒ 需 `json.loads(body.decode())`；
 ⑤ **新会话没有 thread** ⇒ 复采脚本必须先建 thread 再等 `turn_settled`，否则 403。
+
+---
+
+## 17. 【P1 判决订正】§14 / §16 的「确定性结构缺陷」结论**被证伪**——是探针判据失真，不是产品缺陷
+
+> ⚠️ **本节订正 §14 与 §16 的结论**。§14（n=2）与 §16（n=4）合起来断言
+> 「回合外生成终态通报确定性丢失、用户零感知、需修代码」——**该结论不成立**。
+> 根因不是产品，是**探针判据（尺子）本身就量错了对象**。
+> 本节是「先校准尺子再下结论」纪律的一次真实触发：尺子没校准就下了定性结论，
+> 且该定性结论还进了 master（PR #1085）。订正留档，不做静默改写。
+
+### 17.1 订正的触发点：一次不该忽略的反证
+
+在 §16 复采后继续查 P1 的**代码级机制**时，出现了一个与 §16 直接矛盾的观察：
+
+对 §16.2 表里被判「❌ 零感知」的 **case 3（`cmxeicuft05d3oh01454lt9j2`）** 与
+**case 4（`cmxeif37405dvoh01aql0wc62`）**，直接读 pi-runtime 的服务端快照
+（`GET /sessions/:id/snapshot`，即 `lane.watch()` 的服务端事实投影），得到：
+
+```
+=== cmxeicuft05d3oh01454lt9j2  queues= []
+   user      "（准备中，稍等）"
+   assistant "收到，随时待命。有需求直接说～"
+   user      "[系统通报 · 回合外生成终态] 画布节点 video-p1probe-3 的视频生成失败，
+              原因：受控实验第3例：模拟上游配额耗尽。……"
+   assistant ""
+   toolResult "{"ok":true,"data":{"nodes":[],"groups":[]}} …"
+   assistant "核实完毕：当前画布为空，节点 `video-p1probe-3` 已不在画布上……
+              该条生成失败（上游配额耗尽）的终态已确认，无需操作。"
+```
+
+⇒ **通报文案进了 transcript、模型调了工具核实节点、并向用户做了失败简报**。
+「零感知」与同一批会话的服务端事实**直接冲突** ⇒ 必须先怀疑尺子，而不是继续加样本。
+
+### 17.2 尺子失真的确切位置：读错了通道
+
+§16.2 的判据是「`GET /api/agent/threads/:id/events` 的**事件数**是否增长」。
+
+回代码核实（`apps/server/src/agent/agent.service.ts:3276` `appendAgentEvent`）：
+
+- `AgentEvent` 账本**只在 `streamConversation` 的 SSE 事件漏斗内落库**
+  （`appendAgentEvent` 是 `streamConversation` 内部的闭包，捕获 `traceSeq` / `currentPiEvent`）。
+- 回合外简报轮（drain 派生）**不是任何用户 turn** ⇒ **没有 `streamConversation` 流经过它**
+  ⇒ 它的 pi 事件**永远不进 Nest 侧 AgentEvent 账本**。
+- ⇒ §16 读到的账本**必然停在第一轮**，「事件数 5 → 5、零增长」是**必然结果**，
+  与「通报有没有送达」**无关**。判据量的是「账本长度」，声称要量的却是「用户是否感知」。
+
+**真实用户走的是另一条通道**（`apps/server/src/agent/agent.controller.ts:660`
+`GET /runs/events`，sessionId 维度、**独立于发起连接**）：
+
+- 该端点直接订阅 pi-runtime 的 session 事件流，**不经过** `streamConversation` 漏斗
+  ⇒ drain 派生轮次的事件**会**经它推给用户。
+- 端点注释本身写明覆盖此场景：「① 本端：`chat/conversation` 在 `agent_end` 就收尾了，
+  而 followUp 是在**收尾边界之后**才接住、由 pi-runtime `drainAfterRun` 派生出的新一代
+  —— 那一段不在主流里」（`agent.controller.ts:651-653`）。
+
+⇒ **§16 的探针读的是「主流账本」，而回合外简报在「旁听流」里。量错了对象。**
+
+### 17.3 订正复采：真实用户通道 n=3 全部送达
+
+装置 `~/.workbuddy/probes/p1-verdict-resample.py`（判据改为「真实用户通道」）：
+
+1. 建 idle 会话（先发一条消息建 thread，等 `turn_settled`）；
+2. ⭐ **保持 `/api/agent/runs/events` SSE 常驻订阅**（= 真实用户在场）；
+3. runtime pod 内下发 `notify-generation`（`{"delivered":true}`）；
+4. 三判据并采：① SSE 帧是否含失败文本 ② runtime transcript 是否含通报 ③ `delivered` 指标 Δ。
+
+| case | session | ① SSE 文本到达 | ② runtime transcript 含通报 | ③ delivered Δ | 判定 |
+|---|---|---|---|---|---|
+| 1 | `cmxejj09m05hloh01b0hyqzq5` | ✅（45 帧） | ✅ | +1 | ✅ **送达** |
+| 2 | `cmxejjkdv05i7oh01motakapm` | ⚠️ 关键词未命中（见下） | ✅ | +1 | ✅ **送达** |
+| 3 | `cmxejmhhi05j3oh01gmbwyvbk` | ✅（54 帧） | ✅ | +1 | ✅ **送达** |
+
+⇒ **真实用户通道 3/3 送达**（判据②）。case 2 的①未命中是**关键词过窄**（模型说的是
+「画布为空、节点不存在」而非「失败」），其 transcript 明确含通报与简报 ⇒ 仍是送达。
+
+再跑一轮**更严判据**（判据＝SSE 帧里出现模型的**失败简报**文本，逐帧落盘人工核对，
+`~/.workbuddy/probes/p1-verdict-resample.py` v2）：
+
+| case | session | SSE 帧含模型失败简报 | 判定 |
+|---|---|---|---|
+| 1 | `cmxejnkqx05jroh01xn6isxvp` | ✅「该视频生成因上游配额耗尽而失败，无需重触发」 | ✅ 送达 |
+| 2 | `cmxejr3au05kloh01grmfwwma` | ✅「该视频生成因上游配额耗尽而失败，未产出任何内容」 | ✅ 送达 |
+| 3 | `cmxejupto05lhoh0180gxt2us` | ✅「该视频生成已失败（上游配额耗尽），无需进一步操作」 | ✅ 送达 |
+
+⇒ **v2 也是 3/3 送达**。注意「通报原文」不在 SSE 帧里是**正确行为**：
+通报是注入 lane 的**内部 user 消息**（用户不该看到一串机器文案），用户该看到的是
+**模型的简报**——而简报 3/3 都在。
+
+### 17.4 落库侧独立验证：走 Nest reaper 真实路径
+
+落库是另一条独立判据（`AgentMessage` 是展示层 SSOT，不落库 = 刷新即失）。
+先查生产库**既有**回合外落库行（不经本次实验，纯存量证据）：
+
+- `agentMessage` 中 `metadata` 含 `outOfTurn` 的行：**245 条**；
+- 样例 `cmxehmtkl04caoh01v9rd8jwi` 的 `seq=6`：
+  `视频生成失败了——上游服务限流（队列满），没有出片。费用和积分已自动退还。……`
+  且 `metadata = {"outOfTurn":true}` ⇒ **生产真实路径下回合外简报一直在正常落库**。
+
+再跑一次**完整端到端**（走 Nest 侧真实扫描链路，非直打 runtime）：
+
+1. 生产库插入一条真实 `generationRecord`（`status='failed'`、有 `sessionId`/`nodeId`、
+   无 `agentTurnNotified` 标记）——模拟一次真实生成的终态落库；
+2. 等 Nest 的 reaper 巡检（`generation-reaper.service.ts:343` `notifyTerminalsOnce`
+   → `notifyLateGenerationTerminals`）扫到它；
+3. 查库核对。
+
+结果：
+
+- `generationRecord.metadata` → `{"agentTurnNotified":"delivered","agentTurnNotifiedAt":"…"}`
+  ⇒ **Nest reaper 真实路径确实发了通报**；
+- `agentMessage` 该线程 → 新增 `seq=3`，`metadata = {"outOfTurn":true}`，
+  内容 `画布当前为空，未找到 video-p1e2e-probe；该视频生成已失败，节点不在画布上，无产物可查。`
+  ⇒ **回合外简报正常落库 ⇒ 用户刷新后可见**。
+
+⇒ 与 §16.2 探针会话（只有 seq=1/2、无 outOfTurn 行）对照，**差异的根因就是
+「探针直打 runtime 绕过了 Nest reaper」** ⇒ Nest 侧 `onDelivered → projectOutOfTurnRuns`
+（`agent.service.ts:359-366` / `483-484`）从未被触发 ⇒ 落库通道没启动。
+**这不是产品缺陷，是探针装置绕过了真实触发链。**
+
+### 17.5 订正后的结论
+
+| 事项 | §14 / §16 原结论 | 订正后（§17） |
+|---|---|---|
+| 回合外终态通报是否送达 | ❌ 确定性丢失、用户零感知（n=6） | ✅ **送达**（真实用户通道 6/6：v1 3/3 + v2 3/3） |
+| 是否为确定性结构缺陷 | ✅ 是 | ❌ **否**——是探针判据量错了对象（读主流账本，而非旁听流） |
+| 是否要改 runtime 的 `followUp` 语义 | ✅ 三选一修法 | ❌ **不需要**——runtime 的 idle drain 兜底（含 `drainQueued` 非空 prompt 绕过验收门禁）**工作正常** |
+| 是否需要补 `drain` 埋点 | ✅ 必需配套 | ⚠️ **仍值得补**（可观测性缺口真实存在，见 §17.6），但**不是修复本问题的前提** |
+| 真实产品缺陷 | —— | ⚠️ **另有一处真缺陷**（落库侧，见 §17.6），与 §14/§16 描述的「丢失」不是同一件事 |
+
+### 17.6 顺带查实的**两个真实缺口**（与 §14/§16 的定性无关，单独记账）
+
+**缺口 A（可观测性，真实）**：`pi_runtime_queue_ops_total{op="drain",…}` 在生产**零行**
+（实测：`enqueue` 56 行、`drain` 0 行）——`observeQueueOp("drain", …)` 只在
+`stale_dropped` 分支埋点（`session-manager.ts:3053`），**排空成功/失败路径无指标**
+⇒ 「排空是否送达」在生产上不可观测 ⇒ **这正是 §14/§16 判据无法自证的直接原因**：
+没有 drain 指标，只能靠读一个无关的账本，量出错结论。**补埋点是应该做的**，
+但它是「让尺子可校准」，不是「修产品缺陷」。
+
+**缺口 B（落库时序，真实）**：`armOutOfTurnProjection`（`agent.service.ts:506`）在
+**notify 之前**预挂订阅（等 SSE open ≤3s），`projectOutOfTurnRuns` 在
+**delivered 之后**记账。两者之间若发生异常（arm 失败 / 订阅被 TTL 回收 /
+runtime 在 notify 与记账之间重启），该轮简报就**既不实时推送、也不落库**。
+生产有 `245` 条 `outOfTurn` 行说明**主路径正常**，但该时序窗口的失败无兜底、
+无指标（无 `out_of_turn_projection` 失败计数）⇒ 属**信号缺口 + 窄窗口风险**，
+需要独立立项评估（**不是** §14/§16 描述的那个缺陷）。
+
+### 17.7 方法学沉淀（本节最值钱的部分）
+
+1. ⭐⭐ **判据必须先证明它量的是「你要量的那个量」**。§16 判据说要量「用户是否感知」，
+   实现却在量「Nest 主流账本长度」——**两者在回合外场景下必然不同**。
+   ⇒ 每次下定性结论前，先问：**「我的判据在『应该 PASS 的场景』下会不会 PASS？」**
+   §16 的判据在 §15 已 PASS 的 X1 场景里也是「零增长」——**尺子本就没被校准过**。
+2. ⭐⭐ **反证优先于加样本**：n=6 一致 ≠ 正确。当同一批样本的**服务端事实**与判据
+   结论冲突时，先怀疑判据。§17.1 只需一条 `GET /sessions/:id/snapshot` 就能翻案，
+   而 §14+§16 花了两个波次、六个样本。
+3. ⭐ **「零感知」这类否定结论尤其危险**：它无法自证（看不到 ≠ 不存在），
+   且**天然对判据偏差免疫**（判据量错对象时，它永远返回「零」）。
+   ⇒ 否定结论必须配一条**正向独立通道**交叉验证（本例＝真实用户 SSE 通道 + 落库表）。
+4. ⭐ **绕过了触发链的实验装置不能代表产品行为**：本轮探针直打 runtime 的
+   `/notify-generation`，而生产真实路径是 `reaper → arm → notify → projectOutOfTurnRuns`
+   ⇒ 装置简化本身就是偏差源。**实验装置必须复刻真实触发链**，否则测的是「被简化的世界」。
+5. ⭐ **判据失真要留档，不能静默改写**：§14/§16 已在 master（#1085）⇒ 本节显式订正，
+   并保留原章节原文（供后续复盘「尺子怎么坏的」）。
+
+### 17.8 遗留（下一波要做）
+
+- ⭐ 缺口 A：`observeQueueOp("drain", …)` 补成功/失败埋点（让尺子可校准）——**独立立项**。
+- ⭐ 缺口 B：`arm → notify → project` 时序窗口的失败兜底 + 失败计数——**独立立项**。
+- ⚠️ §16.1 的「自然失败触发器」仍然无效（403 配额墙 / 默认走 flash 档），
+  ⇒ **自然路径的失败样本仍拿不到**；但这**已不影响 P1 的定性**（P1 用受控装置即可定，
+  而 §17 已证明受控装置必须走真实链路）。
+- ⚠️ §16.2 探针脚本 `p1-controlled-resample.py` **须标记为作废**（判据量错对象），
+  替代品为 `p1-verdict-resample.py`（真实用户通道 + 落库双判据）。
