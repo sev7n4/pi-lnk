@@ -29,6 +29,57 @@ function makePrisma(records: Array<Record<string, unknown>>, threads: Record<str
 	return { prisma: prisma as LateNotifyPrisma, updated };
 }
 
+/**
+ * ⭐ **有状态 fake prisma**（缺口① 修复用）：让 mock 如实执行
+ *  - `where.metadata.not/contains` 过滤（L1 两段查询的真实语义）；
+ *  - `update` 写回 store 并刷新 `updatedAt`（模拟 prisma `@updatedAt`）；
+ *  - 下一轮 `findMany` 能读到上一轮写回的 metadata。
+ *
+ * 缺了「写回 store」这一条 ⇒ 计数永远读回初始值 ⇒ 测不出「计数是否持久化」，
+ * 正是本文件头「运行层失守」同族陷阱（mock 绕开 ⇒ 假绿）。
+ */
+function makeStatefulPrisma(records: Array<Record<string, unknown>>, threads: Record<string, string> = {}) {
+	const nowIso = () => new Date().toISOString();
+	const store = new Map<string, Record<string, unknown>>();
+	for (const r of records) {
+		store.set(String(r.id), { updatedAt: nowIso(), ...r });
+	}
+	const updated: string[] = [];
+	const writes: Array<Record<string, unknown>> = [];
+	const prisma = {
+		generationRecord: {
+			findMany: async (args: { where?: Record<string, any>; take?: number }) => {
+				const w = args.where ?? {};
+				let out = [...store.values()];
+				if (w.metadata?.not?.contains) out = out.filter((r) => !String(r.metadata).includes(w.metadata.not.contains));
+				if (w.metadata?.contains) out = out.filter((r) => String(r.metadata).includes(w.metadata.contains));
+				if (w.status?.in) out = out.filter((r) => w.status.in.includes(String(r.status)));
+				if (w.sessionId?.not === null) out = out.filter((r) => r.sessionId != null);
+				if (w.nodeId?.not === null) out = out.filter((r) => r.nodeId != null);
+				if (w.updatedAt?.gte) {
+					const gte = new Date(w.updatedAt.gte).getTime();
+					out = out.filter((r) => new Date(String(r.updatedAt)).getTime() >= gte);
+				}
+				out.sort((a, b) => new Date(String(a.updatedAt)).getTime() - new Date(String(b.updatedAt)).getTime());
+				return args.take ? out.slice(0, args.take) : out;
+			},
+			update: async ({ where, data }: { where: { id: string }; data: { metadata: string } }) => {
+				updated.push(where.id);
+				const meta = JSON.parse(data.metadata) as Record<string, unknown>;
+				writes.push(meta);
+				const cur = store.get(where.id);
+				if (cur) store.set(where.id, { ...cur, metadata: data.metadata, updatedAt: nowIso() });
+				return {};
+			},
+		},
+		agentThread: {
+			findFirst: async ({ where }: { where: { sessionId: string } }) =>
+				threads[where.sessionId] ? { id: threads[where.sessionId] } : null,
+		},
+	} as unknown as LateNotifyPrisma;
+	return { prisma, updated, writes, store };
+}
+
 const silentLogger = { warn: () => undefined, log: () => undefined };
 
 function rec(overrides: Record<string, unknown> = {}) {
@@ -173,15 +224,19 @@ describe("notifyLateGenerationTerminals", () => {
 		expect(updated).toEqual(["rec-1"]);
 	});
 
-	it("notifyGeneration 抛错 → 不落标记（下一轮巡检重试）", async () => {
-		const { prisma, updated } = makePrisma([rec()], { "canvas-1": "canvas-1:main" });
+	it("notifyGeneration 抛错 → 不落 agentTurnNotified 标记（下一轮巡检重试），但推进 attempts 计数", async () => {
+		const { prisma, updated, writes } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
 		const client = {
 			notifyGeneration: async () => {
 				throw new Error("ECONNREFUSED");
 			},
 		};
 		expect(await notifyLateGenerationTerminals(prisma, client, silentLogger)).toBe(0);
-		expect(updated).toEqual([]);
+		// 计数推进会写一次库（缺口① 修复：否则下一轮读回 undefined ⇒ 计数归零 ⇒ 无限重试）
+		expect(updated).toEqual(["rec-1"]);
+		expect(writes[0].agentTurnNotifyAttempts).toBe(1);
+		// ⛔ 但绝不落 agentTurnNotified —— 那是「已处理」的终态标记，落了就再也不重试了
+		expect(writes[0].agentTurnNotified).toBeUndefined();
 	});
 
 	it("piLateNotifyEnabled：PI_RUNTIME_URL 缺省 / MODE=off → false", () => {
@@ -464,13 +519,17 @@ describe("notifyLateGenerationTerminals —— L3 重试封顶", () => {
 		return { notifyGeneration: async () => { throw new Error("session not found: canvas-1:main"); } };
 	}
 
-	it("未到封顶：失败不落 marker（下轮重试）", async () => {
-		const { prisma, updated } = makePrisma([
+	it("未到封顶：失败推进 attempts 计数但**不**落 agentTurnNotified（下轮重试 + L1 兜底不被打破）", async () => {
+		const { prisma, updated, writes } = makeStatefulPrisma([
 			rec({ metadata: JSON.stringify({ agentTurnNotifyAttempts: LATE_NOTIFY_MAX_ATTEMPTS - 2 }) }),
 		], { "canvas-1": "canvas-1:main" });
 		const handled = await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
 		expect(handled).toBe(0);
-		expect(updated).toEqual([]);
+		// 计数推进必须落一次库（否则下一轮读回 undefined ⇒ 计数归零 ⇒ 无限重试）
+		expect(updated).toEqual(["rec-1"]);
+		expect(writes[0].agentTurnNotifyAttempts).toBe(LATE_NOTIFY_MAX_ATTEMPTS - 1);
+		// ⛔ 绝不能落 agentTurnNotified：那会让 L1 pending 判定跳过本记录 ⇒ 补投兜底被打破
+		expect(writes[0].agentTurnNotified).toBeUndefined();
 	});
 
 	it("达到封顶：落 undeliverable:session-gone（L1 仍视为 pending）", async () => {
@@ -495,6 +554,98 @@ describe("notifyLateGenerationTerminals —— L3 重试封顶", () => {
 		const pendingStill = await notifyPendingForSession(prisma, spy, silentLogger, "canvas-1", { threadId: "canvas-1:main" });
 		expect(pendingStill).toBe(1);
 		expect(called).toBe(1);
+	});
+});
+
+// ── 缺口①：L3 封顶计数未持久化 ⇒ 封顶永不可达 ⇒ 无限重试 ────────────────────
+//
+// 【生产实证 2026-12-08】真实用户 video 记录 `cmxewf0e90044mk01lh1jxyd2`
+// 连续 6 次投递失败，日志**每次都写「第 1 次，下轮重试」**
+// ⇒ `nextAttemptCount` 恒返回 1 ⇒ `LATE_NOTIFY_MAX_ATTEMPTS` 的封顶分支
+// 永不可达 ⇒ 该记录被无限重试（reaper 每 5min 一轮，永不停止、永不落终态标记）。
+//
+// 【根因】catch 分支「未到封顶」只 warn **不写库** ⇒ 下一轮读回
+// `meta.agentTurnNotifyAttempts === undefined` ⇒ 计数归零 ⇒ 永远差一次到封顶。
+//
+// 【修法要点】推进计数时**只写 attempts，不写 `agentTurnNotified`**——
+// 后者是 L1 pending 判定的键（`isBriefPendingOutcome` 只认 `undeliverable:` 前缀
+// 为 pending），一旦写成别的值，L1 补投兜底就会跳过本记录 ⇒ 简报永久失联。
+
+describe("缺口① —— L3 封顶计数必须持久化（否则无限重试）", () => {
+	function clientThatThrows() {
+		return { notifyGeneration: async () => { throw new Error("session not found: canvas-1:main"); } };
+	}
+
+	it("投递失败必须把 attempts 写进 metadata（否则下一轮读回 undefined，计数归零）", async () => {
+		const { prisma, writes } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
+		await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		expect(writes).toHaveLength(1);
+		expect(writes[0].agentTurnNotifyAttempts).toBe(1);
+	});
+
+	it("连续失败时计数逐轮递增（下一轮必须读到上一轮写回的值）", async () => {
+		const { prisma, writes } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
+		for (let i = 0; i < 3; i++) {
+			await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		}
+		expect(writes.map((w) => w.agentTurnNotifyAttempts)).toEqual([1, 2, 3]);
+	});
+
+	it("⚠️ 第 6 次失败落 undeliverable:session-gone ⇒ 封顶真正可达（改前永不可达）", async () => {
+		const { prisma, writes } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
+		for (let i = 0; i < LATE_NOTIFY_MAX_ATTEMPTS; i++) {
+			await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		}
+		// 前 5 次：只推进计数，不落终态 marker
+		expect(writes.slice(0, LATE_NOTIFY_MAX_ATTEMPTS - 1).every((w) => w.agentTurnNotified === undefined)).toBe(true);
+		expect(writes.map((w) => w.agentTurnNotifyAttempts)).toEqual([1, 2, 3, 4, 5, 6]);
+		// 第 6 次：封顶 marker 落下，计数一并持久化
+		const last = writes[writes.length - 1];
+		expect(last.agentTurnNotified).toBe("undeliverable:session-gone");
+		expect(last.agentTurnNotifyAttempts).toBe(LATE_NOTIFY_MAX_ATTEMPTS);
+	});
+
+	it("⛔ attempts 落库不得写 agentTurnNotified（L1 补投兜底不能被打破）", async () => {
+		const { prisma, writes } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
+		await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		expect(writes[0].agentTurnNotified).toBeUndefined();
+		expect(JSON.stringify(writes[0])).not.toContain("agentTurnNotified");
+	});
+
+	it("⚠️ 只带 attempts 标记的记录，L1 视角仍是 pending ⇒ 会话复活后必被补投", async () => {
+		const { prisma } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
+		await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger); // 落 attempts=1
+		const sent: string[] = [];
+		const ok = {
+			notifyGeneration: async (_s: string, p: { recordId?: string }) => {
+				sent.push(String(p.recordId));
+				return { delivered: true };
+			},
+		};
+		const n = await notifyPendingForSession(prisma, ok, silentLogger, "canvas-1", { threadId: "canvas-1:main" });
+		expect(n).toBe(1);
+		expect(sent).toEqual(["rec-1"]);
+	});
+
+	it("封顶后 reaper 短路：第 7 轮不再调用 notifyGeneration（刷屏停止）", async () => {
+		const { prisma } = makeStatefulPrisma([rec()], { "canvas-1": "canvas-1:main" });
+		for (let i = 0; i < LATE_NOTIFY_MAX_ATTEMPTS; i++) {
+			await notifyLateGenerationTerminals(prisma, clientThatThrows(), silentLogger);
+		}
+		let called = 0;
+		const spy = { notifyGeneration: async () => { called += 1; return { delivered: true }; } };
+		const handled = await notifyLateGenerationTerminals(prisma, spy, silentLogger);
+		expect(handled).toBe(0);
+		expect(called).toBe(0);
+	});
+
+	it("⛔ L1 补投路径不推进 attempts（两腿计数分离：L2 才封顶，L1 由用户 turn 驱动）", async () => {
+		// 若 L1 也写 attempts ⇒ 用户在场的一次补投失败会把 L2 的封顶计数提前推满
+		// ⇒ reaper 提前落 undeliverable ⇒ 反而少了一次 push 机会。
+		const { prisma, writes } = makeStatefulPrisma([rec({ metadata: JSON.stringify({}) })], { "canvas-1": "canvas-1:main" });
+		const boom = { notifyGeneration: async () => { throw new Error("session not found"); } };
+		await notifyPendingForSession(prisma, boom, silentLogger, "canvas-1", { threadId: "canvas-1:main" });
+		expect(writes).toEqual([]);
 	});
 });
 
