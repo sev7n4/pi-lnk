@@ -686,3 +686,70 @@ followup HTTP 202 {"queued":true,"entryId":"01a25484-13cb-7483-b1d7-7fa3ae6ef111
 | 反面影响 | **完成回执在 idle 时也被丢弃**（F5）⇒ 反而**没**产生噪音；噪音只出现在「run 在跑且无 trigger」的窄窗口（C3 的 2 条） |
 | 建议 | **立项修代码**：终态通报不应走 `followUp`（语义与「回合外」场景不匹配）。可选修法：① idle 时直接 `lane.prompt(text)` 开一轮并绕过验收门禁；② 改走 `steer`（语义＝「立刻接话」，边界条件更宽）；③ 给 `lane.followUp` 补「idle 也落地」的语义。**另需补 `observeQueueOp("drain", …)` 成功/失败埋点**，否则修完也无法证明修好了。 |
 | 附带发现 | 同一会话还暴露 **`set_video_prompt_preset` 的 `camera` 嵌套对象参数被工具调用序列化层摊平** ⇒ 校验失败 ⇒ agent 连试 **14 次**不同写法后放弃（F2 思考摘要原文：「这是底层工具调用序列化层的限制……它总是被展」）。**独立缺陷，建议单独立项。** |
+
+---
+
+## 15. 【X1 复测 PASS】视频时间线包络修复（PR #1082）生产复测
+
+> 承接：§4 的 P0 缺陷（内部端点缺包络 ⇒ 工具谎报失败 ⇒ 画布留下重复成片节点）与 §12 的 P0 修复。
+> 修复：PR **#1082**（master `c837891a`，`fix(agent): 视频时间线内部端点补 {code,message,data} 包络（P0）`）。
+> **判据只认服务端事实**：`AgentEvent` 工具结果 + `Session.canvasData` 节点 + 画布节点 id/标题；不依赖探针 DOM。
+
+### 15.1 修复前基线（对照面）
+
+| 维度 | 修复前（§4 实测） |
+|---|---|
+| 内部端点响应 | HTTP 201 body `{"ok":false,"error":"timeline_draft_not_found"}`（**无 `code`**） |
+| 工具层文案 | `empty envelope`（`NestClient` 判 `payload.code !== 0`） |
+| 画布结果 | **2 个重复 `vt_` 成片节点**（X1 实测） |
+
+### 15.2 修复后生产取证（三条独立证据）
+
+**证据 A：容器内真实 dist 断言 44/44 全过**（`prod-assert-envelope.mjs`，对 `/app/apps/server/dist/agent/video-timeline.controller.js` 做 `import` 执行，非 grep）
+
+- 内部 4 端点成功 ⇒ `code===0` + `message` + `data` 平铺业务载荷（`nodeId` 在 `data` 顶层）
+- 内部 4 端点业务失败 ⇒ 仍 `code===0`，`data.ok===false` + `data.error` 保留真实原因
+- **浏览器通道（`/api/video-timeline/*`）刻意未改** ⇒ 仍裸 body、无 `code`（未误伤既有契约）
+- 线上 `lnkpi-api` 镜像 tag = `c837891a1fa4…` = #1082 的 squash commit ⇒ **API 侧无需 runtime-deploy**（改动只在 `apps/server/`）
+
+**证据 B：生产 live 直连内部端点（同一真实 session，修复后）**
+
+```bash
+POST /api/agent/internal/video-timeline/edit        # header: x-lnkpi-service-token
+POST /api/agent/internal/video-timeline/propose-render
+⇒ HTTP 201 {"code":0,"message":"ok","data":{"ok":false,"error":"timeline_draft_not_found"}}
+⇒ code===0 ✅ | data.ok===false ✅ | empty envelope ❌（修复前必然命中）
+```
+
+**证据 C：真实账号 UI 复测（n=5 定向，其中 2 轮有效覆盖目标路径 ⇒ n=2 有效样本）**
+
+定向气泡**显式点名 `video_timeline_create`**（否则模型把「剪成一条成片」理解成生成设定 ⇒ 不建时间线草稿 ⇒ 判据 N/A）。
+
+| 轮次 | 会话 | `video_timeline_create` 调用 | distinct `vt_` nodeId | `empty envelope` | 画布 `vt_` 节点 | 同标题重复组 | 判定 |
+|---|---|---|---|---|---|---|---|
+| **T1** | `cmxeftkvb01njoh0102otxq26` | **3 次** | **1**（`vt_a7b8cd7d…`） | 0 | **1**（总 5 节点） | **无** | ✅ **PASS** |
+| T2 | `cmxeg4d2c02bfoh0140p6vxpx` | 0 | — | — | 0（总 2 节点） | 无 | N/A（未走到时间线路径） |
+| T3 | `cmxeg828n02o6oh01jervua4g` | 0 | — | — | 0（总 4 节点） | 无 | N/A（停在「等生成完成」循环） |
+| **T4** | `cmxegkt550370oh018dxzuddx` | **1 次** | **1**（`vt_202765da…`） | 0 | **1**（总 5 节点） | **无** | ✅ **PASS** |
+| T5 | `cmxegq0jx03droh01378ngkhw` | 0 | — | — | 0（总 3 节点） | 无 | N/A（未走到时间线路径） |
+
+- T1/T4 的工具结果 100% 为 `{"ok":true,"nodeId":"vt_…","trackCount":2,"estimatedVisualDurationSec":10}`，**零 `empty envelope`**、零 `ok:false` 业务失败。
+- **T1 最关键**：调用 **3 次**（模型反复重试）却只产出 **1 个** `vt_` 节点 ⇒ 修复前该场景正是「3 次调用 → 3 个重复节点」。
+
+**⇒ X1 判定：✅ PASS（n=2 有效样本，0 FAIL）。重复成片节点已消失，工具不再谎报失败。**
+
+### 15.3 复测方法学沉淀（本次新踩的坑）
+
+1. **判据口径**：runtime 侧拿到的是 `NestClient` **解包后**的业务载荷 ⇒ 成功 = `{"ok":true,nodeId,…}`（**没有 `code` 字段**，`code` 在 HTTP 外层已被消费）；失败 = `{"ok":false,error:"… empty envelope"}`。**按 `"code":0` 匹配工具层结果永远 0 命中**（我第一版判定器就踩了）。
+2. **结果体是 JSON 字符串包过的** ⇒ 内部引号是转义的（`\"ok\":true`）⇒ 匹配前必须反转义。
+3. **探针侧两处硬伤（均为重建后引入，非产品缺陷）**：
+   - 侧栏 `f.click()` **只点一次**——`dispatchEvent(click)` + `click()` = 开关两次 = 又关上 ⇒ `send=NO_SEND` ⇒ 消息压根没发出去。
+   - **plan 模式的确认入口不是按钮**：`propose_plan` 走 `registry.waitForUser`（`services/pi-runtime/src/tools/propose-plan.ts:130`），用户响应入口是**在对话里回复** ⇒ 只会点 `proposal-card` 的探针必然等满 `ASK_USER_TIMEOUT_MS` ⇒ 服务端返回 `decision:"timeout"`。修法：检测 `plan_proposed`/`waiting_user{status:'waiting'}` 时用 `POST /api/agent/chat/conversation`（body `{sessionId, message, threadId?}`）自动推进。
+4. **T1/T4/T2/T3/T5 的探针自证字段**：`send=CLICKED`、`confirmClickCount=1/2`（真点了「落锚生成」）、`autoContinueCount=3` ⇒ 探针确实代替了真实用户；**样本有效性先看这三个字段，再谈产品结论**。
+5. **N/A 必须显式排除、不计入分母**：n=5 中 3 轮未走到 `video_timeline_create` ⇒ 有效样本 n=2，如实报告。
+6. **内部端点 service token 的环境变量名 = `LNKPI_NEST_SERVICE_TOKEN`**（不是 `INTERNAL_SERVICE_TOKEN`/`SERVICE_TOKEN`；猜错 ⇒ 401 `Invalid service token`），header 仍是 `x-lnkpi-service-token`（非 Bearer）。
+
+### 15.4 遗留（新发现，与 §4 的包络缺陷无关）
+
+- ⭐ **行为路由问题**：用户说「两个镜头剪成一条成片连着播」，模型**即便已 `load_skill(video-timeline-editing)` 也常不走 `video_timeline_create`**（T2/T3/T5 三轮）⇒ 走「建两个独立视频节点」路线。**这不是包络缺陷**（包络已修且已复测 PASS），是 skill 触发/路由仍不够强 ⇒ 建议**独立立项**，不要与 #1082 混账。
+- ⭐ **准备阶段自我终止**（§14.1 F1–F4 同型）：T3 停在 `get_generation_status` 循环等生成完成，回合未走到时间线 ⇒ 探针超时；本轮未取得「回合自行收工」的服务端证据，**不下结论**。
