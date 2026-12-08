@@ -753,3 +753,65 @@ POST /api/agent/internal/video-timeline/propose-render
 
 - ⭐ **行为路由问题**：用户说「两个镜头剪成一条成片连着播」，模型**即便已 `load_skill(video-timeline-editing)` 也常不走 `video_timeline_create`**（T2/T3/T5 三轮）⇒ 走「建两个独立视频节点」路线。**这不是包络缺陷**（包络已修且已复测 PASS），是 skill 触发/路由仍不够强 ⇒ 建议**独立立项**，不要与 #1082 混账。
 - ⭐ **准备阶段自我终止**（§14.1 F1–F4 同型）：T3 停在 `get_generation_status` 循环等生成完成，回合未走到时间线 ⇒ 探针超时；本轮未取得「回合自行收工」的服务端证据，**不下结论**。
+
+---
+
+## 16. 【P1 复采】受控复采 n=4 ⇒ 零感知 4/4，确定性结构缺陷成立
+
+> §14 用 n=2 受控实验把 P1 定性为结构性缺陷。本节按「3–5 例确认可复现性」的要求复采，
+> 并**先交代自然路径为何没产出样本**（避免把「拿不到失败样本」误读成「P1 不可复现」）。
+
+### 16.1 自然路径复采（F1–F5）：**触发器失效**，不是「不可复现」
+
+| 轮次 | 会话 | 生成终态 | 说明 |
+|---|---|---|---|
+| F1 | `cmxeh8h2o03jooh014vwcylo7` | 4×`completed`（`agnes-image-2.1-flash`） | 图全成，末帧因提议守卫未重复发起 |
+| F2 | `cmxehjw22045aoh01t3rbgoo1` | 2×`completed`（`agnes-video-2.5-flash` + image） | 视频成功 |
+| F3 | `cmxehmtkl04caoh01v9rd8jwi` | 1×`generating`（`agnes-video-2.5-flash`） | 等渲染中 |
+| F4 | `cmxehqyt104ngoh0150sqlzg4` | 1×`completed`（image） | 视频节点模型换成 `seedance-2.5-flash` |
+| F5 | `cmxehxrpi051voh01v1v0em1l` | 0 | 停在确认卡，用户未点 |
+
+⇒ **5 轮零失败终态** ⇒ 自然路径拿不到失败样本。
+
+**根因（回代码核实，非印象）**：
+
+- `packages/agent/src/tools/upstream-retry.ts`：**`403` 在 `NON_RETRYABLE`** ⇒ 才会立即落 failed；而 **`503 video_queue_full` 在 `RETRYABLE`**（连同 429/5xx/ETIMEDOUT 等）⇒ 平台有健康重试机制 ⇒ 窗口内 `status=generating` 是**正确行为**，最终常转 `completed`。
+- `packages/shared/src/studioModelCatalog.ts`：`agnes-video-2.5`（完整版，line 333）仍在目录，但**默认是 `agnes-video-2.5-flash`**（line 540）⇒ 路由到 flash 档 ⇒ **不再触发 403 配额耗尽**。
+- runtime 近 600 行日志统计：**429×1 / 503×13 / 零 403** ⇒ 佐证。
+
+⇒ **要拿自然失败样本需恢复可靠触发器**（如让账号欠费、或临时下架某模型）——**属环境准备，需单独决策**，不擅自改生产配置。
+
+### 16.2 受控复采（n=4）：确定性零感知
+
+装置（`p1-controlled-resample.py`，每例**全新 idle 会话**，避免状态污染）：
+
+1. `POST /api/sessions` 建会话 → ⭐ **新会话没有 thread**（threadId 与画布 sessionId 解耦）⇒ 必须先 `POST /api/agent/chat/conversation` 发一条消息建 thread，再等 `turn_settled` ⇒ **进入 idle 条件**（这正是「回合外终态通报」的真实场景）。
+2. runtime pod 内 `POST http://127.0.0.1:8100/sessions/:sid/notify-generation`（**无鉴权**，内网），body `{nodeId, status:'failed', kind:'视频', error:'受控实验第N例'}` ⇒ 返回 `{"delivered":true}`。
+3. 观察 90s：判据 = **对话事件数是否增加** + **是否出现失败/受控实验文本**；并核对生产指标 `pi_runtime_notify_generation_terminal_total{outcome="delivered"}` 与 `pi_runtime_queue_ops_total{op="enqueue",kind="followUp"}` 的 Δ。
+
+| case | session | 事件数变化 | 用户看到失败文本 | `delivered` Δ | `enqueue followUp` Δ | 判定 |
+|---|---|---|---|---|---|---|
+| 1 | `cmxei8km905bfoh01qrewjr2v` | 5 → 5 | ❌ 无 | +2 | +2 | ❌ **零感知** |
+| 2 | `cmxeiapkl05cdoh019ndion25` | 5 → 5 | ❌ 无 | +1 | +1 | ❌ **零感知** |
+| 3 | `cmxeicuft05d3oh01454lt9j2` | 5 → 5 | ❌ 无 | +1 | +1 | ❌ **零感知** |
+| 4 | `cmxeif37405dvoh01aql0wc62` | 5 → 5 | ❌ 无 | +1 | +1 | ❌ **零感知** |
+
+⇒ **通报被 runtime 接受并入队（指标每次 +1），却从未抵达用户（事件数零增长、无失败文本）**。
+
+### 16.3 结论
+
+| 事项 | 结论 |
+|---|---|
+| 可复现性 | ✅ **累计 n=6 全部零感知**（§14 的 n=2 + 本节 n=4）⇒ **确定性丢失**，非概率竞态 |
+| 修代码 vs 改契约 | ✅ **修代码**（`followUp` 语义与「回合外终态通报」天然不匹配，见 §14.5 根因链） |
+| 修法候选 | ① idle 时直接 `lane.prompt(text)` 开一轮并绕过验收门禁；② 改走 `steer`（语义＝「立刻接话」，边界更宽）；③ 给 `lane.followUp` 补「idle 也落地」 |
+| **必需配套** | ⭐ **补 `observeQueueOp("drain", …)` 的成功/失败埋点**（现仅 `stale_dropped` 分支有）⇒ 否则修完**无法证明修好了**（排空是否送达在生产上不可观测） |
+| 待决策 | 修法三选一 + 是否同时做「自然失败触发器」的环境恢复（§16.1） |
+
+### 16.4 执行层踩坑（**均为本地脚本，非产品缺陷**）
+
+① 多行 SSH 命令被本地 `/bin/sh` 拆解 ⇒ 改用 `subprocess.run([...argv])` **不经 shell**；
+② JS 传给远端 node 的引号地狱 ⇒ **base64 传输**（`node -e "eval(Buffer.from(process.argv[1],'base64').toString())" <b64>`）；
+③ Python f-string 里的 JS 花括号会被 Python 解析 ⇒ 改普通字符串拼接；
+④ `urllib` 返回 bytes ⇒ 需 `json.loads(body.decode())`；
+⑤ **新会话没有 thread** ⇒ 复采脚本必须先建 thread 再等 `turn_settled`，否则 403。
