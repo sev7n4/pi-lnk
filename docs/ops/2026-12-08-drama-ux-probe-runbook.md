@@ -12,11 +12,11 @@
 |---|---|---|
 | 账号 | 生产真实账号（手机号 + 固定验证码），JWT 由服务端 `JWT_SECRET` 现场铸造（`ssh deploy-cvm`） | 不用 mock 账号；权限/配额/模型路由与真实用户一致 |
 | 浏览器 | headless Chrome（`--headless=new --no-sandbox --remote-debugging-port=9223`），`--window-size=1440,900` | 与 `scripts/prod-cdp-smoke.mjs` 同源纪律 |
-| 视口修正 | **browser 级** `Browser.setWindowBounds` → 换新连接复核 `innerWidth ≥ 767` | session-scoped 修正不持久（踩坑记录） |
+| 视口修正 | **页级** `Emulation.setDeviceMetricsOverride`（1440×900，mobile=false）→ 同连接复核 `innerWidth ≥ 767` | ⚠️ 旧做法是 **browser 级** `Browser.setWindowBounds`：headless 里所有 tab **共享同一个 windowId**，并发两轮会互相覆盖对方窗口尺寸 ⇒ 其中一轮拿到 `innerWidth=756`（<767）被判「PC 视口失败」⇒ 轮次批量作废。Emulation 是**页级、互不干扰**，且探针整轮用同一条连接 ⇒ 覆盖不丢（`session-scoped` 修正不持久的老坑，只在「换连接复核」时才会踩） |
 | 注入 | `Page.addScriptToEvaluateOnNewDocument` 写 `localStorage.token` | `tab_goto` 拒绝 `javascript:` URL |
 | 会话 | 每轮新建（`POST /api/sessions`） | 避免前序状态污染 |
 | 发送 | 真实 composer：`textarea.mention-input-field` 写值 + 点 `.dock-generate-btn` | 真实用户路径，不走 API 直发 |
-| 技能胶囊 | 可选：`button[aria-label="更多"]` → `open-skill-sheet` → `[data-testid="pick-skill"]`（**按描述别名匹配**，选项展示的是 description 不是 id；勾选后 sheet 自动收起，须重开） | 复刻「用户先选技能再提需求」 |
+| 技能胶囊 | 可选：`button[aria-label="更多"]` → `open-skill-sheet` → `[data-testid="pick-skill"]`（**按技能名 + 多个中文关键词**匹配，选项展示的是 label+description 不是 id；勾选后 sheet 自动收起，须重开） | 复刻「用户先选技能再提需求」；⚠️ description 在刀 3-lite 后已改写，**单一别名会失效** ⇒ 别名表用「技能名 + 多个中文关键词」兜底 |
 | CDP | **页面级** WebSocket（不用 flatten session，避免随机 1006）；`Runtime.evaluate` / `Network.enable` 带重试 | 渲染器偶发卡死 ⇒ 探针故障自愈 |
 
 ## 2. 判据（只认服务端事实）
@@ -71,7 +71,18 @@ node /tmp/ux-round.mjs --prompts /tmp/ux-prompts-wave2.json --rounds S1,S3,S4,S5
   --concurrency 1 --timeout 900000 --out /tmp/ux-rounds-w3-capsule.json
 ```
 
-⚠️ **并发纪律**：并发 > 1 会让 Chrome 渲染器堆积 ⇒ CDP 超时 ⇒ 轮次批量作废（本轮 wave2d 三轮全挂即此因）。**串行跑**。
+⚠️ **并发纪律**：并发 > 1 时 **Chrome 渲染器堆积** ⇒ CDP 超时 ⇒ 轮次批量作废（本轮 wave2d 三轮全挂即此因）。
+视口已改为页级 Emulation（并发安全），但渲染器堆积的老问题仍在 ⇒ **并发 ≤ 2，且必须配 `sendRetry` + 每轮结束关页签 + 跑前清空全部页签**；出现 CDP 超时立刻降为串行重跑。
+
+### 5.1 探针自身已知 bug（**探针故障 ≠ 产品失败**，记账时必须分开）
+
+| # | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 消息没发出去却空等 15min（伪装成「产品没响应」） | FAB 被**双击**（`dispatchEvent` + `f.click()`）⇒ 侧栏开关切换两次 = 又关上 ⇒ `.dock-generate-btn` 尺寸为 0 | 只点一次；侧栏未展开 ⇒ 立刻判 `RAIL_NOT_OPEN` 并作废该轮 |
+| 2 | 发送按钮 `width/height=0` 仍进入长轮询 | 旧代码的 `NO_SEND` 没有立即作废 | `NO_SEND` 立即作废该轮 |
+| 3 | 并发轮次随机报 `PC viewport FAIL innerWidth=756` | browser 级 `setWindowBounds` 在 headless 下**跨 tab 共享 windowId** ⇒ 并发互相覆盖窗口尺寸 | 改**页级** `Emulation.setDeviceMetricsOverride`（页级互不干扰） |
+
+> ⭐ 第 3 条是**并发专属**故障：串行跑不会复现。教训：探针的「环境修正」动作若作用在**共享资源**上，并发就会互相打架 ⇒ 环境修正必须作用在**本轮私有**对象上。
 
 ## 6. 用户气泡文案要求
 
