@@ -1020,12 +1020,12 @@ runtime 在 notify 与记账之间重启），该轮简报就**既不实时推�
 - ✅ **缺口 A 已闭环（12-08 §18）**：规格 PR #1087 → 实施 PR #1088（master `c823831d`）
   → 部署 tag `6f37ad16` → 生产取证 `drain` 指标由 0 行变为有数据行。
   ⇒ 「排空是否送达」**已可观测**。详见 §18。
-- ⭐ 缺口 B：`arm → notify → project` 时序窗口的失败兜底 + 失败计数——**B-1 已实施**
-  （规格 PR #1089，master `6f37ad16`；实施分支 `feat/gap-b-outofturn-observability`）
+- ✅ **缺口 B B-1 已闭环**（规格 PR #1089 → 实施 PR #1091 → master `dbdf5b27` → 已部署）
   ⇒ 新增 `GET /api/health/out-of-turn-metrics`（arm/project/accept 三类计数）。
   ⭐ 实施期发现规格有 7 处定位偏差（详见缺口 B 规格 §2.5 勘误），其中最关键一条：
   原规格标注的丢弃点是**不可达死代码** ⇒ 照原规格埋点会恒为 0 ⇒ **假阴性**。
-  ⇒ **B-2（兜底路径）待生产数据按联合判据确认窗口 ① 发生后再立项**（缺口 B 规格 §6.3）。
+  ⇒ **生产联合判据已判定：窗口①未确认 ⇒ B-2 暂不立项**（须持续观测）。
+  详见 **§19**。
 - ⚠️ §16.1 的「自然失败触发器」仍然无效（403 配额墙 / 默认走 flash 档），
   ⇒ **自然路径的失败样本仍拿不到**；但这**已不影响 P1 的定性**（P1 用受控装置即可定，
   而 §17 已证明受控装置必须走真实链路）。
@@ -1173,8 +1173,104 @@ pi_runtime_queue_ops_total{op="enqueue",kind="followUp",outcome="ok"} 1
 
 ### 18.7 遗留
 
-- ⭐ **缺口 B**（`arm → notify → project` 时序窗口）：已立项（规格 PR #1089）。
-  建议**先只上 B-1 纯可观测**——新增 `accept.dropped_no_agent_start` 计数，
-  **若生产恒为 0 ⇒ 窗口从未触发 ⇒ B-2 兜底无需立项**（先测量、再改行为）。
+- ✅ **缺口 B B-1 已闭环**（§19）：纯可观测已上线并生产取证 ⇒ **窗口①未确认 ⇒ B-2 暂不立项**。
+  遗留两个独立问题：① `agentTurnNotifyAttempts` 未持久化 ⇒ **无限重试**；
+  ② `arm.timeout` 是混合信号 ⇒ 须按根因分桶（B-3）。
 - ⚠️ 下一轮探针**必须改判据**：以 `drain` 指标 + 真实用户通道（`GET /runs/events`）为双判据，
   不再读 Nest 主流 `AgentEvent` 账本（§17.2 已证明它对回合外场景**必然**停在第一轮）。
+
+---
+
+## 19. 【缺口 B 闭环】回合外投影可观测性上线 + 联合判据判定 —— B-2 暂不立项
+
+### 19.1 合并 → 部署 → 取证全链（PR #1091）
+
+| 环节 | 证据 |
+|---|---|
+| 合并 | #1091 squash ⇒ master `dbdf5b27`（`gh api` 核实真实 HEAD） |
+| master CI | run `48091682624` 全绿；**`Build monorepo` → `Unit and integration tests :: success`**（PR 绿 ≠ master 绿，必须另查 squash commit 的 check-runs） |
+| 部署 | `deploy.yml` run `48091682429` 全绿；**线上镜像 tag = `dbdf5b2715c917da37408fd29bd87df7e3d0629a`（＝本次 squash SHA）** ⇒ 版本对账通过；单副本（不存在「端点读到别的实例」） |
+| 部署范围 | 本轮只改 `apps/server` ⇒ **不涉及 pi-runtime**，无需 `runtime-deploy` |
+| 端点 | `GET /api/health/out-of-turn-metrics` → 200；部署前 404，而**同 controller** 的 `notify-metrics` 200 ⇒ 路由区分度正确（404 是「代码未上线」而非路径写错） |
+
+### 19.2 首读全空 ⇒ 先证明「有流量」，再谈「恒为 0」
+
+部署后首次取数：`{"arm":{},"project":{},"accept":{}}`。
+
+**不能**据此说「窗口从未发生」——否定结论天然对判据偏差免疫。先用 DB 独立核实流量：
+
+- 最新终态 `generationRecord` 距今 **372 分钟**；近 10min / 1h / 6h 终态数 **均为 0**，近 24h 为 62；
+- reaper 的回看窗是 10 分钟 ⇒ 窗内无候选 ⇒ `arm` 从未被调用 ⇒ **全空是「零流量」，不是「埋点失效」**；
+- 佐证：容器日志近 40 分钟 **0 条** `out_of_turn_projection`。
+
+### 19.3 尺子活性验证：埋点真的在计数（排除假阴性）
+
+⭐ **进程内存型 metrics 不能用「另起进程 require 真实 dist」验证**——
+`docker exec` 是**独立进程**（内存隔离），写入后端点读数不变（曾据此误判「端点读的不是同一实例」，
+实为**探针方法错误**）。⇒ 只能用**真实业务流量**触发。
+
+制造两个样本（受控手段，均已回滚/清理）：
+
+| 样本 | 制造方式 | 读数 | 根因判定 |
+|---|---|---|---|
+| ① 旧会话 | 清 `metadata.agentTurnNotified` + `updatedAt=now`（`cmxehqyt104ngoh0150sqlzg4`，6.5h 前） | `arm.timeout = 2`（两次巡检各一次） | ⛔ **环境性 timeout**：runtime 会话目录已被 TTL 逐出 ⇒ `ensureLoaded` 404 ⇒ 订阅开不了。**与窗口①（订阅时序）无因果关系** |
+| ② 新鲜会话 | 建会话 + 发消息建 thread ⇒ runtime `snapshot 200` ⇒ 插终态记录（须补 `userId`/`prompt` 两个 NOT NULL 字段） | `arm.armed=1` → `project.armed_consumed=1` → `accept.snapshot=1` ⇒ 日志 `out_of_turn_turn_persisted ... len=84` | ✅ **完整链路走通**：arm 成功 → project 消费 armed 上下文 → acceptor 捕获整轮 ⇒ **简报成功落库** |
+
+样本②证明：**埋点接线在生产真实路径上确实生效** ⇒ 排除了「恒 0 是死代码/未接线」的假阴性风险。
+
+### 19.4 联合判据判定（缺口 B 规格 §6.3）
+
+| 判据 | 实测 | 结论 |
+|---|---|---|
+| 甲：`project.fallback_subscribe > 0` **且** `accept.dropped_no_agent_start > 0` ⇒ 窗口①确认 | `fallback_subscribe = 0`、`dropped_no_agent_start = 0` | ❌ **窗口①未确认** |
+| 乙：`arm.timeout + arm.expired + arm.failed = 0` ⇒ 窗口①前提不成立 | `2 + 0 + 0 = 2` | ⚠️ 前提成立 ⇒ **不能称「已证伪」** |
+
+⭐ **但 2 次 timeout 的根因已被甄别为「runtime 会话已消失」，不是订阅时序竞态**
+⇒ `arm.timeout` **不能**充当窗口①的判据。
+
+### 19.5 判定结论
+
+- ⇒ **B-2（行为兜底路径）暂不立项**：窗口①在 n=2 的真实样本中**零发生**，
+  且样本②证明 arm→project→落库链路在生产**完整可用**。
+- ⚠️ **限定条件**（不可省略）：n=2 样本过小；`dropped_no_agent_start` 只在
+  「arm 成功 + 简报轮产生 + 订阅没赶上 agent_start」时才会 +1
+  ⇒ 判据乙不成立 ⇒ **须持续观测累积自然流量样本**后再复判。
+
+### 19.6 顺带查实的两个独立问题（与 B-2 无关，单独记账）
+
+1. ⚠️⭐ **无限重试（真实缺陷）**：`late-generation-notify.ts:344` 的「未到封顶」分支
+   **只打日志、不把 `agentTurnNotifyAttempts` 写回 DB** ⇒ 下一轮巡检从 DB 读回 `undefined`
+   ⇒ `nextAttemptCount` 恒返回 **1** ⇒ **永远达不到 6 次封顶**
+   ⇒ **永不落 `undeliverable:session-gone` ⇒ 无限重试**。
+   生产实证：两次失败日志都写「**第 1 次，下轮重试**」。
+   附带代价：每轮多占一次 3 秒 `arm` 超时（arm 在 notify 之前）。
+2. ⚠️⭐ **判据设计缺陷（建议 B-3）**：`arm.timeout` 是**混合信号**
+   （「runtime 会话已消失」vs「订阅时序竞态」）⇒ 现有口径**无法**用它判窗口①
+   ⇒ 须按根因**分桶**，否则未来永远无法用 timeout 判定窗口①。
+
+### 19.7 方法学沉淀（补充 §17.7）
+
+8. ⭐⭐ **「恒为 0」之前先证明「有流量」**：本次部署后首读全空，DB 独立核实
+   「近 6 小时零终态生成」才敢说是零流量而非埋点失效。
+   ⇒ **否定结论的举证责任在「先证有流量」**，不是「看到 0 就下结论」。
+9. ⭐⭐ **进程内存型 metrics 只能靠真实流量验证**：`docker exec` / 另起进程
+   `require` 真实 dist 写入 ⇒ 主进程读数**必然不变**（内存隔离）
+   ⇒ 勿据此断言「端点与埋点不同实例」（那是探针缺陷）。
+10. ⭐⭐ **制造真实样本必须保证「被观察对象存活」**：对已过期的 runtime 会话做实验
+    ⇒ 得到的是**环境性信号**（`session not found` ⇒ arm timeout），
+    不是产品信号 ⇒ **样本的可解释性优先于样本数量**。
+11. ⭐ **探针缺陷当场标注、不得记成产品缺陷**：本轮两次探针 bug
+    （插入脚本跑在 runtime pod 属 ESM `require` 不可用；缺 `userId`/`prompt` 两个
+    NOT NULL 字段）均导致「计数不变」的假象 ⇒ 必须与产品缺陷分账。
+12. ⭐ **混合信号要先分桶再用**：单一 outcome 把两种根因混在一起 ⇒
+    既不能证明「发生过」，也不能证明「没发生过」。
+
+### 19.8 遗留
+
+- ⭐ **B-2 暂不立项**（窗口①未确认）；**须持续观测** `GET /api/health/out-of-turn-metrics`
+  累积自然流量样本后复判（`dropped_no_agent_start` 首次非零即重新立项）。
+- ⚠️ **独立立项①**：`agentTurnNotifyAttempts` 未持久化 ⇒ 无限重试（§19.6-1）。
+- ⚠️ **独立立项② / B-3**：`arm.timeout` 按根因分桶（§19.6-2）。
+- ⚠️ 本轮生产取证遗留：探针会话 `cmxevs8de001smk01386s5tfp` 保留（内部测试账号）；
+  探针 `generationRecord` 已删除；样本①目标记录 `cmxehsmfu04r5oh01edubne9z`
+  已**完全回滚**（`updatedAt` + `metadata` 逐字还原）。
