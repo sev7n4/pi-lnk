@@ -3,6 +3,7 @@
 > 规格：`docs/superpowers/specs/2026-12-08-bible-knife-anchor-and-refslot-design.md`
 > 口径：`docs/ops/2026-12-08-drama-ux-probe-runbook.md`
 > 生产环境：`http://119.29.173.89:8888`（真实账号 17279698608）｜判据只认服务端事实（AgentEvent / `Session.canvasData` / `GenerationRecord`）
+> **第 3 波（2026-12-08，n=28 + 确认点击轮）：`docs/ops/2026-12-08-drama-ux-probe-wave3.md`** ——本文 §4.6 遗留 1「刀 1 严格口径无载体 ⇒ 未验证」在第 3 波已验证为**生产 FAIL**；另发现 P0「视频时间线内部端点缺包络 ⇒ 工具谎报失败 ⇒ 成片节点重复」（PR #1082）。
 
 ---
 
