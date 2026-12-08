@@ -17,6 +17,11 @@ import {
   piLateNotifyEnabled,
   type LateNotifyPrisma,
 } from '../agent/pi-runtime/late-generation-notify'
+import {
+  deliverOutOfTurnFallback,
+  outOfTurnFallbackEnabled,
+  type OutOfTurnFallbackPrisma,
+} from '../agent/out-of-turn-fallback'
 import { TerminalEventBus, terminalEventBus } from './terminal-events'
 import { notifyMetrics, type NotifyReason } from './notify-metrics'
 
@@ -303,6 +308,34 @@ export class GenerationReaperService implements OnModuleInit {
     // （工具仍在等 ⇒ 抑制；否则入 lane followUp，模型主动向用户简报）。
     // 通报失败/未启用不影响回收主链路（fail-soft，下一轮巡检重试）。
     await this.notifyTerminalsOnce(reason)
+    // 缺口 C · 轨道 B：回合外终态简报的**送达兜底**（Nest 侧直接落系统事件消息）。
+    //
+    // 为什么需要它（生产实证）：轨道 A 的 L1 补投只捞 `updatedAt >= now - 24h`
+    // ⇒ 用户离开超过 24h 再回来，补投**连尝试都不做**（生产：同一批 8 个视频，
+    // 用户离开 26.8h 后回来，全部落窗外 ⇒ 「用户回来仍收不到」是可复现的批量丢失）。
+    // 而轨道 A 对 BYOK 会话**结构性不可达**（runtime `ensureLoaded` 用平台默认身份
+    // 预检，BYOK 恒 404；apiKey 不落盘是安全红线，改不了）。
+    //
+    // 互斥：轨道 A 捞「终态后 10min 回看窗」，轨道 B 捞「>24h 且 ≤30 天」⇒ 时间上
+    // 不可能同时命中同一条记录；且轨道 B 落 `agentTurnNotified='system-event:<id>'`
+    // ⇒ 轨道 A / L1 两侧 marker 短路（三条腿互不干扰）。
+    //
+    // 零 LLM / 零 runtime 会话依赖 / 前端零改动。fail-soft 同上。
+    if (outOfTurnFallbackEnabled()) {
+      try {
+        const fb = await deliverOutOfTurnFallback(
+          this.prisma as unknown as OutOfTurnFallbackPrisma,
+          this.logger,
+        )
+        if (fb.delivered > 0 || fb.failed > 0) {
+          this.logger.warn(
+            `[${reason}] 回合外终态送达兜底：落库 ${fb.delivered} 条（扫描 ${fb.scanned} / 跳过 ${fb.skipped} / 失败 ${fb.failed}）`,
+          )
+        }
+      } catch (err) {
+        this.logger.warn(`[${reason}] 回合外终态送达兜底失败（不影响回收）: ${errMessage(err)}`)
+      }
+    }
     // B2 画布节点终态对账（RCA v2 §4-B2）：与通报独立（通报可能被「工具仍在等」抑制，
     // 节点状态修复不能跟着被抑制）。fail-soft。
     try {

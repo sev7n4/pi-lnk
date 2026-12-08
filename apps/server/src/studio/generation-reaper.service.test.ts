@@ -22,6 +22,24 @@ vi.mock('../agent/pi-runtime/late-generation-notify', async (importOriginal) => 
   }
 })
 
+// 缺口 C · 轨道 B（回合外终态简报送达兜底）扫描 mock（file 级）。
+//
+// ⭐ file 级 mock ⇒ **既有 reaper 用例完全不受兜底逻辑影响**（不必给它们的假库
+// 补 agentThread/agentMessage 桩）。挂载点自身的判据用可控桩断言：
+// 「被调用 / flag 关时不调用 / 抛错不崩主链」。
+const fallbackScanMock = vi.hoisted(() =>
+  vi.fn(async () => ({ scanned: 0, delivered: 0, skipped: 0, failed: 0 })),
+)
+const fallbackEnabledMock = vi.hoisted(() => vi.fn(() => true))
+vi.mock('../agent/out-of-turn-fallback', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../agent/out-of-turn-fallback')>()
+  return {
+    ...actual,
+    deliverOutOfTurnFallback: fallbackScanMock,
+    outOfTurnFallbackEnabled: fallbackEnabledMock,
+  }
+})
+
 function makeMeta(extra: Record<string, unknown> = {}) {
   return JSON.stringify({ chargedPoints: 10, ...extra })
 }
@@ -941,5 +959,79 @@ describe('GenerationReaperService B2 终态发散对账（2026-11-29 video-settl
     seedRec({ id: 'r3', type: 'video', sessionId: 's1', nodeId: 'n1', status: 'generating', url: null, createdAt: new Date() })
     await svc.reapOnce('manual')
     expect(reconcileTerminal).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 缺口 C · 轨道 B 挂载点（2026-12-09）。
+ *
+ * 判据只认「**真的调用了兜底扫描 / flag 生效 / 失败不崩主链**」，
+ * 兜底逻辑自身的判据在 `src/agent/out-of-turn-fallback.test.ts`。
+ */
+describe('GenerationReaperService 缺口C送达兜底挂载点（轨道 B）', () => {
+  let svc: GenerationReaperService
+
+  beforeEach(async () => {
+    fallbackScanMock.mockClear()
+    fallbackScanMock.mockResolvedValue({ scanned: 0, delivered: 0, skipped: 0, failed: 0 })
+    fallbackEnabledMock.mockClear()
+    fallbackEnabledMock.mockReturnValue(true)
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        GenerationReaperService,
+        { provide: PrismaService, useValue: { generationRecord: { findMany: vi.fn(async () => []) } } },
+        { provide: PointsService, useValue: { refundInTx: vi.fn(async () => {}) } },
+      ],
+    }).compile()
+    svc = moduleRef.get(GenerationReaperService)
+  })
+
+  it('reapOnce 调用兜底扫描一次（轨道 B 挂在 5min 巡检上）', async () => {
+    await svc.reapOnce('manual')
+    expect(fallbackScanMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('flag 关 ⇒ 不调用兜底扫描（回滚 = 环境变量一行）', async () => {
+    fallbackEnabledMock.mockReturnValue(false)
+    await svc.reapOnce('manual')
+    expect(fallbackScanMock).not.toHaveBeenCalled()
+  })
+
+  it('兜底抛错 ⇒ reapOnce 不崩（fail-soft，绝不影响回收主链）', async () => {
+    fallbackScanMock.mockRejectedValueOnce(new Error('fallback boom'))
+    const warns: string[] = []
+    const errSpy = vi.spyOn(svc['logger'], 'warn').mockImplementation((m: unknown) => {
+      warns.push(String(m))
+      return undefined
+    })
+    const n = await svc.reapOnce('manual')
+    errSpy.mockRestore()
+    expect(n).toBe(0)
+    expect(fallbackScanMock).toHaveBeenCalledTimes(1)
+    // ⭐ 必须留告警：静默吞掉会让兜底失效**完全不可观测**（线上无从发现）。
+    expect(warns.some((w) => w.includes('送达兜底失败') && w.includes('fallback boom'))).toBe(true)
+  })
+
+  it('兜底落库数 > 0 ⇒ 有可观测日志（不能静默送达）', async () => {
+    fallbackScanMock.mockResolvedValueOnce({ scanned: 3, delivered: 2, skipped: 1, failed: 0 })
+    const warns: string[] = []
+    const errSpy = vi.spyOn(svc['logger'], 'warn').mockImplementation((m: unknown) => {
+      warns.push(String(m))
+      return undefined
+    })
+    await svc.reapOnce('manual')
+    errSpy.mockRestore()
+    expect(warns.some((w) => w.includes('送达兜底') && w.includes('落库 2 条'))).toBe(true)
+  })
+
+  it('兜底零落库 ⇒ 不打日志（空扫不制造噪音）', async () => {
+    const warns: string[] = []
+    const errSpy = vi.spyOn(svc['logger'], 'warn').mockImplementation((m: unknown) => {
+      warns.push(String(m))
+      return undefined
+    })
+    await svc.reapOnce('manual')
+    errSpy.mockRestore()
+    expect(warns.some((w) => w.includes('送达兜底'))).toBe(false)
   })
 })
