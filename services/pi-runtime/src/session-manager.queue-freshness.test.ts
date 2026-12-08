@@ -137,8 +137,14 @@ describe("P2 新鲜度门禁：过期 steer/followUp 不静默注入", () => {
 		assert.equal(entry.staleDropped.length, 1, "应留痕一条过期丢弃");
 		assert.deepEqual(
 			metricsCalls,
-			[["drain", "steer", "stale_dropped"]],
-			"指标应记一次 stale_dropped",
+			[
+				["drain", "steer", "stale_dropped"],
+				// 缺口 A（2026-12-08）：新增动作级聚合口径——本轮排空全部被新鲜度门禁拦下时，
+				// 除逐条 stale_dropped 外再记一条 kind="queued" 的聚合。
+				// 本断言**只多不少、不放宽**：逐条那条仍在原位、顺序不变。
+				["drain", "queued", "stale_dropped"],
+			],
+			"指标应记逐条 stale_dropped + 一条聚合 stale_dropped",
 		);
 	});
 
