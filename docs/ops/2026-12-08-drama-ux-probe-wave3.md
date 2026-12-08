@@ -989,10 +989,161 @@ runtime 在 notify 与记账之间重启），该轮简报就**既不实时推�
 
 ### 17.8 遗留（下一波要做）
 
-- ⭐ 缺口 A：`observeQueueOp("drain", …)` 补成功/失败埋点（让尺子可校准）——**独立立项**。
-- ⭐ 缺口 B：`arm → notify → project` 时序窗口的失败兜底 + 失败计数——**独立立项**。
+- ✅ **缺口 A 已闭环（12-08 §18）**：规格 PR #1087 → 实施 PR #1088（master `c823831d`）
+  → 部署 tag `6f37ad16` → 生产取证 `drain` 指标由 0 行变为有数据行。
+  ⇒ 「排空是否送达」**已可观测**。详见 §18。
+- ⭐ 缺口 B：`arm → notify → project` 时序窗口的失败兜底 + 失败计数——**已立项**
+  （规格 PR #1089，master `6f37ad16`）；建议**先只上 B-1 纯可观测**，
+  用生产数据判断窗口实际发生率后再决定是否改行为。详见缺口 B 规格 §4.3。
 - ⚠️ §16.1 的「自然失败触发器」仍然无效（403 配额墙 / 默认走 flash 档），
   ⇒ **自然路径的失败样本仍拿不到**；但这**已不影响 P1 的定性**（P1 用受控装置即可定，
   而 §17 已证明受控装置必须走真实链路）。
 - ⚠️ §16.2 探针脚本 `p1-controlled-resample.py` **须标记为作废**（判据量错对象），
   替代品为 `p1-verdict-resample.py`（真实用户通道 + 落库双判据）。
+
+---
+
+## 18. 【缺口 A 闭环】drain 排空路径可观测性补全 —— 尺子已可校准
+
+> 承接：§17.6 缺口 A（「`observeQueueOp("drain", …)` 只在 `stale_dropped` 分支埋点
+> ⇒ 排空是否送达在生产上不可观测 ⇒ **这正是 §14/§16 判据无法自证的直接原因**」）。
+> 本节记录该缺口的**实施与生产取证**闭环。
+
+### 18.1 为什么这是必须先补的那一块
+
+§17.7 的方法学第 1 条已经点明：**判据必须先证明它量的是「你要量的那个量」**。
+而 §14/§16 的判据之所以能把「送达」误判成「丢失」，根因不是判据逻辑写错，
+而是**判据手上没有可用的信号**：
+
+- 探针要回答「排空是否送达」，唯一的生产侧信号是 `pi_runtime_queue_ops_total{op="drain"}`；
+- 而该指标当时**只覆盖 `stale_dropped` 一个分支** ⇒ 生产实测 `enqueue`=56 行、**`drain`=0 行**；
+- ⇒ 「drain 指标缺失」**同时兼容**「排空成功」与「排空从未发生」⇒ **无法自证**
+  ⇒ 只能改去读一个语义无关的账本 ⇒ 量出错结论。
+
+⇒ **补埋点不是「顺手做的好事」，它是「让尺子可校准」的前提**：
+不补，下一轮探针遇到同类问题仍会重犯同样的错。
+
+### 18.2 实施内容（PR #1088，master `c823831d`）
+
+规格：`docs/superpowers/specs/2026-12-08-gap-a-drain-observability-design.md`（PR #1087）。
+
+**等价物检索结论（第一原则）**：上游 pi 内核**无 metrics 基础设施**
+（`grep -rln "metrics|Counter|Histogram" vendor/.../agent/src/` ⇒ 空）⇒ 无上游等价物；
+复用既有 `observeQueueOp`（`metrics.ts:339`）+ `queue_ops_total`（`metrics.ts:733-738`）
++ outcome 枚举（`metrics.ts:342`）⇒ **纯接线，不新建指标体系、不扩枚举、不造数据字段**。
+
+**改动一：`queuedTriggerItems` 返回可区分的联合类型**
+
+```ts
+| { status: "ok"; items: Array<{ entryId; kind; text }> }
+| { status: "read_failed" }
+```
+
+此前 `catch { return [] }` 把「`lane.watch` 读取失败」**伪装成「队列真空」**——
+两者在调用方眼里完全同形 ⇒ 正常空闲与读取故障**生产上无法区分**。
+
+**改动二：`drainQueued` 补齐全部 9 条退出路径**
+
+| 路径 | 埋点 |
+|---|---|
+| `entry.draining` | `drain/queued/rejected` |
+| `entry.compacting` | `drain/queued/busy` |
+| 队列真空 | `drain/queued/empty` |
+| watch 读取失败 | `drain/queued/not_found` ⭐ 与 empty 区分 |
+| 全部过期 | 逐条 `stale_dropped` + 聚合 `drain/queued/stale_dropped` |
+| **`lane.prompt` 成功（送达）** | **`drain/<kind>/ok`** ⭐ **此前完全无指标** |
+| `lane.prompt` 撞 busy | `drain/<kind>/busy` |
+| `lane.prompt` 真失败 | `drain/<kind>/rejected` |
+
+kind 约定：动作级路径用 `queued`；消息级路径用该条消息自身 kind
+（与既有 `stale_dropped` 粒度一致 ⇒ **可直接相减求排空成功率**）。
+
+**零行为变更**：控制流、返回值语义、时序全部保持，仅新增 metrics 计数。
+
+### 18.3 测试与变异自检
+
+| 环节 | 结果 |
+|---|---|
+| 红测先跑（TDD） | T1–T9 全红（功能缺失）；**T10（纯行为断言）先绿** = 旧基线对照基准 |
+| 新增测试 | `session-manager.queue-drain-metrics.test.ts`（T1–T10），10/10 绿 |
+| 既有回归 | `queue-freshness` 断言同步更新：**只多一条聚合 `stale_dropped`**，逐条那条仍在原位、顺序不变（**只多不少、不放宽**） |
+| 变异自检 ① | 移除 `ok` 埋点 ⇒ T3/T4 **红** |
+| 变异自检 ② | 把 `read_failed` 伪装成 `empty` ⇒ T2 **红** |
+| 全量 | **2270/2270 绿**（连跑两次）；`tsc --noEmit` 通过 |
+
+⚠️ **一次假失败的记账**：全量首跑曾有 `progress-ticker.test.ts` 失败
+（20ms 定时器 + 90ms 等待，**对 CPU 争用敏感**）⇒ 单跑 3/3 绿、
+master 基线 worktree 全量 2260/2260 绿、我的分支连跑两次 2270/2270 绿
+⇒ 判定为**负载抖动，非本次改动引入**（改前改后单跑均绿是直接证据）。
+
+### 18.4 生产取证（三条独立证据）
+
+**证据 A：代码真的进了镜像（不靠 grep 特征串，靠读生产 dist）**
+
+```
+$ kubectl -n pi-lnk-runtime exec $POD -- node --input-type=module -e "…"
+read_failed 出现次数: 3
+上下文: … | if (entry.compacting) { | this.metrics?.observeQueueOp("drain", "queued", "busy"); | return; | } |
+      | const q = await this.queuedTriggerItems(lane); | if (q.status === "read_failed") { | …
+```
+
+⇒ 生产 pod 内的**真实 dist** 含新代码与埋点调用（`read_failed` 3 处）。
+
+**证据 B：部署版本对账**
+
+- 线上 helm `image.tag` = **`6f37ad16`** = 本次部署目标 tag；
+- 部署流水线 `Verify dist content in image` = **success**（`feature_grep=read_failed`）；
+- 回滚基准 = `a9c7579ef`（改 tag 即可回滚，无状态迁移）。
+
+**证据 C：制造一次真实排空，看指标是否出现（核心验收）**
+
+⚠️ 部署后 `queue_ops` 仍**无样本行**——这是**正确行为**（新 pod 进程级计数从零开始，
+且部署后尚无队列操作），**不能**当作「没上线」。必须**制造一次真实排空**：
+
+装置 `~/.workbuddy/probes/gapA-drain-metrics-probe.py`（路径与 §17.3 验证过的同一条）：
+建 idle 会话 → `POST /sessions/:id/notify-generation`（`{"delivered":true}`）→ 查 `/metrics`。
+
+| 判据 | 结果 |
+|---|---|
+| ① `pi_runtime_queue_ops_total{op="drain"}` 有数据行 | ✅ **2 行**（修复前生产恒为 0 行） |
+| ② `drain/<kind>/ok` 出现（排空送达） | ✅ `drain/followUp/ok = 1` |
+| ③ runtime snapshot 交叉验证 | ✅ transcript 含通报 + 工具调用 + 模型简报（排空确实开轮） |
+
+实际取到的全部 queue_ops 行：
+
+```
+pi_runtime_queue_ops_total{op="drain",kind="followUp",outcome="ok"} 1
+pi_runtime_queue_ops_total{op="drain",kind="queued",outcome="empty"} 1
+pi_runtime_queue_ops_total{op="enqueue",kind="followUp",outcome="ok"} 1
+```
+
+⇒ 三行连起来**完整复现了 drain 的动作序列**：
+`enqueue`（通报入队）→ 首次 `drain` 时队列还空（`empty`）→ 真正排空成功（`followUp/ok`）。
+
+### 18.5 闭环后的结论
+
+| 事项 | 闭环前 | 闭环后 |
+|---|---|---|
+| `drain` 指标（生产） | **0 行** | ✅ **有数据行**，`ok`/`empty`/`busy`/`not_found` 可区分 |
+| 「排空是否送达」 | **不可观测** | ✅ **可观测**（`drain/<kind>/ok`） |
+| 「队列真空 vs 读取故障」 | **无法区分** | ✅ `empty` vs `not_found` 分开 |
+| 下一轮探针的判据 | 只能读**语义无关**的账本 | ✅ 可读**服务端事实**（drain 指标）+ 真实用户通道双判据 |
+
+⇒ **尺子已可校准**。以后再问「回合外简报有没有送达」，
+不必再靠读一个语义不同的账本去推断——`drain` 指标直接给答案。
+
+### 18.6 顺带确认的两件事（非本次改动，记账备查）
+
+- 该探针会话在生产库只有第一轮消息（`seq=1/2`），drain 轮**未落库**
+  ⇒ 与 §17.4 的机制一致（探针**直打 runtime**，绕过 `reaper → arm → notify → projectOutOfTurnRuns`
+  ⇒ Nest 侧落库通道未启动）⇒ **不是缺陷**；
+- 生产库 `generationRecord` 无探针残留；探针会话的 `agentMessage`/`agentThread`/`agentEvent`
+  已清理（`before: {m:2,t:1}` → `after: {m:0,t:0}`）。
+
+### 18.7 遗留
+
+- ⭐ **缺口 B**（`arm → notify → project` 时序窗口）：已立项（规格 PR #1089）。
+  建议**先只上 B-1 纯可观测**——新增 `accept.dropped_no_agent_start` 计数，
+  **若生产恒为 0 ⇒ 窗口从未触发 ⇒ B-2 兜底无需立项**（先测量、再改行为）。
+- ⚠️ 下一轮探针**必须改判据**：以 `drain` 指标 + 真实用户通道（`GET /runs/events`）为双判据，
+  不再读 Nest 主流 `AgentEvent` 账本（§17.2 已证明它对回合外场景**必然**停在第一轮）。
