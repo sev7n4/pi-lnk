@@ -594,3 +594,95 @@ C2 的 thinking 摘要质量很高（自己推出了「身份归到参考图」�
 | 第 4 波逐轮原始事实 | `/tmp/ux-C2.json`、`/tmp/ux-C3.json`、`/tmp/ux-C4.json` |
 | 第 4 波气泡清单 | `/tmp/ux-prompts-wave4-capsule.json`（C2/C4）｜`/tmp/ux-prompts-wave4-nocapsule.json`（C3） |
 | runtime 日志取证 | `kubectl -n pi-lnk-runtime logs pod/pi-lnk-runtime-79949d4-j26s9`（`/answers`、`/notify-generation`、`/prompt` 的时序） |
+
+---
+
+## 14. 【P1 已定性】生成终态通报的送达是「窄窗口」事件 —— 结构缺陷，不是概率竞态
+
+> 第 4 波 §12.4 把 P1 记为「n=1，丢失点在 followUp 注入 → 回合收尾的竞态，先复采再定性」。
+> 本节用 **2 例真实失败（C3/C4）+ 2 例受控实验 + 1 例微实验** 把「竞态偶发」推翻，改为**结构缺陷**。
+
+### 14.1 先复采：第 5 波（n=5，代点确认）
+
+| 轮次 | 气泡 | 探针点击 | 生成记录 | 结局 |
+|---|---|---|---|---|
+| F1 | 交付档 15s（C4 同气泡） | **0 次** | 0 | 🔴 节点建好、preset/提示词都写完，**从不调用 `propose_generation`** ⇒ 回合 settle（63s） |
+| F2 | 交付档 15s | **0 次** | 0 | 🔴 同上（70s） |
+| F3 | 交付档 15s | **0 次** | 0 | 🔴 **零节点、零字回复**（71s） |
+| F4 | 交付档 15s | **0 次** | 0 | 🔴 同 F1（53s） |
+| F5 | 交付档 15s | **1 次**（t=109s） | 1（`agnes-video-2.5-flash`，944 积分） | 🟢 生成 **completed**，但**对话零完成回执**（见 §14.4） |
+
+⇒ **复采本身撞上了另一个更前置的缺陷**：「准备阶段自我终止」在这一波是 **4/5**（第 3 波是 5/28）。
+F1 是教科书案例：agent 写了 **4 项 todo**，做完了 3 项（查预设时长 / 建节点 / 写 preset+提示词），**第 4 项「提交提议」从未发生**，回合直接 settle。thinking 里还写着「下一步更新节点提示词」—— 它做完了这步，然后**什么都不做就收工**。
+
+### 14.2 受控实验：把「到达时机」做成两条件对照
+
+**实验装置**（runtime 内部端点，**无鉴权**，K3s 内网）：
+
+```bash
+POST /sessions/:sessionId/notify-generation
+body: {nodeId, status:'failed', kind:'视频', error:'受控实验：模拟上游配额耗尽'}
+⇒ 200 {"delivered":true}
+```
+
+| 条件 | 会话 | 到达时机 | 返回 | 对话变化 | 判定 |
+|---|---|---|---|---|---|
+| **A（idle）** | F1 `cmxec8ly3003as701l2w4ap0p` | 回合**已收尾**（idle） | `delivered:true` | **0**（52 → 52 事件，turn_settled 仍 1，无新回合、无失败文本） | ❌ **零感知** |
+| **B（in-flight）** | F2 `cmxec8ly3003bs701c0qloetj` | 回合**进行中**（下发后该回合又跑了 ~15 分钟才 settle） | `delivered:true` | **0**（回合最终 settle 后仍无新回合；队列读数 0） | ❌ **零感知** |
+
+**入队确认（生产指标）**：两次实验前后
+`pi_runtime_notify_generation_terminal_total{outcome="delivered"}` **24 → 26**、
+`pi_runtime_queue_ops_total{op="enqueue",kind="followUp",outcome="ok"}` **24 → 26**
+⇒ **两次通报都被 runtime 接受并「入队成功」，却都没到达用户。**
+
+### 14.3 微实验：把根因钉在 lane 的 idle 入队语义上
+
+绕开通知通路，直接对 runtime 打 `POST /sessions/:id/followup`（idle 会话）：
+
+```
+前置 queues = 0
+followup HTTP 202 {"queued":true,"entryId":"01a25484-13cb-7483-b1d7-7fa3ae6ef111"}
+后置 queues = 0        ← 1.5 秒后仍是 0
+⇒ 该会话对话事件数 29 → 29，无新回合，无「微实验」字样
+```
+
+⇒ **`lane.followUp()` 在 lane idle 时返回「入队成功」，但消息根本没有落到可检索的队列里。**
+⇒ 于是 `drainQueued`（靠 `lane.watch().snapshot.queues` 读积压）**永远取不到它** ⇒ 文档承诺的
+「idle 时由 `followUp` 内的 `drainQueued` 以通知文案兜底开一轮」**这条兜底路径实际不生效**。
+
+### 14.4 送达矩阵（四个格子全部有实证）
+
+| 到达时机 | 该轮 trigger 状态 | 结果 | 实证 |
+|---|---|---|---|
+| run 在跑 | **无 trigger**（agent 处于空闲窗口） | ✅ **送达** | C3 的 2 条完成回执：agent 明写「**这条通报是角色基准图的完成回执**……无需任何处理」 |
+| run 在跑 | **有 trigger**（工具等待中，如确认门） | ❌ **丢失** | C3 / C4 的**失败**通报：对话零失败事件 |
+| **run 已结束（idle）** | — | ❌ **丢失** | 实验 A（受控）、F5 的完成回执（`agentTurnNotified:'delivered'` 仍零回执）——**独立样本 n=2** |
+| 微实验（idle 直调 `lane.followUp`） | — | ❌ **丢失** | §14.3 |
+
+⇒ **送达只发生在「run 在跑 + 恰好无 trigger」这一个窄窗口。** 其余全部丢失。
+⇒ **这不是概率竞态**：idle 丢失是**确定性**的（微实验已证明底层语义），in-flight 有 trigger 时丢失是**结构性的**（`followUpWhenNoTrigger` 条件不满足）。
+
+### 14.5 代码级根因链
+
+1. `session-manager.ts:2474` `notifyGenerationTerminal()`：对 `completed/failed/cancelled` **三态都构造文本**，`await this.followUp(threadKey, text)` 投递 ⇒ **构造分支无缺失**。
+2. `session-manager.ts:2980` `followUp()`：语义是「**run 收尾时再补一句**」，靠 `lane.followUp()` 挂到 vendor lane 的收尾边界；`if (!entry.prompting) void this.drainQueued(entry, lane)` 是 idle 兜底。
+3. **lane idle 时**：`lane.followUp()` 接受消息但**不落到可检索队列**（§14.3 实测）⇒ 兜底取不到 ⇒ **直接丢失**。
+4. **lane 在跑但该轮有 trigger**：`followUp` 只在收尾边界且**本轮无 trigger 条目**时被选中（`boundary.ts:187` 的 `followUpWhenNoTrigger` 硬编码 true）⇒ 有等待时不满足 ⇒ 睡到下一次 `accept()` ⇒ **同样丢失**。
+5. `drainAfterRun`（`session-manager.ts:3136`）在 `.then()` 里调用，**早于** `.finally()` 的 `entry.prompting = false`；撞 busy 时把文案补回队列等「下一次机会」——而「下一次机会」依赖外部触发（用户再发一条 / 另一个 followUp），**无自重试**。
+
+### 14.6 信号缺口（阻碍生产上发现与验证）
+
+`observeQueueOp("drain", …)` **只在 `stale_dropped` 分支埋点**（`session-manager.ts:3053`），drain 的**成功/失败路径无任何指标**
+⇒ 「生产指标里没有 drain 行」**不能**证明 drain 没跑过（我第一版推断就踩了这个坑，已纠正）；
+⇒ 反过来也意味着**「排空到底送没送达」在生产上完全不可观测** —— 这正是本缺陷能长期潜伏的原因。
+
+### 14.7 结论与立项建议（**修代码，不是改契约**）
+
+| 事项 | 结论 |
+|---|---|
+| P1 是否可复现 | ✅ **可复现且可测**：受控实验 n=2 + 真实失败 n=2 + 微实验 n=1 |
+| 是竞态还是结构 | ✅ **结构缺陷**：送达窗口极窄，idle 丢失为确定性 |
+| 用户影响 | 生成失败/完成后**用户零感知**；积分可能已扣已退但用户不知道（C3/C4 各 70 / 630 积分已退） |
+| 反面影响 | **完成回执在 idle 时也被丢弃**（F5）⇒ 反而**没**产生噪音；噪音只出现在「run 在跑且无 trigger」的窄窗口（C3 的 2 条） |
+| 建议 | **立项修代码**：终态通报不应走 `followUp`（语义与「回合外」场景不匹配）。可选修法：① idle 时直接 `lane.prompt(text)` 开一轮并绕过验收门禁；② 改走 `steer`（语义＝「立刻接话」，边界条件更宽）；③ 给 `lane.followUp` 补「idle 也落地」的语义。**另需补 `observeQueueOp("drain", …)` 成功/失败埋点**，否则修完也无法证明修好了。 |
+| 附带发现 | 同一会话还暴露 **`set_video_prompt_preset` 的 `camera` 嵌套对象参数被工具调用序列化层摊平** ⇒ 校验失败 ⇒ agent 连试 **14 次**不同写法后放弃（F2 思考摘要原文：「这是底层工具调用序列化层的限制……它总是被展」）。**独立缺陷，建议单独立项。** |
