@@ -50,9 +50,38 @@ describe('OutOfTurnMetrics（指标类本身）', () => {
   })
 
   it('T11b：同一 outcome 多次 incr 累加（不是覆盖）', () => {
-    outOfTurnMetrics.incrArm('timeout')
-    outOfTurnMetrics.incrArm('timeout')
-    expect(outOfTurnMetrics.snapshot().arm['timeout']).toBe(2)
+    outOfTurnMetrics.incrArm('timeout_session_unavailable')
+    outOfTurnMetrics.incrArm('timeout_session_unavailable')
+    expect(outOfTurnMetrics.snapshot().arm['timeout_session_unavailable']).toBe(2)
+  })
+
+  // ── 缺口② B-3：arm.timeout 必须按根因分桶（单一 timeout 桶不可用于判定）──
+  //
+  // 生产实证（2026-12-08）：`arm.timeout` 由 2 涨到 8，其中 2 次是探针残留、
+  // 6 次是真实用户 video 记录（会话已被逐出 ⇒ 404）。两种根因混在一个桶里
+  // ⇒ 既不能证明「发生过窗口①」，也不能证明「没发生过」。
+
+  it('B-3：两个 timeout 子桶各自独立计数（互不混淆）', () => {
+    outOfTurnMetrics.incrArm('timeout_session_unavailable')
+    outOfTurnMetrics.incrArm('timeout_subscribe_not_open')
+    outOfTurnMetrics.incrArm('timeout_subscribe_not_open')
+    const snap = outOfTurnMetrics.snapshot()
+    expect(snap.arm['timeout_session_unavailable']).toBe(1)
+    expect(snap.arm['timeout_subscribe_not_open']).toBe(2)
+    // 旧的单一 timeout 桶必须**不再存在**（避免消费方误读旧口径）
+    expect(snap.arm['timeout']).toBeUndefined()
+  })
+
+  it('B-3：armTimeoutTotal = 两子桶之和（旧口径等价物，精确值）', () => {
+    expect(outOfTurnMetrics.snapshot().armTimeoutTotal).toBe(0)
+    outOfTurnMetrics.incrArm('timeout_session_unavailable')
+    outOfTurnMetrics.incrArm('timeout_subscribe_not_open')
+    outOfTurnMetrics.incrArm('timeout_subscribe_not_open')
+    const snap = outOfTurnMetrics.snapshot()
+    expect(snap.armTimeoutTotal).toBe(3)
+    expect(snap.armTimeoutTotal).toBe(
+      (snap.arm['timeout_session_unavailable'] ?? 0) + (snap.arm['timeout_subscribe_not_open'] ?? 0),
+    )
   })
 })
 
@@ -159,7 +188,11 @@ describe('AgentService 接线（⭐ 证明埋点真接在各条分支上）', ()
   const sessionFindUnique = vi.fn()
   let service: AgentService
   let pi: PiClientStub
-  let streamCalls: Array<{ onEvent: (e: PiRuntimeEvent) => void; onOpen?: () => void }>
+  let streamCalls: Array<{
+    onEvent: (e: PiRuntimeEvent) => void
+    onOpen?: () => void
+    onConnectError?: (e: { status?: number; message: string }) => void
+  }>
 
   beforeEach(() => {
     vi.restoreAllMocks()
@@ -195,9 +228,16 @@ describe('AgentService 接线（⭐ 证明埋点真接在各条分支上）', ()
           _key: string,
           onEvent: (e: PiRuntimeEvent) => void,
           _onError?: unknown,
-          opts?: { onOpen?: () => void },
+          opts?: {
+            onOpen?: () => void
+            onConnectError?: (e: { status?: number; message: string }) => void
+          },
         ) => {
-          streamCalls.push({ onEvent, onOpen: opts?.onOpen })
+          streamCalls.push({
+            onEvent,
+            onOpen: opts?.onOpen,
+            onConnectError: opts?.onConnectError,
+          })
           return () => {}
         },
       ),
@@ -217,10 +257,45 @@ describe('AgentService 接线（⭐ 证明埋点真接在各条分支上）', ()
     expect(outOfTurnMetrics.snapshot().arm['armed']).toBe(1)
   })
 
-  it('T2 ⭐：arm 超时（未 open）⇒ arm.timeout = 1', async () => {
+  it('T2 ⭐：arm 超时（未 open、无 404 证据）⇒ arm.timeout_subscribe_not_open = 1', async () => {
     await service.armOutOfTurnProjection('s1:t1', { openTimeoutMs: 60, armTtlMs: 60_000 })
-    expect(outOfTurnMetrics.snapshot().arm['timeout']).toBe(1)
+    expect(outOfTurnMetrics.snapshot().arm['timeout_subscribe_not_open']).toBe(1)
+    expect(outOfTurnMetrics.snapshot().arm['timeout_session_unavailable']).toBeUndefined()
     expect(outOfTurnMetrics.snapshot().arm['armed']).toBeUndefined()
+  })
+
+  it('B-3 ⭐：SSE 被 404 拒绝 ⇒ 归 timeout_session_unavailable（会话不可达=环境性）', async () => {
+    // 生产根因：BYOK 会话离内存 ⇒ runtime ensureLoaded 身份预检 false ⇒ 恒 404。
+    // 这类超时**与回合外简报丢失窗口无因果关系** ⇒ 必须与真异常分开计数。
+    const armed = service.armOutOfTurnProjection('s1:t1', { openTimeoutMs: 60, armTtlMs: 60_000 })
+    await waitSubscribed()
+    streamCalls.at(-1)?.onConnectError?.({ status: 404, message: 'streamEvents: session not found' })
+    await armed
+    const snap = outOfTurnMetrics.snapshot()
+    expect(snap.arm['timeout_session_unavailable']).toBe(1)
+    expect(snap.arm['timeout_subscribe_not_open']).toBeUndefined()
+    expect(snap.armTimeoutTotal).toBe(1)
+  })
+
+  it('B-3 ⭐：连接失败但无 404（非决定性证据）⇒ 归 timeout_subscribe_not_open（真异常）', async () => {
+    const armed = service.armOutOfTurnProjection('s1:t1', { openTimeoutMs: 60, armTtlMs: 60_000 })
+    await waitSubscribed()
+    streamCalls.at(-1)?.onConnectError?.({ message: 'fetch failed' })
+    await armed
+    const snap = outOfTurnMetrics.snapshot()
+    expect(snap.arm['timeout_subscribe_not_open']).toBe(1)
+    expect(snap.arm['timeout_session_unavailable']).toBeUndefined()
+  })
+
+  it('B-3 ⭐：曾见 404 即判会话不可达（决定性证据优先于最后一次错误）', async () => {
+    const armed = service.armOutOfTurnProjection('s1:t1', { openTimeoutMs: 60, armTtlMs: 60_000 })
+    await waitSubscribed()
+    streamCalls.at(-1)?.onConnectError?.({ status: 404, message: 'session not found' })
+    streamCalls.at(-1)?.onConnectError?.({ message: 'fetch failed' })
+    await armed
+    const snap = outOfTurnMetrics.snapshot()
+    expect(snap.arm['timeout_session_unavailable']).toBe(1)
+    expect(snap.arm['timeout_subscribe_not_open']).toBeUndefined()
   })
 
   it('T5 ⭐：arm 跳过（thread 不存在）⇒ arm.skipped_no_thread = 1', async () => {

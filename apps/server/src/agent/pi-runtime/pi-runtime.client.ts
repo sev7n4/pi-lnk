@@ -678,7 +678,28 @@ export class PiRuntimeClient {
 		sessionId: string,
 		onEvent: (event: PiRuntimeEvent) => void,
 		onError?: (err: unknown) => void,
-		opts?: { live?: boolean; lastEventId?: string; retryOnMissing?: boolean; onOpen?: () => void },
+		opts?: {
+			live?: boolean
+			lastEventId?: string
+			retryOnMissing?: boolean
+			onOpen?: () => void
+			/**
+			 * ⭐ **每次连接失败的即时信号**（2026-12-09 缺口② B-3 分桶）。
+			 *
+			 * 与 `onError` 的语义**完全不同**，不可混用：
+			 * - `onError` = 「终止/放弃」信号。`retryOnMissing`（旁听流）下 404 会
+			 *   **无限期**持续重试（不消耗 120s 重连预算）⇒ `onError` 可能**永远不触发**。
+			 * - `onConnectError` = **每一次**连接失败**立刻**上报（带 HTTP status）。
+			 *
+			 * 为什么需要它：调用方（arm 预挂）等 SSE open 超时时，需要知道
+			 * 「超时是因为 runtime 明确 404（会话不可达 ⇒ 环境性）还是别的原因
+			 * （⇒ 真异常）」。等 `onError` 来判会等到天荒地老；发额外的探测请求
+			 * 又会加延迟与成本 ⇒ **在既有的失败点上挂一个即时回调**是唯一零成本做法。
+			 *
+			 * 回调自身抛错**不得**影响重连主链路（try/catch 吞掉）。
+			 */
+			onConnectError?: (err: { status?: number; message: string }) => void
+		},
 	): () => void {
 		const controller = new AbortController();
 		const RECONNECT_BUDGET_MS = 120_000;
@@ -772,6 +793,18 @@ export class PiRuntimeClient {
 					return; // body clean end = 会话删除/turn 结束：不重连
 				} catch (err) {
 					if (controller.signal.aborted) return;
+					// ⭐ 即时上报本次连接失败（B-3 分桶的唯一信号源）：调用方据此把
+					// 「等 open 超时」拆成「会话不可达（404，环境性）」与「订阅建不起来
+					// （真异常）」两个桶。放在 404/409 特殊分支**之前** —— 404 恰恰是
+					// 最需要被看见的那一类，而它恰好会被下面的 retryOnMissing 分支吞掉。
+					try {
+						opts?.onConnectError?.({
+							status: err instanceof PiRuntimeError ? err.status : undefined,
+							message: err instanceof Error ? err.message : String(err),
+						});
+					} catch {
+						// 上报回调自身抛错不得影响重连主链路。
+					}
 					// 409 快照 resync 也失败（旧版 pi-runtime 无快照端点）：**重连无意义**，立即终止并上报。
 					if (err instanceof PiRuntimeError && err.status === 409) {
 						onError?.(err);

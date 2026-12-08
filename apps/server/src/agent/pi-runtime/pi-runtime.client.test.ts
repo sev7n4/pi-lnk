@@ -603,6 +603,67 @@ describe("P0-③ streamEvents 断线重连", () => {
 			data: { seq: id },
 		})}\n\n`;
 
+	// ── 缺口② B-3 分桶的信号源 ────────────────────────────────────────────────
+	// arm 预挂等 SSE open 超时时，需要知道「超时是因为 runtime 明确 404（会话不可达
+	// ⇒ 环境性）还是别的原因（⇒ 真异常）」。既有 `onError` 是**终止**信号：在
+	// `retryOnMissing`（旁听流）下 404 会无限期重试 ⇒ onError 可能永远不触发，
+	// 等它来判会等到天荒地老 ⇒ 必须有一个**每次失败立刻**上报的信号。
+	it("B-3 ⭐：连接失败立即上报 onConnectError（404 带上 status；不等重连预算耗尽）", async () => {
+		vi.useFakeTimers();
+		try {
+			let attempt = 0;
+			const client = new PiRuntimeClient({
+				baseUrl: "http://pi",
+				fetchImpl: (async () => {
+					attempt++;
+					if (attempt === 1) return new Response("not found", { status: 404 });
+					return sseResponse([mkFrame(0, "agent_start")]);
+				}) as typeof fetch,
+			});
+			const connectErrors: Array<{ status?: number; message: string }> = [];
+			const cancel = client.streamEvents(
+				"s1",
+				() => {},
+				() => {},
+				{ retryOnMissing: true, onConnectError: (e) => connectErrors.push(e) },
+			);
+			await vi.advanceTimersByTimeAsync(0); // 首连 404
+			// ⭐ 立刻可见（旧实现无此信号，只能等 120s 重连预算耗尽后的 onError）
+			expect(connectErrors).toHaveLength(1);
+			expect(connectErrors[0].status).toBe(404);
+			expect(connectErrors[0].message).toContain("session not found");
+			cancel();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("B-3 ⭐：非 HTTP 失败（网络错）上报 status=undefined（不臆造 status）", async () => {
+		vi.useFakeTimers();
+		try {
+			const client = new PiRuntimeClient({
+				baseUrl: "http://pi",
+				fetchImpl: (async () => {
+					throw new TypeError("fetch failed");
+				}) as typeof fetch,
+			});
+			const connectErrors: Array<{ status?: number; message: string }> = [];
+			const cancel = client.streamEvents(
+				"s1",
+				() => {},
+				() => {},
+				{ retryOnMissing: true, onConnectError: (e) => connectErrors.push(e) },
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(connectErrors.length).toBeGreaterThanOrEqual(1);
+			expect(connectErrors[0].status).toBeUndefined();
+			expect(connectErrors[0].message).toContain("fetch failed");
+			cancel();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("断线后携带 lastEventId 重连，事件不丢不重", async () => {
 		const calls: string[] = [];
 		let attempt = 0;
