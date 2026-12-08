@@ -3,7 +3,7 @@ import { ArrayMaxSize, IsArray, IsIn, IsNumber, IsObject, IsOptional, IsString }
 import type { Request } from 'express'
 import { AgentInternalGuard } from './agent-internal.guard'
 import { AuthGuard } from '../auth/auth.guard'
-import { VideoTimelineService } from './video-timeline.service'
+import { VideoTimelineService, type TimelineResult } from './video-timeline.service'
 import type { TimelineOp } from '@lnkpi/shared'
 
 type AuthedRequest = Request & { user: { sub: string; phone: string } }
@@ -34,29 +34,60 @@ export class VideoTimelineEditDto {
   source?: 'manual' | 'agent'
 }
 
+/**
+ * 内部端点统一包络（2026-12-08，生产实证修复）。
+ *
+ * 根因：pi-runtime 的 `NestClient.post` 只认 `{code:0,message,data}` 包络
+ * （`services/pi-runtime/src/tools/nest-client.ts`：`payload.code !== 0` ⇒ 抛 envelope 错）。
+ * 本控制器此前**直接返回 service 结果**，于是 runtime 侧必然报
+ * `nest /agent/internal/video-timeline/create code=undefined: empty envelope`——
+ * **哪怕服务端已经把成片合成节点写进画布**（副作用已发生）⇒ 工具结果谎报失败
+ * ⇒ 模型重试 ⇒ 用户画布上留下重复产物（生产实证：探针轮次 X1，2 个一模一样的成片节点）。
+ *
+ * 约定来源：`agent-canvas-tools.controller.ts`（83 处 `{code:0,message:'ok',data}`）——
+ * 本修复是**对齐既有约定**，不是新造机制（第一原则② 接线优先于新建）。
+ *
+ * ⚠️ `data` **展平** service 的内层 `data`：runtime 工具是 `result({ok:true, ...data})`，
+ *    展平后模型拿到的 `nodeId` 在**顶层**（与 `upsert_media_node` 等画布工具同构，
+ *    也与 `skills/video-timeline-editing/SKILL.md`「返回值 `nodeId` 是草稿节点」一致）。
+ * ⚠️ 业务失败**不被吞掉**：`ok:false` 时 `data = {ok:false, error}`，
+ *    runtime 侧展开覆盖 `ok` ⇒ 模型仍看到 `{"ok":false,"error":"..."}`。
+ *
+ * ⚠️ 浏览器通道（`VideoTimelineBrowserController`）**不包络**：Web 端
+ *    `useVideoTimelineEdit.ts` 按 `post.data as {ok?, error?, data?}` 直接读原始体，
+ *    `api.ts` 响应拦截器不解包 ⇒ 给浏览器通道加包络会打断 Web。
+ */
+function envelope(r: TimelineResult): { code: number; message: string; data: Record<string, unknown> } {
+  return {
+    code: 0,
+    message: 'ok',
+    data: r.ok ? (r.data ?? {}) : { ok: false, error: r.error },
+  }
+}
+
 @Controller('agent/internal')
 @UseGuards(AgentInternalGuard)
 export class VideoTimelineController {
   constructor(private readonly service: VideoTimelineService) {}
 
   @Post('video-timeline/create')
-  create(@Body() dto: { sessionId: string; userId: string; title: string; sourceNodeIds: string[] }) {
-    return this.service.create(dto)
+  async create(@Body() dto: { sessionId: string; userId: string; title: string; sourceNodeIds: string[] }) {
+    return envelope(await this.service.create(dto))
   }
 
   @Post('video-timeline/edit')
-  edit(@Body() dto: { sessionId: string; userId: string; nodeId: string; ops: TimelineOp[]; save?: boolean }) {
-    return this.service.edit(dto)
+  async edit(@Body() dto: { sessionId: string; userId: string; nodeId: string; ops: TimelineOp[]; save?: boolean }) {
+    return envelope(await this.service.edit(dto))
   }
 
   @Post('video-timeline/propose-render')
-  proposeRender(@Body() dto: { sessionId: string; userId: string; nodeId: string }) {
-    return this.service.edit({ ...dto, ops: [{ op: 'request_render' }] })
+  async proposeRender(@Body() dto: { sessionId: string; userId: string; nodeId: string }) {
+    return envelope(await this.service.edit({ ...dto, ops: [{ op: 'request_render' }] }))
   }
 
   @Post('video-timeline/render')
-  render(@Body() dto: { sessionId: string; userId: string; nodeId: string }) {
-    return this.service.render(dto)
+  async render(@Body() dto: { sessionId: string; userId: string; nodeId: string }) {
+    return envelope(await this.service.render(dto))
   }
 }
 
