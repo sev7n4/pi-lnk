@@ -118,6 +118,119 @@ if (ui.type === 'done' || ui.type === 'error') {
 
 ⇒ **线上无法回答**：「回合外简报到底丢没丢、丢了多少、丢在哪一步」。
 
+### 2.5 ⚠️ 实施前勘误（2026-12-08 回代码逐行核实，规格原文保留供复盘）
+
+> 纪律（§17.7 第 5 条）：**判据失真要留档，不能静默改写**。
+> 本节显式订正 §2.3 / §4.2 的两处**定位错误**，原文不改。
+
+#### 勘误 ①：`sawStart` 恒为 `true` ⇒ §2.3 标注的丢弃点是**不可达死代码**
+
+§2.3 原文把「因果围栏静默丢弃整轮」定位在 `agent.service.ts:323`：
+
+```ts
+if (!bucket.sawStart) return null   // ← 规格原标注点
+```
+
+**逐行核实（`grep -rn "buckets.set" apps/server/src/` ⇒ 全仓仅 1 处）**：
+
+```
+agent.service.ts:303:  buckets.set(runId, { text: '', canvasActions: [], sawStart: true, done: false })
+```
+
+⇒ `buckets` **只在 `event.type === 'agent_start'` 分支被 set**，且 `sawStart` 字面量恒为 `true`
+⇒ **任何能进到 323 行的 bucket 必然 `sawStart === true`** ⇒ `!bucket.sawStart` **恒为 false**
+⇒ **该分支永不执行**。
+
+**真实丢弃点在 306–307 行的早退**（`bucket` 不存在 ⇒ 整个 run 被丢弃）：
+
+```ts
+const bucket = buckets.get(runId)
+if (!bucket || bucket.done) return null   // ← 真实丢弃点（半路接入的 run 在此被静默丢弃）
+```
+
+⇒ ⚠️ **若照 §4.2 原表在 323 行埋点，`accept.dropped_no_agent_start` 将恒为 0** ⇒
+生产取证会得出「窗口 ① 从未发生 ⇒ B-2 无需立项」的**假阴性结论**。
+这正是 §17.7 第 1 条纪律（「判据必须先证明它量的是你要量的那个量」）的复现：
+**尺子挂在死代码上 ⇒ 量的是「不存在的丢弃」，恒为 0。**
+
+#### 勘误 ②：丢弃的**判定口径**必须锚在「run 收束时」，不是「事件到达时」
+
+`!bucket` 早退对**该 run 的每一个事件**都成立（text_delta / tool 事件 / agent_end…）。
+若在早退处直接计数 ⇒ 一个丢掉的 run 会被计 **N 次**（N=它的事件数）⇒ **计数不是「丢了几轮」**。
+
+⇒ **口径定为「run 收束且未见 `agent_start` ⇒ 记 1 次丢弃」**：
+在 `feed()` 里追踪「本 run 已见过 `agent_start`」；当 run 到达收束事件
+（`ui.type === 'done' | 'error'`）时，若该 run 未见过 `agent_start` ⇒ 计 1 次 `dropped_no_agent_start`。
+
+实现上需把「收束判定」从 bucket 存在性判断中**解耦**（否则半路接入的 run 根本走不到收束分支）。
+见 §4.2 的修订版埋点表。
+
+#### 勘误 ③：规格 §2.4 的「9 个降级点」漏了 3 个**真实早退点**
+
+`armOutOfTurnProjection` 的**两个守卫早退**（非降级、但会让「arm 次数」口径不自洽）：
+
+| 位置 | 早退 | 语义 |
+|---|---|---|
+| `agent.service.ts:512` | `outOfTurnProjecting.has(threadKey)` | 在飞投影已覆盖本线程 ⇒ **不重复武装**（正常去重） |
+| `agent.service.ts:513` | `outOfTurnArmed.has(threadKey)` | 同轮多条记录接连 notify ⇒ **已武装**（正常去重） |
+
+`projectOutOfTurnRuns` 的**在飞早退**：`agent.service.ts:613`（同 thread 不开第二条订阅）。
+
+⇒ 这三处**必须单独计数**，否则「`arm` 各 outcome 之和 = 总 arm 次数」（§6.3 口径自洽判据）
+**不成立**（早退次数会被漏掉 ⇒ 和 ≠ 总数）。
+
+#### 勘误 ④：`accept.snapshot` 的埋点位置有两处，规格只列了一处
+
+`acceptor.feed()` 返回快照的路径只有一条（`agent.service.ts:324`），但**调用方有两处**：
+- `armOutOfTurnProjection` 的订阅回调（armed 窗口内抢先收束）
+- `projectOutOfTurnRuns` 的兜底订阅回调
+
+⇒ `accept.snapshot` 天然覆盖两条路径（同一个 acceptor 实例被两条路径共用时也只计一次）
+⇒ 规格 §4.2 的「`agent.service.ts:324` ⇒ `incrAccept('snapshot')`」**成立**，无需修订，
+但**验收判据须覆盖「armed 窗口内抢先收束」这条路径**（既有测试 `armed 期间简报轮抢先收束也照常落库` 已是该场景）。
+
+#### 勘误 ⑤：⚠️ `accept.*` 的口径边界——订阅流**含主流 run 事件**（防误读）
+
+核实：`arm`/`project` 的订阅是 `client.streamEvents(threadKey, …)` ⇒ 订阅的是
+**整个 session 的 SSE 流**（runtime 端点 `/sessions/:id/events` **不按 run/thread 过滤**）
+⇒ 流内**同时包含主流 run（用户 turn）的事件**与回合外简报轮的事件。
+
+⇒ `accept.dropped_no_agent_start` 的**准确含义**是：
+> 「**在该订阅窗口内**收束、且本订阅**没见过其 `agent_start`** 的 run 数」。
+
+它**可能包含**主流 run 的尾部事件（若主流 run 的 `agent_start` 早于订阅挂载时刻），
+**不严格等于**「回合外简报被丢弃的轮数」。
+
+⇒ **读数纪律**（写进 §6.3 生产取证口径）：
+- 该计数是**上界**（≥ 真正的回合外丢弃数）⇒ **非零 ⇒ 窗口 ① 确实存在**（结论安全）；
+- 但**零值不能直接证伪窗口 ①**（可能主流 run 恰好都见过起点）⇒
+  判定「窗口 ① 是否发生」须结合 `project.fallback_subscribe` 一起看：
+  **`fallback_subscribe > 0`（走了 live 兜底 ⇒ 确实存在错过起点的可能）
+  且 `dropped_no_agent_start > 0` ⇒ 窗口 ① 确认发生**。
+- ⭐ 这正是 §17.7 第 3 条纪律的应用：**否定结论（「窗口从未发生」）天然对判据偏差免疫**
+  ⇒ 不能只靠一个指标恒零就下「无需 B-2」的结论。
+
+#### 勘误 ⑥：规格 §2.4 表中的 `out_of_turn_turn_persisted`（行 700）**不计入** `accept`
+
+`persistOutOfTurnTurn` 落库成功日志（行 700）是「**落库**」口径，
+而 `accept.snapshot` 是「**产出快照**」口径 ⇒ 两者**不是一回事**（落库可能失败）。
+本规格的 `accept` 维度只覆盖 acceptor 层（产出/丢弃），**落库成败不在 B-1 范围内**
+（§7 已把 `canvas_digest out_of_turn_repair failed` 列为独立遗留项）。
+
+#### 勘误 ⑦：「bucket 不存在」有**两种**含义 ⇒ 必须去重（实施期自查发现）
+
+实施期自审发现：`buckets` 在 run 收束时被 `delete` ⇒ 「bucket 不存在」既可能是
+① **从未见过起点**（半路接入 ⇒ 整轮丢弃），也可能是 ② **已收束落库、bucket 已删**（**不是**丢弃）。
+若不区分，② 会被误判成 ① ⇒ **丢弃轮数虚高 + 已落库的轮被错算成丢失**。
+
+另：客户端断线重连会带 `lastEventId` **续传**，可能**重放**已投递过的 `agent_end`
+⇒ 不去重会把同一轮计两次。
+
+⇒ **实施要求**：acceptor 内维护 `settled: Set<runId>`（已收束过的 run），
+判据为「bucket 不存在 **且** 不在 `settled` 中」⇒ 必然是从未见过起点的 run；
+收束时（无论产出快照还是判丢弃）都写入 `settled` ⇒ **一个 run 只计一次**。
+对应验收判据 **T17 / T17b**。
+
 ---
 
 ## 3. 等价物检索（第一原则：吃满上游、不重复造轮子）
@@ -192,8 +305,12 @@ B-2 待 B-1 的生产数据确认「窗口确实在发生」后再做（避免�
 ```ts
 export type OutOfTurnArmOutcome =
   | 'armed' | 'skipped_no_thread' | 'timeout' | 'expired' | 'failed'
+  // ↓ 勘误 ③：守卫早退（正常去重），缺了它们「arm 次数」口径不自洽
+  | 'skipped_in_flight' | 'skipped_already_armed'
 export type OutOfTurnProjectOutcome =
   | 'armed_consumed' | 'fallback_subscribe' | 'skipped_no_thread' | 'failed'
+  // ↓ 勘误 ③：在飞早退
+  | 'skipped_in_flight'
 export type OutOfTurnAcceptOutcome =
   | 'snapshot' | 'dropped_no_agent_start'
 
@@ -210,24 +327,54 @@ export const outOfTurnMetrics = new OutOfTurnMetrics()
 两种范式并存，但 `notify-metrics.ts` 更贴近本场景（同类多维计数 + `reset()`，
 且已有 `health` 端点直接消费其单例）⇒ 选它。
 
-#### ② 埋点位置（对应 §2.4 的 9 个降级点）
+#### ② 埋点位置（修订版——按 §2.5 勘误 ①②③ 校正）
 
-| 位置 | 埋点 |
-|---|---|
-| `agent.service.ts:520` arm skipped | `incrArm('skipped_no_thread')` |
-| `agent.service.ts:557` arm timeout | `incrArm('timeout')` |
-| `agent.service.ts:576` arm expired | `incrArm('expired')` |
-| `agent.service.ts:584` arm failed | `incrArm('failed')` |
-| `agent.service.ts:561`（新增，arm 成功点 `outOfTurnArmed.set`） | `incrArm('armed')` |
-| `agent.service.ts:634` project skipped | `incrProject('skipped_no_thread')` |
-| `agent.service.ts:627`（新增，project 走兜底分支 `if (!armed)`） | `incrProject('fallback_subscribe')` |
-| `agent.service.ts:672` project failed | `incrProject('failed')` |
-| `agent.service.ts:622`（新增，消费 armed 上下文 `let thread = armed?.thread`） | `incrProject('armed_consumed')` |
-| `agent.service.ts:323`（acceptor 因果围栏丢弃 `if (!bucket.sawStart)`） | `incrAccept('dropped_no_agent_start')` ⭐ |
-| `agent.service.ts:324`（acceptor 产出快照） | `incrAccept('snapshot')` |
+> ⚠️ 下表**替换** §4.2 原表（原表把 `dropped_no_agent_start` 挂在不可达的 323 行）。
+> 逐行核实基线：`agent.service.ts` @ master `78016dec`。
+
+| 位置（`agent.service.ts`） | 语义 | 埋点 |
+|---|---|---|
+| `:512` | arm 守卫早退：在飞投影已覆盖 | `incrArm('skipped_in_flight')` |
+| `:513` | arm 守卫早退：已武装 | `incrArm('skipped_already_armed')` |
+| `:520` | arm skipped (thread not found) | `incrArm('skipped_no_thread')` |
+| `:557` | arm timeout（3s 内 SSE 未 open） | `incrArm('timeout')` |
+| `:576` | arm expired（10s TTL 回收） | `incrArm('expired')` |
+| `:584` | arm failed（异常） | `incrArm('failed')` |
+| `:561` | **arm 成功**（`outOfTurnArmed.set`） | `incrArm('armed')` |
+| `:613` | project 在飞早退（同 thread 不开第二条订阅） | `incrProject('skipped_in_flight')` |
+| `:622` | **project 消费 armed 上下文** | `incrProject('armed_consumed')` |
+| `:627` | **project 走兜底分支**（`if (!armed)`） | `incrProject('fallback_subscribe')` |
+| `:634` | project skipped (thread not found) | `incrProject('skipped_no_thread')` |
+| `:672` | project failed（异常） | `incrProject('failed')` |
+| acceptor `feed()` 收束且未见 `agent_start` | ⭐ **整轮被丢弃** | `incrAccept('dropped_no_agent_start')` |
+| acceptor `feed()` 产出快照 | 正常落库候选 | `incrAccept('snapshot')` |
 
 ⭐ **`dropped_no_agent_start` 是最关键的一个**——它直接量化「因错过 agent_start 而丢的轮数」，
 正是缺口 B 的**核心可观测量**（当前完全静默）。
+
+**⚠️ 实施要点（源自勘误 ①②）**：`dropped_no_agent_start` **不能**挂在 `!bucket` 早退处
+（那会把同一个丢掉的 run 按事件数计 N 次，且 323 行的 `sawStart` 检查是死代码）。
+实现要求：
+
+1. acceptor 需**独立追踪「本 run 是否见过 `agent_start`」**（与 bucket 存在性解耦）；
+2. 收束判定（`ui.type === 'done' | 'error'`）需在**无 bucket 时也能到达**——
+   即把「收束判定」从「bucket 存在」的前置条件里摘出来；
+3. 计数口径 = **每个丢失的 run 记 1 次**（不是每个事件记 1 次）。
+
+**为什么不能简单地把 `sawStart` 改成「在 `!bucket` 时置位」**：
+那会把「半路接入的 run」误标成「见过起点」⇒ 反而掩盖丢弃 ⇒ 指标失真为 0。
+
+#### ②′ 口径自洽（对应 §6.3）
+
+- `arm` 各 outcome 之和 = `armOutOfTurnProjection` 的**总进入次数**
+  （含守卫早退 ⇒ 勘误 ③ 的两个新 outcome 是必需的）；
+- `project` 各 outcome 之和 = `projectOutOfTurnRuns` 的**总进入次数**
+  （含在飞早退）；
+- `accept.snapshot` + `accept.dropped_no_agent_start` = **收束的 run 总数**
+  （每个收束的 run 必有且只有一种结局：产出快照 或 因未见 `agent_start` 被丢弃）。
+
+⚠️ 最后一条是**本指标体系的「自洽性验算」**——它让「丢没丢」这个问题在生产上可被算术验证，
+而不是靠人肉读日志。
 
 #### ③ 暴露端点
 
@@ -316,6 +463,20 @@ unsubscribe = client.streamEvents(threadKey, onEvent, () => {}, { live: false, r
 | T9 | acceptor 因果围栏丢弃 | `accept.dropped_no_agent_start` = 1 ⭐ |
 | T10 | acceptor 产出快照 | `accept.snapshot` = 1 |
 | T11 | `snapshot()` 返回三类计数且 `reset()` 可清零 | 与 `NotifyMetrics` 同款行为 |
+| T12 | arm 守卫早退（§2.5 勘误 ③） | `arm.skipped_in_flight` / `skipped_already_armed` 各 = 1 |
+| T13 | project 在飞早退 | `project.skipped_in_flight` = 1 |
+| T14 | ⭐ **丢弃按「轮」计，不按事件计** | 一个丢掉的 run 收到 N 个事件 ⇒ `dropped_no_agent_start` 仍 = 1 |
+| T15 | ⭐ **口径自洽**：`accept.snapshot + accept.dropped_no_agent_start` = 收束 run 总数 | 算术自洽（§4.2 ②′） |
+| T16 | ⭐ **接线测试**（不止测 metrics 类）：真实走 `AgentService` 的 arm/project 路径 | 各埋点计数正确命中 |
+| T17 | ⭐ **去重**（勘误 ⑦）：客户端重连重放 `agent_end` | 同一轮只计一次；已落库的 run 不得被误计为丢弃 |
+| T17b | ⭐ 已判定丢弃的 run 重放 | `dropped_no_agent_start` 仍 = 1 |
+
+⚠️ **T9/T14 是本规格的核心判据**，且**必须能在「确实丢了」的场景下产生非零值**
+（勘误 ① 的教训：尺子挂在死代码上 ⇒ 恒为 0 ⇒ 假阴性）。
+
+⚠️ **T16 是「接线优先于新建」的守卫**：只测 `OutOfTurnMetrics` 类本身不够
+——必须证明埋点**真的接在** `agent.service.ts` 的各条路径上（否则会重演缺口 A
+「类建好了但没接线」的失败模式）。
 
 ### 6.2 回归判据（证明尺子没被放松 / 行为没被偷改）
 
@@ -332,34 +493,53 @@ curl -s http://119.29.173.89:8888/api/health/out-of-turn-metrics
 
 **验收口径**：
 - 端点返回 `ok: true` 且三类计数结构完整；
-- ⭐ **`accept.dropped_no_agent_start` 有非零值** ⇒ 证明窗口 ① 确实在发生
-  （若恒为 0 ⇒ 窗口从未被触发 ⇒ **B-2 无需立项**，这是本规格最有价值的产出之一）；
-- `arm` 各 outcome 之和 = 总 arm 次数（口径自洽）。
+- ⭐ **联合判据（勘误 ⑤ 修订）**：
+  - `project.fallback_subscribe > 0` **且** `accept.dropped_no_agent_start > 0`
+    ⇒ **窗口 ① 确认发生**（走了 live 兜底 ⇒ 确实存在错过起点的可能；
+    且确实有 run 因未见起点被丢弃）⇒ **B-2 需要立项**；
+  - `accept.dropped_no_agent_start > 0` 而 `fallback_subscribe = 0`
+    ⇒ 丢弃全部来自**主流 run 尾部**（订阅流含主流事件，勘误 ⑤）⇒ **不能据此判定窗口 ①**；
+  - ⭐ **两者皆 0 ⇒ 不足以单独证伪窗口 ①**（否定结论对判据偏差免疫，§17.7 第 3 条）
+    ⇒ 须结合 `arm.timeout / arm.expired / arm.failed` 三者之和：
+    **三者皆 0 ⇒ arm 从未失败 ⇒ 窗口 ① 的前提不成立 ⇒ B-2 无需立项**（此时零值是**强证据**）。
+- `arm` 各 outcome 之和 = 总 arm 次数（口径自洽）；
+- `project` 各 outcome 之和 = 总 project 次数（口径自洽）；
+- `accept.snapshot + accept.dropped_no_agent_start` = 收束 run 总数（口径自洽）。
+
+⚠️ **取数注意**：本端点是**进程内存**计数（重启清零）⇒ 取数须记录容器启动时间
+（同 `canvas-patch-metrics` 的既有约定），且需在**有回合外生成终态**的时段取样
+（否则全零只是「没事件」而非「没丢失」）。
 
 ---
 
 ## 7. 遗留（下一波要做）
 
-- ⭐ **B-2 兜底路径**（§4.3）：待 B-1 生产数据显示 `dropped_no_agent_start > 0` 后再立项。
+- ⭐ **B-2 兜底路径**（§4.3）：待 B-1 生产数据**按 §6.3 的联合判据**确认窗口 ① 发生后立项
+  （⚠️ 不是「`dropped_no_agent_start > 0` 就算」，见勘误 ⑤：单一指标恒零**不足以**证伪窗口 ①）。
   候选修法已定型（非 live 重放），但**已知三个风险**（重放窗口可能已淘汰 `agent_start`、
   重放可能重复落库上一轮主流 run、属行为变更）⇒ 不是「改一行」的活。
 - ⚠️ `canvas_digest out_of_turn_repair failed`（行 711）——落库后的画布摘要修复失败，
   属于**另一个窄窗口**，本规格只做计数不修。
 - ⚠️ `arm` 3s open 超时与 10s TTL 的**取值是否合理**——属参数调优，
   应在 B-1 数据到位后再看（当前无数据支撑改参数）。
+- ⚠️ **落库成败未纳入 B-1**（勘误 ⑥）：`out_of_turn_turn_persisted`（成功）与
+  `out_of_turn_turn persist failed`（失败）仍只有日志 ⇒ 「产出快照但落库失败」不可见。
+  若生产数据显示落库失败非零 ⇒ 独立立项补 `persist` 维度。
 
 ---
 
 ## 8. 实施顺序（TDD）
 
-1. **先写测试**：新增 `out-of-turn-metrics.test.ts`（T1–T11）⇒ 红（模块不存在）。
+1. **先写测试**：新增 `out-of-turn-metrics.test.ts`（T1–T16）⇒ 红（模块不存在）。
 2. **实现模块**：`out-of-turn-metrics.ts`（照抄 `NotifyMetrics` 范式）。
-3. **接线**：在 §4.2 的 11 个位置加埋点调用；**每处都要有对应的既有行为测试兜底**
+3. **接线**：在 §4.2 修订版埋点表的 14 个位置加埋点调用；**每处都要有对应的既有行为测试兜底**
    （避免只测 metrics 不测接线）。
 4. **暴露端点**：`health.controller.ts` 新增 `GET health/out-of-turn-metrics`。
 5. **回归**：`out-of-turn-projection.test.ts` 必须全绿且行为断言不变。
-6. **生产取证**：部署 Nest（`lnkpi-api`）⇒ 核对端点返回 + `dropped_no_agent_start` 取值。
-7. **文档回填**：在 wave3 档 §17.6 缺口 B 条目上标注「已闭环（可观测部分）」并链接本规格。
+6. **变异自检**：把丢弃埋点移回 §2.5 勘误 ① 的不可达位置 ⇒ T9/T14/T16b 必须红
+   （证明尺子能抓住假阴性）；移除任一接线埋点 ⇒ 对应 T16 必须红（防「类建好没接线」）。
+7. **生产取证**：部署 Nest（`lnkpi-api`）⇒ 核对端点返回 + 按 §6.3 联合判据取数。
+8. **文档回填**：在 wave3 档 §17.6 缺口 B 条目上标注「已闭环（可观测部分）」并链接本规格。
 
 ---
 
@@ -372,3 +552,4 @@ curl -s http://119.29.173.89:8888/api/health/out-of-turn-metrics
 | 端点暴露内部计数 | 低 | 既有 `notify-metrics` / `canvas-patch-metrics` 同款，已是既有惯例 |
 | B-2 引入重复落库 | **高** | **本规格不做 B-2**；B-2 独立立项且必须带防重验证 |
 | 改动面波及主流路径 | 低：埋点全在回合外投影分支内 | 回归既有投影测试全绿 |
+| ⭐ **指标口径被误读** | **中**：`accept.dropped_no_agent_start` 是**上界**（订阅流含主流 run 事件，勘误 ⑤） | 规格 §6.3 写死**联合判据**；端点注释同时说明口径；否定结论必须配正向通道 |

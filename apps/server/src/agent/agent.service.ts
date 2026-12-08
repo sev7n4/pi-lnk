@@ -44,6 +44,7 @@ import {
   type TurnEndKind, type TurnEndSignals,
 } from './turn-end'
 import { MaterialService } from '../canvas/material.service'
+import { outOfTurnMetrics } from './out-of-turn-metrics'
 import {
   SessionEventBus,
   type TurnSettledBusEvent,
@@ -294,6 +295,21 @@ export function createOutOfTurnRunAcceptor() {
     string,
     { text: string; canvasActions: CanvasAction[]; sawStart: boolean; done: boolean }
   >()
+  /**
+   * ⭐ 已收束的 run 集合（缺口 B 勘误 ①②）。
+   *
+   * 为什么需要它：`buckets` **只在 `agent_start` 分支被 set**、且在 run 收束时被 delete
+   * ⇒ 「bucket 不存在」有两种含义：① 从未见过起点（半路接入 ⇒ 整轮被丢弃）；
+   * ② 已收束落库、bucket 已删（⇒ **不是**丢弃）。
+   * 若不区分，② 会被误判成 ① ⇒ 丢掉的轮数被虚高、已落库的轮被错算成丢失。
+   *
+   * 判据：`bucket` 不存在 **且** 该 run 未在 `settled` 中 ⇒ 必然从未见过 `agent_start`
+   * （见过起点的 run 在收束前 bucket 一直在，收束时才 delete 且同时进 `settled`）。
+   *
+   * 另：`settled` 保证**一个 run 只计一次**——客户端断线重连会带 `lastEventId`
+   * 续传，可能**重放**已投递过的 `agent_end` ⇒ 不去重会把同一轮计两次。
+   */
+  const settled = new Set<string>()
   return {
     /** 喂入一条裸 pi 事件；当且仅当某 run 刚收束且可落库时返回其快照。 */
     feed(event: PiRuntimeEvent): OutOfTurnRunSnapshot | null {
@@ -304,7 +320,19 @@ export function createOutOfTurnRunAcceptor() {
         return null
       }
       const bucket = buckets.get(runId)
-      if (!bucket || bucket.done) return null
+      if (!bucket || bucket.done) {
+        // 半路接入的 run（从未见过 agent_start）：事件一律不落库。
+        // 但**收束事件**要单独识别出来——那是「整轮丢失」的唯一可观测信号
+        // （若在这里直接 return 就永远量不到丢弃，规格 §2.5 勘误 ① 的教训）。
+        if (!bucket && !settled.has(runId)) {
+          const ui = mapPiEventToUiEvent(event)
+          if (ui?.type === 'done' || ui?.type === 'error') {
+            settled.add(runId)
+            outOfTurnMetrics.incrAccept('dropped_no_agent_start')
+          }
+        }
+        return null
+      }
       // 画布动作提取与主流逐事件同源（简报轮一般不产动作，但 drain 是完整 agent run）。
       for (const action of extractCanvasActions(event)) {
         bucket.canvasActions.push(action)
@@ -320,7 +348,9 @@ export function createOutOfTurnRunAcceptor() {
         // done=agent_end（权威收束）；error 也是收束（失败轮，落什么算什么）。
         bucket.done = true
         buckets.delete(runId)
+        settled.add(runId)
         if (!bucket.sawStart) return null
+        outOfTurnMetrics.incrAccept('snapshot')
         return { runId, assistantText: bucket.text, canvasActions: bucket.canvasActions }
       }
       return null
@@ -509,14 +539,23 @@ export class AgentService implements OnModuleInit {
   ): Promise<void> {
     const piUrl = this.getPiRuntimeUrl()
     if (!piUrl) return
-    if (this.outOfTurnProjecting.has(threadKey)) return // 在飞投影已覆盖本线程
-    if (this.outOfTurnArmed.has(threadKey)) return // 已武装（同轮多条记录接连 notify）
+    if (this.outOfTurnProjecting.has(threadKey)) {
+      // 守卫早退（在飞投影已覆盖）——计数以保证「arm 次数」口径自洽（规格 §2.5 勘误 ③）。
+      outOfTurnMetrics.incrArm('skipped_in_flight')
+      return
+    }
+    if (this.outOfTurnArmed.has(threadKey)) {
+      // 守卫早退（已武装，同轮多条记录接连 notify）。
+      outOfTurnMetrics.incrArm('skipped_already_armed')
+      return
+    }
     try {
       const thread = await this.prisma?.agentThread?.findFirst?.({
         where: { id: threadKey },
         select: { id: true, sessionId: true },
       })
       if (!thread?.sessionId) {
+        outOfTurnMetrics.incrArm('skipped_no_thread')
         this.piLogger?.warn?.(`out_of_turn_projection arm skipped (thread not found, key=${threadKey})`)
         return
       }
@@ -554,6 +593,7 @@ export class AgentService implements OnModuleInit {
       }
       if (!opened) {
         unsubscribe()
+        outOfTurnMetrics.incrArm('timeout')
         this.piLogger?.warn?.(`out_of_turn_projection arm timeout (key=${threadKey})`)
         return
       }
@@ -566,6 +606,7 @@ export class AgentService implements OnModuleInit {
         clock,
         armedAt,
       })
+      outOfTurnMetrics.incrArm('armed')
       // 武装自愈 TTL：notify 一直不来（tool-wait 抑制 / 通报失败）⇒ 到点退订防悬挂。
       const ttl = setTimeout(
         () => {
@@ -573,6 +614,7 @@ export class AgentService implements OnModuleInit {
           if (ctx && ctx.armedAt === armedAt) {
             ctx.unsubscribe()
             this.outOfTurnArmed.delete(threadKey)
+            outOfTurnMetrics.incrArm('expired')
             this.piLogger?.log?.(`out_of_turn_projection arm expired (key=${threadKey})`)
           }
         },
@@ -580,6 +622,7 @@ export class AgentService implements OnModuleInit {
       )
       ttl.unref?.()
     } catch (err) {
+      outOfTurnMetrics.incrArm('failed')
       this.piLogger?.warn?.(
         `out_of_turn_projection arm failed (key=${threadKey}): ${
           err instanceof Error ? err.message : String(err)
@@ -610,7 +653,11 @@ export class AgentService implements OnModuleInit {
     threadKey: string,
     opts?: { quietMs?: number; capMs?: number; tickMs?: number },
   ): Promise<void> {
-    if (this.outOfTurnProjecting.has(threadKey)) return
+    if (this.outOfTurnProjecting.has(threadKey)) {
+      // 守卫早退（在飞投影已覆盖）——计数以保证「project 次数」口径自洽（规格 §2.5 勘误 ③）。
+      outOfTurnMetrics.incrProject('skipped_in_flight')
+      return
+    }
     const armed = this.outOfTurnArmed.get(threadKey)
     this.outOfTurnArmed.delete(threadKey)
     const piUrl = this.getPiRuntimeUrl()
@@ -624,12 +671,19 @@ export class AgentService implements OnModuleInit {
       let acceptor = armed?.acceptor
       let unsubscribe = armed?.unsubscribe
       const clock = armed?.clock ?? { lastActivityAt: Date.now() }
-      if (!armed) {
+      if (armed) {
+        // 消费了 arm 预挂的上下文 ⇒ agent_start 已在窗口内（正常路径）。
+        outOfTurnMetrics.incrProject('armed_consumed')
+      } else {
+        // ⭐ 兜底路径（**风险路径**）：live 语义只收未来事件 ⇒ 若简报轮的 agent_start
+        // 已在此刻之前发出，本订阅永远见不到它 ⇒ 因果围栏丢弃整轮。
+        outOfTurnMetrics.incrProject('fallback_subscribe')
         const found = await this.prisma?.agentThread?.findFirst?.({
           where: { id: threadKey },
           select: { id: true, sessionId: true },
         })
         if (!found?.sessionId) {
+          outOfTurnMetrics.incrProject('skipped_no_thread')
           this.piLogger?.warn?.(
             `out_of_turn_projection skipped (thread not found, key=${threadKey})`,
           )
@@ -668,6 +722,7 @@ export class AgentService implements OnModuleInit {
         unsubscribe?.()
       }
     } catch (err) {
+      outOfTurnMetrics.incrProject('failed')
       this.piLogger?.warn?.(
         `out_of_turn_projection failed (key=${threadKey}): ${
           err instanceof Error ? err.message : String(err)
