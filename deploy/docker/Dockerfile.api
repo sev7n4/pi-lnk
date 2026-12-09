@@ -33,9 +33,18 @@ RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
 # ⚠️ 值必须是 `canvas` 而不是 `true`：node-pre-gyp 的 --build-from-source 支持按模块名精准指定，
 #    传 true 会让同批的 sharp 也走源码编译（本镜像未装 libvips ⇒ 必失败）；sharp 的预编译包
 #    来自 npm registry（走 npmmirror），本来就不需要绕过。
+# ⚠️ nodedir 必须指向 /usr/local：build_from_source 走 node-gyp 源码编译后，node-gyp 默认仍要
+#    从 nodejs.org 下载 node-vXX headers（该 CVM 容器 namespace 内同样跨境挂起：socket tx/rx=0、
+#    CPU≈0、日志 15min 不前进，且 build_from_source 砍掉了 GitHub fallback ⇒ headers 挂起无兜底）。
+#    node:22-bookworm-slim 自带完整 headers（/usr/local/include/node/node.h + config.gypi +
+#    common.gypi，版本与运行时一致）⇒ npm_config_nodedir=/usr/local 让 node-gyp 直接用本地
+#    headers，**零下载、零外部依赖**。端到端实测：生产同款工具链下 canvas 编译 rc=0、日志零
+#    headers 下载。disturl→npmmirror 只是换源、仍是网络依赖，故不用。
+#    注意：npm@11 起 npm_config_ 前缀弃用（npm@12 移除）；本镜像 npm 10.9.9 有效，升级 npm
+#    时需改投 package.json 的 node_gyp_nodedir 配置。
 RUN mkdir -p /opt/editly && cd /opt/editly \
   && npm init -y >/dev/null \
-  && npm_config_build_from_source=canvas npm install --no-audit --no-fund --loglevel=error editly@0.14.2 --registry=https://registry.npmmirror.com \
+  && npm_config_build_from_source=canvas npm_config_nodedir=/usr/local npm install --no-audit --no-fund --loglevel=error editly@0.14.2 --registry=https://registry.npmmirror.com \
   && test -d /opt/editly/node_modules/editly
 
 WORKDIR /app
