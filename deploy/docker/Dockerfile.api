@@ -20,6 +20,24 @@ RUN apt-get update \
     libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev libgl1-mesa-dev libxi-dev \
   && rm -rf /var/lib/apt/lists/*
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+
+# 视频时间线渲染内核：editly 固定 0.14.2，经 npm 隔离安装到 /opt/editly（不进 pnpm workspace 图，
+# 避免 canvas@2 与 jsdom 的 canvas@^3 peer 冲突污染解析面、避免 CI 无 cairo 头文件被 optional 失败拖累）。
+# 运行时经 NODE_PATH 解析 require('editly')；构建期缺失即失败（test -d 硬校验），不留静默坏镜像。
+# ⚠️ 本层**刻意不依赖任何源码、放在 COPY 之前**：
+#   ① 源码每行改动都会让旧位置的该层缓存失效，每次发版都重跑一遍脆弱的原生依赖安装；
+#   ② canvas@2 的 node-pre-gyp 默认从 GitHub releases 拉预编译二进制，而该 CVM 到 GitHub
+#      跨境不可达（实测 15s 超时），进程挂在 ep_poll、CPU 恒 0、日志 10min+ 不前进 ⇒
+#      `--fallback-to-build` 只在「下载失败」时触发，挂起时永远等不到 ⇒ 用 build_from_source
+#      走上面已装好的 cairo/pango 工具链源码编译（pnpm 侧 canvas@3 已验证该工具链可用）。
+# ⚠️ 值必须是 `canvas` 而不是 `true`：node-pre-gyp 的 --build-from-source 支持按模块名精准指定，
+#    传 true 会让同批的 sharp 也走源码编译（本镜像未装 libvips ⇒ 必失败）；sharp 的预编译包
+#    来自 npm registry（走 npmmirror），本来就不需要绕过。
+RUN mkdir -p /opt/editly && cd /opt/editly \
+  && npm init -y >/dev/null \
+  && npm_config_build_from_source=canvas npm install --no-audit --no-fund --loglevel=error editly@0.14.2 --registry=https://registry.npmmirror.com \
+  && test -d /opt/editly/node_modules/editly
+
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -53,14 +71,6 @@ WORKDIR /app/apps/server
 RUN pnpm exec prisma generate
 RUN pnpm run build
 WORKDIR /app
-
-# 视频时间线渲染内核：editly 固定 0.14.2，经 npm 隔离安装到 /opt/editly（不进 pnpm workspace 图，
-# 避免 canvas@2 与 jsdom 的 canvas@^3 peer 冲突污染解析面、避免 CI 无 cairo 头文件被 optional 失败拖累）。
-# 运行时经 NODE_PATH 解析 require('editly')；构建期缺失即失败（test -d 硬校验），不留静默坏镜像。
-RUN mkdir -p /opt/editly && cd /opt/editly \
-  && npm init -y >/dev/null \
-  && npm install --no-audit --no-fund --loglevel=error editly@0.14.2 --registry=https://registry.npmmirror.com \
-  && test -d /opt/editly/node_modules/editly
 
 FROM node:22-bookworm-slim AS runner
 ARG USE_TENCENT_APT_MIRROR=0
