@@ -11,6 +11,7 @@ export type NodeType = 'image' | 'video' | 'audio' | 'text'
 
 export * from './randomId'
 export * from './generationTimeoutBudget'
+export * from './videoTimelineRenderCapability'
 export * from './canvas/selectionDigest'
 export * from './canvas/duplicateSubgraph'
 export * from './canvas/duplicateToCanvasActions'

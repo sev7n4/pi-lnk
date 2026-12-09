@@ -918,6 +918,14 @@ Expected: FAIL。
 
 `timelineCard = computed(() => isVideoTimeline(props.data.timeline) ? props.data.timeline : null)`；`isVideoTimeline` 做最小结构校验（version=1、数组存在）。`renderEnabled = import.meta.env.VITE_VIDEO_TIMELINE_RENDER_ENABLED === 'true'`，构建时默认 false；卡片导出按钮先走 `propose-render` 端点写入确认事实，再由 `useNodeGeneration` 的确认按钮按 `proposalKind==='video_timeline_render'` 调 render 端点，禁止落回普通 `studioApi.generateVideo`。扩容启用渲染时必须同时设置该构建变量并重新发 web。
 
+> ⚠️ **本段已被后续改动取代（2026-12-09）**：`renderEnabled` 改为读**服务端运行时能力位**
+> `GET /api/agent/capabilities/list` → `data.videoTimelineRenderEnabled`，
+> 口径单点在 `packages/shared/src/videoTimelineRenderCapability.ts`。
+> 「扩容启用渲染时必须同时设置该构建变量并重新发 web」**不再成立** ——
+> 后端开关变化后刷新页面即可，无需重建 web。
+> 详见 `docs/superpowers/specs/2026-12-09-video-export-runtime-capability-design.md` 与
+> `docs/ops/RUNBOOK-video-timeline-enable.md`。
+
 在 `apps/web/src/utils/compositionUpstream.ts`：把 `CompositionTrackType` 改为 `'video' | 'image' | 'audio'`；`inferNodeTrackType` 识别 image；`defaultDuration` 对 image 返回 5；`compositionTracksToNodePatch` 透传新增字段。保留既有函数签名，避免消费者回归。
 
 - [x] **Step 5: 跑定向测试与静态契约**

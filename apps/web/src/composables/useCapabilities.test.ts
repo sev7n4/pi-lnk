@@ -67,3 +67,100 @@ describe('useCapabilities audio 能力位', () => {
     expect(modelsFor('audio' as never)).toEqual([audioModel()])
   })
 })
+
+/**
+ * 渲染能力运行时化（spec 2026-12-09-video-export-runtime-capability-design §5.2/§6/§7）。
+ *
+ * ⭐ 回归目标：前端导出按钮此前读**构建期** `VITE_VIDEO_TIMELINE_RENDER_ENABLED`，
+ * 生产 bundle 未注入 ⇒ 后端已启用但按钮恒灰。本组用例锁「读服务端运行时能力 + fail-closed」。
+ */
+describe('useCapabilities 渲染能力位（运行时能力化）', () => {
+  /**
+   * ⚠️ 本组用例一律用**动态 import** 取 composable：
+   * 探测状态（`loaded` / `probed` / 共享结果）是模块级变量，
+   * 顶部静态 import 的引用不随 `vi.resetModules()` 重置 ⇒ 静态 import 下会读到
+   * 上一个用例的残留状态（实测假红：期望 'loading' 实得 'unknown'）。
+   */
+  async function freshUseCapabilities() {
+    vi.resetModules()
+    const mod = await import('./useCapabilities')
+    return mod.useCapabilities()
+  }
+
+  beforeEach(() => {
+    vi.mocked(capabilitiesApi.list).mockReset()
+  })
+
+  function mockCapabilities(extra: Record<string, unknown>) {
+    vi.mocked(capabilitiesApi.list).mockResolvedValue({
+      data: {
+        data: {
+          text: [], image: [], video: [], audio: [],
+          stsDirectUpload: false,
+          ...extra,
+        },
+      },
+    } as never)
+  }
+
+  it('端点返回 true ⇒ enabled（这是「后端开、前端关」假失败的正解）', async () => {
+    mockCapabilities({ videoTimelineRenderEnabled: true })
+    const { reload, videoTimelineRenderEnabled, videoTimelineRenderState, videoTimelineRenderDisabledReason } =
+      await freshUseCapabilities()
+    await reload()
+    expect(videoTimelineRenderState.value).toBe('enabled')
+    expect(videoTimelineRenderEnabled.value).toBe(true)
+    expect(videoTimelineRenderDisabledReason.value).toBe('')
+  })
+
+  it('端点返回 false ⇒ disabled + 「服务端渲染未启用」', async () => {
+    mockCapabilities({ videoTimelineRenderEnabled: false })
+    const { reload, videoTimelineRenderEnabled, videoTimelineRenderState, videoTimelineRenderDisabledReason } =
+      await freshUseCapabilities()
+    await reload()
+    expect(videoTimelineRenderState.value).toBe('disabled')
+    expect(videoTimelineRenderEnabled.value).toBe(false)
+    expect(videoTimelineRenderDisabledReason.value).toBe('服务端渲染未启用')
+  })
+
+  it('字段缺失 ⇒ unknown + fail-closed（不得乐观放行）', async () => {
+    mockCapabilities({})
+    const { reload, videoTimelineRenderEnabled, videoTimelineRenderState, videoTimelineRenderDisabledReason } =
+      await freshUseCapabilities()
+    await reload()
+    expect(videoTimelineRenderState.value).toBe('unknown')
+    expect(videoTimelineRenderEnabled.value).toBe(false)
+    expect(videoTimelineRenderDisabledReason.value).toBe('无法确认服务端渲染能力，请刷新重试')
+  })
+
+  it('端点失败 ⇒ unknown + fail-closed（AC3：端点不可用时禁用）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(capabilitiesApi.list).mockRejectedValue(new Error('500'))
+    const { reload, videoTimelineRenderEnabled, videoTimelineRenderState } = await freshUseCapabilities()
+    await reload()
+    expect(videoTimelineRenderState.value).toBe('unknown')
+    expect(videoTimelineRenderEnabled.value).toBe(false)
+    warn.mockRestore()
+  })
+
+  it('加载前默认 loading（避免按钮先亮后灭的闪烁）', async () => {
+    const { videoTimelineRenderState, videoTimelineRenderEnabled } = await freshUseCapabilities()
+    expect(videoTimelineRenderState.value).toBe('loading')
+    expect(videoTimelineRenderEnabled.value).toBe(false)
+  })
+
+  it('探测失败后新实例仍是 unknown（跨实例不残留 enabled）', async () => {
+    // 回归锁：模块级共享若写错，会出现「A 组件探测失败把 B 组件的 enabled 覆盖掉」
+    // 或「新实例直接继承上一个实例的终态」这类跨实例污染。
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(capabilitiesApi.list).mockRejectedValue(new Error('500'))
+    const first = await freshUseCapabilities()
+    await first.reload()
+    expect(first.videoTimelineRenderState.value).toBe('unknown')
+
+    const second = await freshUseCapabilities()
+    expect(second.videoTimelineRenderState.value).toBe('loading')
+    expect(second.videoTimelineRenderEnabled.value).toBe(false)
+    warn.mockRestore()
+  })
+})

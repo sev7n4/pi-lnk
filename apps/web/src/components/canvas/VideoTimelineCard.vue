@@ -7,6 +7,14 @@ const props = defineProps<{
   timeline: VideoTimeline
   status: string
   renderEnabled: boolean
+  /**
+   * 渲染按钮禁用原因（2026-12-09 新增）。
+   *
+   * ⚠️ 禁用**不得**使用空白 tooltip —— 用户必须能区分
+   * 「服务端未启用」/「正在确认」/「探测失败」三种情形，
+   * 否则会重演「按钮灰着但不知道为什么」的假失败。
+   */
+  renderDisabledReason?: string
   /** 竖屏（9:16 等）由节点外框比例决定；true 时片段块纵向堆叠，避免横线挤压。 */
   portrait?: boolean
 }>()
@@ -62,7 +70,8 @@ function leftPct(sec: number) {
 }
 
 function exportTitle() {
-  if (!props.renderEnabled) return '渲染未启用：需服务端开启渲染能力并扩容后使用'
+  // ⭐ 优先用上游给出的**具体**原因；缺省才回落到通用文案（不得留空 tooltip）。
+  if (!props.renderEnabled) return props.renderDisabledReason || '渲染未启用：需服务端开启渲染能力并扩容后使用'
   if (props.status === 'queued' || props.status === 'rendering') return '正在渲染，请稍候'
   return '渲染成片'
 }
