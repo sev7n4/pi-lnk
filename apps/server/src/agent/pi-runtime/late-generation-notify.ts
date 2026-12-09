@@ -332,15 +332,27 @@ export async function notifyLateGenerationTerminals(
 		} catch (err) {
 			// L3 封顶（spec §L3-2）：投递失败推进计数，≥6 次落 `undeliverable:session-gone`
 			// 停止每轮刷屏。该 marker 对 L1 deferred push 仍是 pending（会话复活后补投）。
+			//
+			// ⭐⭐ **缺口①（2026-12-08 生产实证修复）**：此前「未到封顶」分支**只 warn
+			// 不写库** ⇒ 下一轮 `nextAttemptCount(meta)` 读回 `agentTurnNotifyAttempts
+			// === undefined` ⇒ 恒返回 1 ⇒ 封顶分支永不可达 ⇒ 该记录被**无限重试**
+			// （reaper 每 5min 一轮，永不停止）。生产实证：真实用户 video 记录
+			// `cmxewf0e90044mk01lh1jxyd2` 连续 6 次失败，日志**每次都写「第 1 次」**。
+			//
+			// ⚠️ 推进计数时**只写 attempts，绝不写 `agentTurnNotified`**——后者是 L1
+			// pending 判定的键（`isBriefPendingOutcome` 只认 `undeliverable:` 前缀为
+			// pending）：写成别的值会让 L1 补投兜底跳过本记录 ⇒ 简报永久失联。
 			const attempts = nextAttemptCount(meta)
 			if (attempts >= LATE_NOTIFY_MAX_ATTEMPTS) {
-				await markNotified(prisma, rec.id, meta, 'undeliverable:session-gone')
+				await markNotified(prisma, rec.id, meta, 'undeliverable:session-gone', attempts)
 				handled += 1
 				logger.warn(
 					`[late-notify] ${rec.type} ${rec.id} 连续 ${attempts} 次投递失败 → 落 undeliverable 标记（L1 下一轮会话复活后补投）: ${errMessage(err)}`,
 				)
 			} else {
-				// 未到封顶：不落 marker，下一轮巡检重试（终态记录不消失，最坏多延迟一轮）。
+				// 未到封顶：推进计数并落库（下一轮必须读到本轮的值，否则计数归零 ⇒ 无限重试）。
+				// 不落 `agentTurnNotified` ⇒ 该记录对 L1 仍是 pending（补投兜底不受影响）。
+				await markAttempts(prisma, rec.id, meta, attempts)
 				logger.warn(`[late-notify] ${rec.type} ${rec.id} 通报失败（第 ${attempts} 次，下轮重试）: ${errMessage(err)}`)
 			}
 		}
@@ -353,14 +365,45 @@ async function markNotified(
 	recordId: string,
 	meta: Record<string, unknown>,
 	outcome: string,
+	attempts?: number,
 ): Promise<void> {
 	await prisma.generationRecord.update({
 		where: { id: recordId },
 		data: {
 			metadata: JSON.stringify({
 				...meta,
+				...(attempts !== undefined ? { agentTurnNotifyAttempts: attempts } : {}),
 				agentTurnNotified: outcome,
 				agentTurnNotifiedAt: new Date().toISOString(),
+			}),
+		},
+	})
+}
+
+/**
+ * 只推进封顶计数（缺口① 修复）。
+ *
+ * ⛔ **绝不写 `agentTurnNotified`**：它是 L1 pending 判定的键
+ * （`isBriefPendingOutcome` 只把 `undeliverable:` 前缀当 pending），写成别的值
+ * 会让「会话复活后补投」这条兜底腿跳过本记录 ⇒ 简报永久失联。
+ * 「未送达」这件事由「没有 agentTurnNotified 键」本身表达，不需要额外标记。
+ *
+ * 写入会刷新 prisma 的 `@updatedAt` ⇒ 记录继续留在 reaper 的回看窗内
+ * ⇒ 下一轮仍会被扫到并继续推进计数（这正是「6 次 ≈ 30min」封顶窗口的语义）；
+ * 封顶后落 `undeliverable:` marker 短路 ⇒ 该记录自然滑出回看窗。
+ */
+async function markAttempts(
+	prisma: LateNotifyPrisma,
+	recordId: string,
+	meta: Record<string, unknown>,
+	attempts: number,
+): Promise<void> {
+	await prisma.generationRecord.update({
+		where: { id: recordId },
+		data: {
+			metadata: JSON.stringify({
+				...meta,
+				agentTurnNotifyAttempts: attempts,
 			}),
 		},
 	})
