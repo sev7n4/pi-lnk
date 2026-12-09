@@ -24,6 +24,13 @@ const props = defineProps<{
   /** 节点请求比例（16:9 / 9:16 / 3:4 / 21:9 …），用于预览区形状。 */
   aspectRatio?: string
   renderEnabled?: boolean
+  /**
+   * 导出按钮禁用原因（2026-12-09）。
+   *
+   * ⚠️ 与画布端 `VideoTimelineCard` 同契约：禁用必须有具体原因，
+   * 否则用户只看到「点不动」而不知道为什么。
+   */
+  renderDisabledReason?: string
   saveError?: string
 }>()
 
@@ -37,6 +44,16 @@ const emit = defineEmits<{
 const session: VideoTimelineEditSession = createEditSession(props.timeline, props.sources)
 watch(() => props.sources, (next) => session.setSources(next), { deep: true })
 const previewTimeline = computed(() => session.preview.value.timeline ?? props.timeline)
+
+/**
+ * 导出按钮的禁用原因（2026-12-09）。
+ *
+ * ⚠️ 禁用**不得**是空白 tooltip —— 用户必须知道是「服务端未启用」还是「探测失败」。
+ */
+const exportTitle = computed(() => {
+  if (props.renderEnabled) return '导出成片'
+  return props.renderDisabledReason || '渲染未启用：需服务端开启渲染能力并扩容后使用'
+})
 const playheadSec = ref(0)
 const selectedNodeId = ref<string | null>(null)
 /** 底部两级工具栏：一级 tab（剪辑/音频）→ 组内按钮；DOM 下沉避免形态切换误触。 */
@@ -229,6 +246,7 @@ onBeforeUnmount(() => {
           class="vts__export"
           data-vts-export
           :disabled="!renderEnabled"
+          :title="exportTitle"
           @click="emit('request-render')"
         >导出</button>
       </header>

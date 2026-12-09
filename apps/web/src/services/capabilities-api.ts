@@ -9,6 +9,17 @@ export interface CapabilitiesData {
   audio?: AIModel[]
   /** COS 预签名直传是否可用 */
   stsDirectUpload?: boolean
+  /**
+   * 视频时间线渲染能力是否启用（服务端运行时能力位）。
+   *
+   * ⭐ 2026-12-09 新增：此前前端导出按钮读**构建期** `VITE_VIDEO_TIMELINE_RENDER_ENABLED`，
+   * 生产 bundle 未注入 ⇒ 后端已启用但按钮恒灰。改读本字段后，
+   * 后端开关变化**无需重建 web**，刷新即可生效。
+   *
+   * ⚠️ 语义是「后端允许提交渲染作业」，**不代表 worker 一定健康**；
+   * 作业失败仍由 GenerationRecord 状态呈现（spec 2026-12-09-video-export-runtime-capability-design §9.1）。
+   */
+  videoTimelineRenderEnabled?: boolean
 }
 
 export const capabilitiesApi = {

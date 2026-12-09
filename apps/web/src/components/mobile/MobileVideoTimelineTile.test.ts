@@ -11,6 +11,30 @@ vi.mock('@/composables/useVideoTimelineEdit', () => ({
   fetchTimelineSources: () => Promise.resolve([]),
 }))
 
+// 能力位走服务端运行时能力（本组件 2026-12-09 起透传 renderEnabled）。
+// ⚠️ 必须 mock：否则测试会真打 /agent/capabilities/list（且模块级 loaded 标志会跨用例残留）。
+// ⚠️ 必须用**真正的 ref**：Vue 模板只对 ref 做自动解包，普通对象 `{ value: true }` 不会被解包
+//    ⇒ 按钮的 :disabled 判定会拿到对象本身（truthy）⇒ 测试假红。
+// ⚠️ vi.mock 工厂会被提升到文件顶部 ⇒ 共享容器必须用 `vi.hoisted` 声明，
+//    且 ref 要在工厂内部创建（工厂里才能 import，避免提升期初始化顺序问题）。
+const capabilityState = vi.hoisted(() => ({ enabled: true, reason: '' }))
+vi.mock('@/composables/useCapabilities', async () => {
+  const { ref: vueRef } = await import('vue')
+  const enabled = vueRef(true)
+  const reason = vueRef('')
+  return {
+    useCapabilities: () => {
+      // 每次调用同步 hoisted 容器 ⇒ 用例可直接改容器来切换能力状态
+      enabled.value = capabilityState.enabled
+      reason.value = capabilityState.reason
+      return {
+        videoTimelineRenderEnabled: enabled,
+        videoTimelineRenderDisabledReason: reason,
+      }
+    },
+  }
+})
+
 import MobileVideoTimelineTile from './MobileVideoTimelineTile.vue'
 
 const timeline: VideoTimeline = {
@@ -110,4 +134,36 @@ describe('MobileVideoTimelineTile（P1.5 移动端列表式时间线）', () => 
     expect(root.attributes('class')).toContain('mvt')
     w.unmount()
   })
-})
+
+  /**
+   * 移动端导出按钮接线（2026-12-09）。
+   *
+   * ⭐ 回归锁：此前本组件**没有**向 `VideoTimelineStudio` 传 `renderEnabled`，
+   * 于是 `:disabled="!renderEnabled"` 恒为 true（`!undefined === true`）
+   * ⇒ 移动端导出按钮**永远禁用**，与后端是否启用无关。
+   */
+  it('把渲染能力透传给全屏壳：能力为 true 时导出按钮可点', async () => {
+    capabilityState.enabled = true
+    const w = mountTile()
+    await w.get('[data-mvt-edit]').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+    const btn = document.body.querySelector('[data-vts-export]') as HTMLButtonElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(false)
+    expect(btn.getAttribute('title')).toBe('导出成片')
+    w.unmount()
+  })
+
+  it('能力为 false 时导出按钮禁用且给出具体原因（不得空白 tooltip）', async () => {
+    capabilityState.enabled = false
+    capabilityState.reason = '服务端渲染未启用'
+    const w = mountTile()
+    await w.get('[data-mvt-edit]').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+    const btn = document.body.querySelector('[data-vts-export]') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    expect(btn.getAttribute('title')).toBe('服务端渲染未启用')
+    capabilityState.enabled = true
+    capabilityState.reason = ''
+    w.unmount()
+  })})

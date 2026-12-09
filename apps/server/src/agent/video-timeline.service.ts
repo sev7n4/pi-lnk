@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, ServiceUnavailable
 import { randomUUID } from 'crypto'
 import {
   applyTimelineOps,
+  isVideoTimelineRenderEnabled,
   validateTimeline,
   visualDurationSec,
   type TimelineOp,
@@ -44,8 +45,15 @@ export class VideoTimelineService {
     private readonly persist: PersistRemoteService,
   ) {}
 
+  /**
+   * 渲染能力是否启用。
+   *
+   * ⭐ 口径来源收敛到 `@lnkpi/shared` 的 `isVideoTimelineRenderEnabled`（单一来源）：
+   * `AgentService.getCapabilities()` 下发给前端的布尔位与这里必须同源，
+   * 否则会重演「后端开、前端关」的假失败（spec 2026-12-09-video-export-runtime-capability-design §5.1）。
+   */
   private renderEnabled(): boolean {
-    return process.env.VIDEO_TIMELINE_RENDER_ENABLED === 'true'
+    return isVideoTimelineRenderEnabled()
   }
 
   private async ownedSession(sessionId: string, userId: string) {

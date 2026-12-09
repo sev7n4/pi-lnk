@@ -34,6 +34,12 @@
 | F5 | 能力端点数据来自 `AgentService.getCapabilities()`，当前含模型列表与 `stsDirectUpload` | `apps/server/src/agent/agent.service.ts:831-847` | 源码阅读 + 能力测试文件交叉核对 |
 | F6 | 前端已有 `useCapabilities()` 统一拉取并缓存能力 | `apps/web/src/composables/useCapabilities.ts:51-85` | 源码阅读 + 测试文件交叉核对 |
 | F7 | 前端能力类型定义在 `CapabilitiesData` | `apps/web/src/services/capabilities-api.ts:4-15` | 源码阅读 |
+| F8 | **移动端导出按钮恒禁用**：`MobileVideoTimelineTile` 未向 `VideoTimelineStudio` 传 `renderEnabled`，而 Studio 的按钮是 `:disabled="!renderEnabled"` ⇒ `!undefined === true` ⇒ **与后端是否启用无关，永远禁用** | `apps/web/src/components/mobile/MobileVideoTimelineTile.vue`（props 无 `renderEnabled`、模板未透传）+ `apps/web/src/components/mobile/VideoTimelineStudio.vue`（`:disabled="!renderEnabled"`） | 源码阅读 + 调用点全仓检索 |
+
+> ⚠️ **F8 是本规格实施期间回代码核实发现的规格盲区**（初版规格只覆盖画布端 F1）。
+> 它与 F1 属**同一根因家族**（导出按钮能力判定的两处表现），且若不修，
+> 「消除导出按钮假失败」的结论在移动端不成立 ⇒ 纳入本交付物一并修复。
+> 画布端是「读构建期变量」，移动端是「根本没接线」，两者都需要改为读同一运行时能力位。
 
 ### 1.3 为什么不用“只注入 VITE 变量”根治
 
@@ -104,6 +110,17 @@ videoTimelineRenderEnabled: process.env.VIDEO_TIMELINE_RENDER_ENABLED === 'true'
    - 字段为 false：禁用，并提示“服务端渲染未启用”。
 4. 原 `import.meta.env.VITE_VIDEO_TIMELINE_RENDER_ENABLED` 不再作为导出按钮的权威判据；实现时可删除该用法，或仅作为兼容注释保留，但不得参与按钮启用判定。
 
+### 5.2.1 移动端（F8 回代码核实后补充）
+
+移动端导出按钮走同一能力位：
+
+1. `MobileVideoTimelineTile.vue` 必须**读取并透传** `renderEnabled` 与 `renderDisabledReason` 给 `VideoTimelineStudio`；
+2. `VideoTimelineStudio.vue` 的导出按钮必须带 `title` 提示（同 §6 契约，不得空白 tooltip）；
+3. 两处禁用语义与画布端一致：加载中 / 未启用 / 无法确认，三种原因分别可区分。
+
+⚠️ 修复前移动端是「恒禁用」（`!undefined === true`），与后端开关无关 ——
+这是**比 F1 更隐蔽的假失败**：即使后端已启用，移动端用户也点不动。
+
 ### 5.3 运行手册
 
 更新 `docs/ops/RUNBOOK-video-timeline-enable.md`：
@@ -136,6 +153,8 @@ videoTimelineRenderEnabled: process.env.VIDEO_TIMELINE_RENDER_ENABLED === 'true'
 | AC6 | 能力端点不泄露新敏感信息 | 响应白名单测试：只新增布尔字段 |
 | AC7 | 生产仍然可以真实渲染 | 常规用户路径点击导出 → GenerationRecord completed → ffprobe 通过 |
 | AC8 | 变异自检通过 | 分别改坏：后端字段恒 false、前端忽略字段、端点失败仍启用按钮 ⇒ 对应判据必须转红 |
+| AC9 | 移动端导出按钮跟随同一能力位（不再恒禁用） | 移动端 tile 单测：能力 true ⇒ 可点；false ⇒ 禁用且有原因 |
+| AC10 | 构建期变量在**代码与 CI 配置**中均已清除 | 全仓检索 `VITE_VIDEO_TIMELINE_RENDER_ENABLED`：**非注释行**零命中；`deploy.yml` 不再注入该变量 |
 
 > AC1、AC2、AC7 需要部署后验证；其余 PR 前可闭环。
 
@@ -144,13 +163,21 @@ videoTimelineRenderEnabled: process.env.VIDEO_TIMELINE_RENDER_ENABLED === 'true'
 - 上游依赖：无。
 - 下游影响：总需求 AC-8、AC-3 的可验收性。
 - 修改面预计：
-  - `apps/server/src/agent/agent.service.ts`
+  - `packages/shared/src/videoTimelineRenderCapability.ts`（**新增**：能力开关单一来源）+ 对应锁测试
+  - `packages/shared/src/index.ts`（导出新模块）
+  - `apps/server/src/agent/agent.service.ts`（下发能力位）
   - `apps/server/src/agent/agent.service.capabilities.test.ts`
-  - `apps/web/src/services/capabilities-api.ts`
-  - `apps/web/src/composables/useCapabilities.ts`
+  - `apps/server/src/agent/video-timeline.service.ts`（`renderEnabled()` 改为复用 shared 口径）
+  - `apps/web/src/services/capabilities-api.ts`（类型新增字段）
+  - `apps/web/src/composables/useCapabilities.ts`（四态能力状态 + 禁用原因）
   - `apps/web/src/composables/useCapabilities.test.ts`
-  - `apps/web/src/components/canvas/CanvasNodeVideo.vue`
-  - `docs/ops/RUNBOOK-video-timeline-enable.md`
+  - `apps/web/src/components/canvas/CanvasNodeVideo.vue`（改读运行时能力）
+  - `apps/web/src/components/canvas/VideoTimelineCard.vue`（禁用原因透传）
+  - `apps/web/src/components/mobile/MobileVideoTimelineTile.vue`（**新增**：透传能力位，修 F8 恒禁用）
+  - `apps/web/src/components/mobile/VideoTimelineStudio.vue`（禁用原因 title）
+  - `apps/web/src/components/mobile/MobileVideoTimelineTile.test.ts`
+  - `.github/workflows/deploy.yml`（删除构建期变量注入与 `enable_video_timeline_render` 输入）
+  - `docs/ops/RUNBOOK-video-timeline-enable.md`（三开关 → 两开关）
 
 实际改动以实施计划为准；本规格只锁定行为契约。
 

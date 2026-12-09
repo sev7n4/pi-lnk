@@ -16,16 +16,25 @@ ssh deploy-cvm 'free -h | head -2; df -h / | tail -1; swapon --show | head -3'
 不要往下走。`--profile video-timeline` 的 worker 设了 `mem_limit: 2g`，但宿主内存不足时
 仍会触发整机 OOM killer。
 
-## 三个开关必须同步（缺一即"假上线"）
+## 两个开关必须同步（缺一即"假上线"）
 
 | 开关 | 作用域 | 生效方式 | 默认值 |
 | --- | --- | --- | --- |
-| `VIDEO_TIMELINE_RENDER_ENABLED` | 后端（api render 端点） | CVM `/opt/lnkpi/.env` + api 容器 recreate | `false` |
+| `VIDEO_TIMELINE_RENDER_ENABLED` | 后端（api render 端点 + 下发给前端的运行时能力位） | CVM `/opt/lnkpi/.env` + api 容器 recreate | `false` |
 | `video-timeline` compose profile | worker 进程 | `docker compose --profile video-timeline up -d` | 不启 |
-| `VITE_VIDEO_TIMELINE_RENDER_ENABLED` | 前端（卡片导出按钮） | **构建期**变量，重建 web | `false` |
 
-三者不一致的两类假失败：**后端开、前端关** → 按钮灰色，用户以为没上线；**前端开、后端/worker 关** →
-按钮可点但 render 返回 503。必须同时打开。
+> ⭐ **2026-12-09 起前端不再是独立开关**：导出按钮改为读取服务端运行时能力位
+> `GET /api/agent/capabilities/list` → `data.videoTimelineRenderEnabled`。
+> 后端开关变化后**无需重建 web**，刷新页面即可生效。
+> 口径单点收敛在 `packages/shared/src/videoTimelineRenderCapability.ts`
+> （`isVideoTimelineRenderEnabled()`，只认字面量 `'true'`），
+> 服务端 render 受理与前端按钮判定共用同一事实源。
+
+两者不一致的假失败：**后端开、worker 关** → 按钮可点但 render 作业失败（由 GenerationRecord
+状态如实呈现，**不会**伪装成按钮问题）；**worker 开、后端关** → 后端拒绝受理（503）。
+
+⚠️ 按钮启用只表示「后端允许提交渲染作业」，**不代表 worker 一定健康** ——
+worker 挂掉时由 GenerationRecord 状态呈现失败，不要用按钮状态代替健康探测。
 
 ## 步骤
 
@@ -68,19 +77,32 @@ worker 复用 api 镜像（内含 `/opt/editly` + NODE_PATH），entrypoint 覆�
 判据：容器 Up 且日志无 `NODE_PATH`/`editly` 解析错误
 （`docker logs --tail 30 lnkpi-vt-worker`）。
 
-### 3. 重建并发布 web（打开前端导出按钮）
+### 3. 验证前端按钮已跟随运行时能力（**无需重建 web**）
 
-用带开关的 workflow_dispatch（**不要**直接 push，避免误触发整栈）：
+前端导出按钮直接读服务端能力端点，因此**不需要**任何 web 构建/发布动作。
+后端 recreate 完成后刷新页面即可：
 
 ```bash
-gh workflow run deploy.yml -R sev7n4/pi-lnk \
-  -f branch=master -f deploy_web_only=true -f enable_video_timeline_render=true
-gh run watch <run-id> -R sev7n4/pi-lnk --exit-status --interval 20
+# 3a. 确认能力端点已下发 true（免鉴权）
+curl -s http://119.29.173.89:8888/api/agent/capabilities/list \
+  | python3 -c 'import sys,json;d=json.load(sys.stdin).get("data") or {};print("videoTimelineRenderEnabled =",d.get("videoTimelineRenderEnabled"))'
 ```
 
-判据：`index.html` Last-Modified 更新；产物 chunk 同时含 `渲染成片` 与 `渲染未启用` 两个分支字面量
-（证明开关分支已编入 bundle）。但**字符串存在 ≠ 当前值为 true**——运行时必须打开一个含时间线草稿节点的画布，
-检查导出按钮 `title` 变为 `渲染成片` 且非 `disabled`（构建期值为 false 时 title 是 `渲染未启用…`）。
+判据：输出 `videoTimelineRenderEnabled = True`。
+
+### 3b. 浏览器侧确认（打开含时间线草稿节点的画布）
+
+导出按钮的 `title` 应为 `渲染成片` 且**非** `disabled`。禁用态的 `title` 会区分三种原因：
+
+| `title` | 含义 |
+| --- | --- |
+| `渲染成片` | 能力已确认可用 |
+| `正在确认渲染能力` | 能力仍在加载中（瞬态，稍等即可） |
+| `服务端渲染未启用` | 后端开关为 false |
+| `无法确认服务端渲染能力，请刷新重试` | 能力端点不可用或字段缺失（fail-closed） |
+
+⚠️ 页面须**刷新**才会重新拉取能力（`useCapabilities()` 有模块级 `loaded` 标志，
+不做热更新）——这是刻意取舍：能力端点只应请求一次。
 
 ### 4. 启用态生产取证
 
@@ -117,10 +139,14 @@ ssh deploy-cvm 'cd /opt/lnkpi && \
   sed -i "s/^VIDEO_TIMELINE_RENDER_ENABLED=.*/VIDEO_TIMELINE_RENDER_ENABLED=false/" .env && \
   docker compose -f deploy/docker-compose.prod.yml --profile video-timeline stop video-timeline-worker && \
   docker compose -f deploy/docker-compose.prod.yml up -d --no-build --force-recreate api'
-gh workflow run deploy.yml -R sev7n4/pi-lnk -f deploy_web_only=true   # 不带 enable 变量 ⇒ 重建回灰按钮
 ```
 
-回滚后重跑无 `EXPECT_RENDER` 的 `prod-verify.py`，应得到 `DISABLED_ALL_PASS`。
+> ⭐ **不需要重建 web**：前端按钮读运行时能力位，api recreate 后刷新页面即回到禁用态。
+> 旧版本 runbook 里的 `gh workflow run deploy.yml -f deploy_web_only=true`（不带 enable 变量）
+> 已随本次改动**失效** —— 那是构建期开关时代的做法。
+
+回滚后重跑无 `EXPECT_RENDER` 的 `prod-verify.py`，应得到 `DISABLED_ALL_PASS`；
+并复核能力端点已下发 `videoTimelineRenderEnabled = False`。
 
 ## 已知非阻塞项
 

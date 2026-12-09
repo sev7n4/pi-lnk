@@ -12,6 +12,7 @@ import type { VideoTimeline } from '@lnkpi/shared'
 import { resolveVideoNodeDisplaySize } from '@/components/canvas/mediaNodeDisplaySize'
 import MediaInfoSummary from '@/components/media/MediaInfoSummary.vue'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
+import { useCapabilities } from '@/composables/useCapabilities'
 import { isPartAnchoredNode } from '@/composables/useProposeAnchor'
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
@@ -86,7 +87,18 @@ function isVideoTimeline(value: unknown): value is VideoTimeline {
   return t.version === 1 && Array.isArray(t.trackOrder) && Array.isArray(t.tracks) && !!t.export
 }
 const timelineCard = computed(() => (isVideoTimeline(props.data.timeline) ? props.data.timeline : null))
-const renderEnabled = computed(() => import.meta.env.VITE_VIDEO_TIMELINE_RENDER_ENABLED === 'true')
+/**
+ * 渲染能力（**服务端运行时能力位**，2026-12-09）。
+ *
+ * ⭐ 此前读构建期 `import.meta.env.VITE_VIDEO_TIMELINE_RENDER_ENABLED === 'true'`，
+ * 生产 bundle 未注入该变量 ⇒ 后端已启用、渲染 worker 正常，但导出按钮恒灰
+ * （"后端开、前端关"的假失败）。现改读 `/agent/capabilities/list` 的
+ * `videoTimelineRenderEnabled` ⇒ 后端开关变化后**无需重建 web**。
+ *
+ * ⚠️ fail-closed：能力加载中 / 端点失败 / 字段缺失 ⇒ 一律禁用。
+ */
+const { videoTimelineRenderEnabled: renderEnabled, videoTimelineRenderDisabledReason: renderDisabledReason } =
+  useCapabilities()
 /** P1.4：就地浮层编辑态。 */
 const timelineEditorOpen = ref(false)
 const timelineSaveError = ref('')
@@ -219,6 +231,7 @@ function openMediaInspector(e?: Event) {
       :timeline="timelineCard"
       :status="data.status"
       :render-enabled="renderEnabled"
+      :render-disabled-reason="renderDisabledReason"
       :portrait="timelinePortrait"
       @request-render="requestTimelineRender"
       @request-edit="openTimelineEditor"

@@ -14,6 +14,7 @@ import { CANVAS_ACTION_APPLIER, defaultCanvasActionApplier } from './canvas-acti
 import { findUnfilledDraftTextNodes } from './turn-text-node-guard'
 import {
   describeTurnInterruption,
+  isVideoTimelineRenderEnabled,
   type AgentMessageMetadata,
   type CanvasAction,
   type CanvasActionApplier,
@@ -843,6 +844,18 @@ export class AgentService implements OnModuleInit {
       video: asOption('video'),
       audio: asOption('audio'),
       stsDirectUpload: isObjectStorageConfigured(),
+      /**
+       * 视频时间线渲染能力（运行时能力位）。
+       *
+       * ⭐ 此前前端导出按钮读**构建期** `VITE_VIDEO_TIMELINE_RENDER_ENABLED`，
+       * 生产 bundle 未注入 ⇒ 后端已启用但按钮恒灰（"后端开、前端关"的假失败）。
+       * 现改为下发服务端运行时能力，后端开关变化后**无需重建 web**。
+       *
+       * ⚠️ 与 `VideoTimelineService.renderEnabled()` 共用
+       * `@lnkpi/shared` 的 `isVideoTimelineRenderEnabled()`（单一来源）。
+       * 该字段是布尔元信息，不泄露模型内容/用户数据/内部 URL。
+       */
+      videoTimelineRenderEnabled: isVideoTimelineRenderEnabled(),
     }
   }
 

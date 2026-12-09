@@ -6,6 +6,7 @@ import { useLongPress } from '@/composables/useLongPress'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { fetchTimelineSources, submitTimelineOps, type TimelineSource } from '@/composables/useVideoTimelineEdit'
 import { resolveMediaUrl } from '@/services/api-base'
+import { useCapabilities } from '@/composables/useCapabilities'
 import VideoTimelineStudio from '@/components/mobile/VideoTimelineStudio.vue'
 
 /**
@@ -39,6 +40,17 @@ const emit = defineEmits<{
 const route = useRoute()
 const editor = useCanvasEditorStore()
 const sessionId = computed(() => route.params.sessionId as string | undefined)
+
+/**
+ * 渲染能力（服务端运行时能力位，2026-12-09）。
+ *
+ * ⭐ 此前本组件**没有**向 `VideoTimelineStudio` 传 `renderEnabled`，
+ * 于是 Studio 里的 `:disabled="!renderEnabled"` 恒为 `true`
+ * （`!undefined === true`）⇒ **移动端导出按钮永远禁用**，与后端是否启用无关。
+ * 这与画布端「读构建期变量」是同一根因家族的两处表现。
+ */
+const { videoTimelineRenderEnabled: renderEnabled, videoTimelineRenderDisabledReason: renderDisabledReason } =
+  useCapabilities()
 
 const sortMode = ref(false)
 const visualTracks = computed(() => {
@@ -172,6 +184,8 @@ async function commitOps(ops: TimelineOp[]) {
       :timeline="timeline"
       :sources="editorSources"
       :aspect-ratio="aspectRatio"
+      :render-enabled="renderEnabled"
+      :render-disabled-reason="renderDisabledReason"
       :save-error="saveError"
       @close="editorOpen = false"
       @commit="commitOps"

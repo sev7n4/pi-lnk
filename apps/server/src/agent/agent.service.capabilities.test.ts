@@ -11,7 +11,7 @@ const OBJECT_STORAGE_ENV_KEYS = [
   'OBJECT_STORAGE_SECRET_KEY',
 ] as const
 
-const CAPABILITY_ENV_KEYS = [...OBJECT_STORAGE_ENV_KEYS] as const
+const CAPABILITY_ENV_KEYS = [...OBJECT_STORAGE_ENV_KEYS, 'VIDEO_TIMELINE_RENDER_ENABLED'] as const
 
 function createAgentService() {
   return new AgentService(
@@ -117,6 +117,54 @@ describe('AgentService getCapabilities', () => {
       const svc = createAgentService()
       const caps = svc.getCapabilities()
       expect(caps.audio.map((m) => m.id)).toEqual(listModels('audio').map((e) => e.modelKey))
+    })
+  })
+  /**
+   * 渲染能力运行时化（spec 2026-12-09-video-export-runtime-capability-design §5.1/§7）。
+   *
+   * ⭐ 回归目标：前端导出按钮此前读构建期 VITE 变量，生产 bundle 未注入
+   * ⇒ 后端已启用但按钮恒灰。服务端须下发**运行时**能力位。
+   */
+  describe('videoTimelineRenderEnabled（渲染能力运行时能力位）', () => {
+    it('环境变量为 "true" ⇒ 下发 true', () => {
+      process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+      const svc = createAgentService()
+      expect(svc.getCapabilities()).toEqual(
+        expect.objectContaining({ videoTimelineRenderEnabled: true }),
+      )
+    })
+
+    it('环境变量缺失 ⇒ 下发 false（fail-closed）', () => {
+      const svc = createAgentService()
+      expect(svc.getCapabilities()).toEqual(
+        expect.objectContaining({ videoTimelineRenderEnabled: false }),
+      )
+    })
+
+    it('非字面量 "true" ⇒ 下发 false（不放宽成宽松布尔解析）', () => {
+      for (const raw of ['1', 'TRUE', 'True', ' true']) {
+        process.env.VIDEO_TIMELINE_RENDER_ENABLED = raw
+        const svc = createAgentService()
+        expect(svc.getCapabilities().videoTimelineRenderEnabled, `输入=${raw}`).toBe(false)
+      }
+    })
+
+    it('既有字段不回归（AC5）', () => {
+      const svc = createAgentService()
+      const caps = svc.getCapabilities()
+      expect(caps.text.length).toBeGreaterThan(0)
+      expect(caps.image.length).toBeGreaterThan(0)
+      expect(caps.video.length).toBeGreaterThan(0)
+      expect(caps.audio.length).toBeGreaterThan(0)
+      expect(typeof caps.stsDirectUpload).toBe('boolean')
+    })
+
+    it('只新增布尔元信息，不泄露敏感内容（AC6）', () => {
+      const svc = createAgentService()
+      const caps = svc.getCapabilities()
+      // 能力位必须是纯布尔 ⇒ 不可能夹带模型正文/用户数据/内部 URL
+      expect(typeof caps.videoTimelineRenderEnabled).toBe('boolean')
+      expect(Object.keys(caps)).toContain('videoTimelineRenderEnabled')
     })
   })
 })
