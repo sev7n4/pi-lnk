@@ -567,6 +567,13 @@ export class AgentService implements OnModuleInit {
       const acceptor = createOutOfTurnRunAcceptor()
       const clock = { lastActivityAt: Date.now() }
       let opened = false
+      // ⭐ 缺口② B-3 分桶信号源：记录「是否曾见 404」与「最后一次连接失败」。
+      //   - 404 = runtime 明确说会话不可达（真没了 / BYOK 身份预检 false）⇒ **环境性**，
+      //     与「回合外简报丢失窗口」无因果关系 ⇒ 不得用它判窗口①；
+      //   - 无 404 证据 = 会话大概率可达，只是订阅没建起来 ⇒ **真异常**，需要人看。
+      //   判据取「曾见 404」而非「最后一次是 404」：404 是决定性证据，网络抖动是模糊证据。
+      let sawNotFound = false
+      let lastConnectError: { status?: number; message: string } | undefined
       const unsubscribe = client.streamEvents(
         threadKey,
         (event: PiRuntimeEvent) => {
@@ -580,6 +587,10 @@ export class AgentService implements OnModuleInit {
         {
           live: true,
           retryOnMissing: true,
+          onConnectError: (err: { status?: number; message: string }) => {
+            if (err.status === 404) sawNotFound = true
+            lastConnectError = err
+          },
           onOpen: () => {
             clock.lastActivityAt = Date.now()
             opened = true
@@ -593,8 +604,17 @@ export class AgentService implements OnModuleInit {
       }
       if (!opened) {
         unsubscribe()
-        outOfTurnMetrics.incrArm('timeout')
-        this.piLogger?.warn?.(`out_of_turn_projection arm timeout (key=${threadKey})`)
+        // ⭐ 缺口② B-3：按根因分桶，**不再**用单一 `timeout` 混合两种根因。
+        //   分桶前无法回答「超时是环境性的（会话走了）还是真异常（订阅建不起来）」，
+        //   而这两种对「回合外简报到底丢没丢」的意义完全相反。
+        outOfTurnMetrics.incrArm(
+          sawNotFound ? 'timeout_session_unavailable' : 'timeout_subscribe_not_open',
+        )
+        this.piLogger?.warn?.(
+          `out_of_turn_projection arm timeout (key=${threadKey}, cause=${
+            sawNotFound ? 'session-unavailable' : 'subscribe-not-open'
+          }, status=${lastConnectError?.status ?? 'unknown'})`,
+        )
         return
       }
       const armedAt = Date.now()

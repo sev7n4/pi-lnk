@@ -25,8 +25,19 @@ export type OutOfTurnArmOutcome =
   | 'armed'
   /** 归属查询查不到 thread（或 thread 无 sessionId）。 */
   | 'skipped_no_thread'
-  /** 等 SSE open 超时（默认 3s）⇒ 退订放弃预挂。 */
-  | 'timeout'
+  /**
+   * ⭐ 等 SSE open 超时（默认 3s）且 runtime 以 **404** 拒绝订阅 ⇒ **会话不可达**
+   * （真没了 / BYOK 身份预检 false——`ensureLoaded` 用平台默认身份预检，磁盘 133 个
+   * 会话里 132 个是 BYOK ⇒ 离内存后必然 404）。
+   *
+   * 口径：**环境性**，与「回合外简报丢失窗口」无因果关系 ⇒ 不得用它判窗口①。
+   */
+  | 'timeout_session_unavailable'
+  /**
+   * ⭐ 等 SSE open 超时，但**没有** 404 证据（网络/负载/其他错误/流提前结束）
+   * ⇒ **真异常信号**，是需要人看的。
+   */
+  | 'timeout_subscribe_not_open'
   /** armed 上下文被 TTL 回收（默认 10s，notify 一直没来）。 */
   | 'expired'
   /** 抛异常。 */
@@ -80,11 +91,24 @@ export class OutOfTurnMetrics {
     arm: Record<string, number>
     project: Record<string, number>
     accept: Record<string, number>
+    /**
+     * ⭐ 两个 timeout 子桶之和（**精确值**，不是上界）。
+     *
+     * 存在的理由：分桶前只有一个 `timeout` 桶，混合了「会话不可达（环境性）」与
+     * 「订阅建不起来（真异常）」两种根因 ⇒ 既不能证明「发生过」，也不能证明
+     * 「没发生过」（见缺口 B 规格 §2.5 勘误与 §19.6-2）。
+     * 分桶后各自精确；本字段给出旧口径的**等价物**，便于跨期对比。
+     */
+    armTimeoutTotal: number
   } {
+    const arm = Object.fromEntries(this.arm)
     return {
-      arm: Object.fromEntries(this.arm),
+      arm,
       project: Object.fromEntries(this.project),
       accept: Object.fromEntries(this.accept),
+      armTimeoutTotal:
+        (this.arm.get('timeout_session_unavailable') ?? 0) +
+        (this.arm.get('timeout_subscribe_not_open') ?? 0),
     }
   }
 
