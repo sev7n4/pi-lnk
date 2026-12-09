@@ -855,7 +855,7 @@ export class AgentService implements OnModuleInit {
        * `@lnkpi/shared` 的 `isVideoTimelineRenderEnabled()`（单一来源）。
        * 该字段是布尔元信息，不泄露模型内容/用户数据/内部 URL。
        */
-      videoTimelineRenderEnabled: false,
+      videoTimelineRenderEnabled: isVideoTimelineRenderEnabled(),
     }
   }
 

@@ -49,7 +49,7 @@
         "pages/CanvasReadonlyPage.vue",
         "pages/ReplayPage.vue"
       ],
-      "lines": 397
+      "lines": 410
     },
     {
       "name": "CanvasNodeAudio.vue",

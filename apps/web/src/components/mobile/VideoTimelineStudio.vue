@@ -246,6 +246,7 @@ onBeforeUnmount(() => {
           class="vts__export"
           data-vts-export
           :disabled="!renderEnabled"
+          :title="exportTitle"
           @click="emit('request-render')"
         >导出</button>
       </header>

@@ -149,6 +149,40 @@ describe('useCapabilities 渲染能力位（运行时能力化）', () => {
     expect(videoTimelineRenderEnabled.value).toBe(false)
   })
 
+  it('⭐ 首帧求值后再探测成功 ⇒ 必须重算为 enabled（computed 缓存回归锁）', async () => {
+    // ⛔ 这条锁的是**真实时序**，此前所有用例都是「先 reload 再首次求值」，
+    // 把一个致命缺陷掩盖了：
+    //   组件模板在 onMounted 之前就会首次访问状态（此时探测未完成 ⇒ 'loading'）。
+    //   若探测状态用普通 let（非响应式），computed 会把首帧的 'loading' 永久缓存，
+    //   之后探测成功也不重算 ⇒ 按钮永远禁用 ⇒ 修复形同虚设。
+    // 变异自检：把 probed / videoTimelineRenderResult 改回普通 let ⇒ 本条转红。
+    mockCapabilities({ videoTimelineRenderEnabled: true })
+    const { reload, videoTimelineRenderState, videoTimelineRenderEnabled } = await freshUseCapabilities()
+
+    // ① 模拟模板首帧渲染（探测尚未完成）
+    expect(videoTimelineRenderState.value).toBe('loading')
+    expect(videoTimelineRenderEnabled.value).toBe(false)
+
+    // ② 探测成功
+    await reload()
+
+    // ③ ⭐ 关键断言：computed 必须重算，不能粘在首帧的 'loading' 上
+    expect(videoTimelineRenderState.value).toBe('enabled')
+    expect(videoTimelineRenderEnabled.value).toBe(true)
+  })
+
+  it('⭐ 首帧求值后端点失败 ⇒ 必须重算为 unknown（fail-closed 不被缓存粘住）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(capabilitiesApi.list).mockRejectedValue(new Error('500'))
+    const { reload, videoTimelineRenderState, videoTimelineRenderEnabled } = await freshUseCapabilities()
+
+    expect(videoTimelineRenderState.value).toBe('loading')
+    await reload()
+    expect(videoTimelineRenderState.value).toBe('unknown')
+    expect(videoTimelineRenderEnabled.value).toBe(false)
+    warn.mockRestore()
+  })
+
   it('探测失败后新实例仍是 unknown（跨实例不残留 enabled）', async () => {
     // 回归锁：模块级共享若写错，会出现「A 组件探测失败把 B 组件的 enabled 覆盖掉」
     // 或「新实例直接继承上一个实例的终态」这类跨实例污染。

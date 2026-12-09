@@ -71,21 +71,32 @@ export type VideoTimelineRenderState = 'loading' | 'enabled' | 'disabled' | 'unk
  *   实例层按「本地是否已完成一次探测」派生四态：
  *   未完成 ⇒ `loading`；完成且结果为 true ⇒ `enabled`；
  *   完成且结果为 false ⇒ `disabled`；完成但字段缺失 ⇒ `unknown`。
+ *
+ * ⛔⚠️ **必须响应式**（`ref`，不是普通 `let`）：
+ * Vue 的 computed 只追踪 ref/reactive 依赖。若用普通变量，
+ * computed 在**首次求值后永久缓存**——而模板首帧就会首次求值
+ * （此时尚未探测 ⇒ 缓存 'loading'），此后 `load()` 成功再也不会触发重算
+ * ⇒ 按钮永远禁用、修复形同虚设。
+ * 回归锁见 useCapabilities.test.ts「首帧求值后再探测成功 ⇒ 必须重算为 enabled」。
  */
-let videoTimelineRenderResult: boolean | null = null
-
-/** 本次 `useCapabilities()` 调用是否已完成过一次探测（实例级）。 */
-let probed = false
+const videoTimelineRenderResult = ref<boolean | null>(null)
 
 let loaded = false
 
 export function useCapabilities() {
   const loading = ref(false)
 
+  /**
+   * 本次 `useCapabilities()` 调用是否已完成过一次探测（实例级）。
+   *
+   * ⚠️ 同上：**必须是 ref**。普通 `let` 会让下游 computed 粘在首帧值上。
+   */
+  const probed = ref(false)
+
   async function load() {
     if (loaded) {
       // 已成功探测过 ⇒ 本实例直接采用共享结果（不重复请求）。
-      probed = true
+      probed.value = true
       return
     }
     loading.value = true
@@ -100,14 +111,14 @@ export function useCapabilities() {
       stsDirectUpload.value = Boolean(data.data.stsDirectUpload)
       // 字段缺失 ⇒ 结果为 null（不可区分「后端老版本没这字段」与「值是 undefined」），
       // 与端点失败同语义：fail-closed 禁用 + 提示无法确认。
-      videoTimelineRenderResult =
+      videoTimelineRenderResult.value =
         data.data.videoTimelineRenderEnabled === true
           ? true
           : data.data.videoTimelineRenderEnabled === false
             ? false
             : null
       loaded = true
-      probed = true
+      probed.value = true
     } catch (err) {
       // 兜底已改为 catalog 派生（见上方 CATALOG_DEFAULTS），所以这里失败
       // **不会**让用户拿到一份后端不认的模型清单；但接口不可用仍值得留痕，
@@ -115,7 +126,7 @@ export function useCapabilities() {
       console.warn('[capabilities] /agent/capabilities/list unavailable, using catalog defaults:', err)
       // 能力探测失败 ⇒ 结果保持 null ⇒ 本实例 fail-closed 禁用。
       // ⚠️ 注意：此处**不**置 loaded=true ⇒ 下次 mount 会重试（既有语义保持）。
-      probed = true
+      probed.value = true
     } finally {
       loading.value = false
     }
@@ -131,9 +142,9 @@ export function useCapabilities() {
 
   /** 渲染能力状态（实例级派生）。 */
   const videoTimelineRenderState = computed<VideoTimelineRenderState>(() => {
-    if (!probed) return 'loading'
-    if (videoTimelineRenderResult === true) return 'enabled'
-    if (videoTimelineRenderResult === false) return 'disabled'
+    if (!probed.value) return 'loading'
+    if (videoTimelineRenderResult.value === true) return 'enabled'
+    if (videoTimelineRenderResult.value === false) return 'disabled'
     return 'unknown'
   })
 
