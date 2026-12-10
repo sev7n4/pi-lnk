@@ -18,6 +18,15 @@
  *   但模型/素材/时长/音频/时间线/预算**必须**参与（AC6）。
  */
 
+/**
+ * ⭐ 复用上游既有契约（第一原则「吃满上游、不重复造轮子」）：
+ * 交付计划的时间线导出参数与既有时间线契约 `TimelineExport` **逐字段同构**
+ * （fileName/resolution/format/volume/muted/keepFullAudioTail）。
+ * ⇒ 这里直接复用类型与分辨率白名单，不再平行定义第二份 —— 否则两份契约迟早漂移
+ * （时间线加了字段而交付计划不跟 ⇒ 计划驱动的执行会写出不合法的导出参数）。
+ */
+import { TIMELINE_RESOLUTIONS, type TimelineExport, type TimelineResolution } from './canvas/videoTimeline'
+
 /** 计划对象版本号。结构变更时必须递增并同步解析器。 */
 export const DELIVERY_PLAN_VERSION = 1 as const
 
@@ -49,14 +58,8 @@ export interface DeliveryTimelinePlan {
   sourceNodeIds: string[]
   /** 显式裁剪区间（秒）。空数组表示「按真实视频时长」，**不得用默认值估算**（AC7）。 */
   trims?: Array<{ nodeId: string; sourceInSec: number; sourceOutSec: number }>
-  export: {
-    fileName: string
-    resolution: '720p' | '1080p' | '2k' | '4k'
-    format: 'mp4' | 'mov'
-    volume: number
-    muted: boolean
-    keepFullAudioTail: boolean
-  }
+  /** 导出参数 = 既有时间线契约 `TimelineExport`（复用，非平行定义）。 */
+  export: TimelineExport
 }
 
 export interface DeliveryBudget {
@@ -165,7 +168,10 @@ const KINDS: ReadonlySet<string> = new Set(['simple', 'complex'])
 const CONFIRM_KINDS: ReadonlySet<string> = new Set(['execution', 'plan'])
 const REPAIR_POLICIES: ReadonlySet<string> = new Set(['auto_then_ask', 'ask_only'])
 const AUDIO_STRATEGIES: ReadonlySet<string> = new Set(['model', 'none', 'asset'])
-const RESOLUTIONS: ReadonlySet<string> = new Set(['720p', '1080p', '2k', '4k'])
+
+/** 分辨率白名单 = 既有时间线契约的分辨率表（单一来源，不再平行维护第二份）。 */
+const isTimelineResolution = (v: unknown): v is TimelineResolution =>
+  typeof v === 'string' && Object.prototype.hasOwnProperty.call(TIMELINE_RESOLUTIONS, v)
 
 function validateClip(raw: unknown): DeliveryPlanInvalidReason | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'bad_clip'
@@ -204,7 +210,7 @@ function validateTimeline(raw: unknown): DeliveryPlanInvalidReason | null {
   if (typeof ex !== 'object' || ex === null || Array.isArray(ex)) return 'bad_timeline_export'
   const e = ex as Record<string, unknown>
   if (!isNonEmptyString(e.fileName)) return 'bad_timeline_export'
-  if (!RESOLUTIONS.has(String(e.resolution))) return 'bad_timeline_export'
+  if (!isTimelineResolution(e.resolution)) return 'bad_timeline_export'
   if (e.format !== 'mp4' && e.format !== 'mov') return 'bad_timeline_export'
   if (typeof e.volume !== 'number' || !Number.isFinite(e.volume)) return 'bad_timeline_export'
   if (typeof e.muted !== 'boolean') return 'bad_timeline_export'
