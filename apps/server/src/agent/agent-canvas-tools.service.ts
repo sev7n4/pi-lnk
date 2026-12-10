@@ -11,11 +11,13 @@ import {
   audioKindOf,
   computeImportTranslation,
   decodeChannelModel,
+  deliveryPlanDigest,
   duplicateResultToCanvasActions,
   duplicateSubgraph,
   getGenerationScene,
   getModelEntryFromRows,
   isProductFourPanelPrompt,
+  normalizeDeliveryPlan,
   SIDEBAR_ATTACHMENT_MAX,
   SUPPORTED_ASPECT_RATIOS,
   isRootNode,
@@ -26,6 +28,7 @@ import {
   resolveNodeRefs,
   resolveNodeRefBindings,
   resolveCanonicalVideoRequest,
+  validateDeliveryPlan,
   validateVideoPromptSlotContract,
   assertPromptHasPresetMarkers,
   resolveVideoPromptPreset,
@@ -1476,6 +1479,12 @@ export class AgentCanvasToolsService {
       lyrics?: string
       instrumental?: boolean
     }
+    /**
+     * 交付计划（A4a 产出方）：模型在提议时携带的**结构化**交付计划，
+     * 服务端校验后落 node data.deliveryPlan ⇒ A3 收据的唯一权威来源、
+     * A4b「按计划执行」的 SSOT。缺省 ⇒ 存量调用逐字节不变。
+     */
+    deliveryPlan?: Record<string, unknown>
   }): Promise<
     | {
         nodeId: string
@@ -1488,10 +1497,12 @@ export class AgentCanvasToolsService {
           videoModel?: string
           textModel?: string
           audioModel?: string
-          imageAspect?: string
-          imageResolution?: string
-          videoSettings?: unknown
-        }
+        imageAspect?: string
+        imageResolution?: string
+        videoSettings?: unknown
+        /** A4a：交付计划指纹（FR-8「交付计划摘要」可观测；缺省 = 未携带计划）。 */
+        deliveryPlanDigest?: string
+      }
         actions: CanvasAction[]
       }
     | { confirmed: false; reason: 'missing_refs'; message: string }
@@ -1670,6 +1681,41 @@ export class AgentCanvasToolsService {
         ...(p.instrumental !== undefined ? { instrumental: p.instrumental } : {}),
       }
     }
+    // ── 交付计划（A4a 产出方）──────────────────────────────────────────────
+    // 断裂点回顾：A3 的执行收据读 `node.data.deliveryPlan`（唯一权威来源），
+    // 但此前**没有任何写入方** ⇒ 生产上收据区永远不出现。本块补上写入方：
+    // 模型随提议携带 → 服务端**写侧**权威校验 → 落 node data。
+    //
+    // ⭐ 三条口径：
+    // ① 早失败优于确认后 400：非法计划在确认卡弹出**之前**就被拒（模型拿到可行动
+    //    的原因码即可自纠），而不是等用户点确认后才炸。
+    // ② 禁自报：preflight 是**服务端预检**的结论（FR-5），模型自述的一律剥离。
+    //    preflight 不在 DELIVERY_PLAN_KEY_FIELDS 里 ⇒ 剥离不影响「计划是否变更」的
+    //    判定口径（AC6）。
+    // ③ 交付计划只属成片视频节点：它的 clips 是视频片段、timeline 导出 mp4/mov
+    //    ⇒ 挂在图片/文本/音频节点上没有意义，且会让收据渲染在错误的确认卡上。
+    let planDigest: string | undefined
+    if (input.deliveryPlan !== undefined && input.deliveryPlan !== null) {
+      if (node.type !== 'video') {
+        throw new BadRequestException(
+          `交付计划（delivery_plan）只支持视频（video）节点，当前节点类型为 ${node.type}；` +
+            `请对目标视频节点重新 propose_generation 并携带 delivery_plan，或去掉 delivery_plan。`,
+        )
+      }
+      // 禁自报：模型携带的 preflight 一律丢弃，服务端预检结论另写（A5）。
+      const checked = validateDeliveryPlan({ ...input.deliveryPlan, preflight: { checks: [] } })
+      if (!checked.ok) {
+        throw new BadRequestException(
+          `交付计划不合法（${checked.reason}）：计划结构非法，已拒绝本次提议（节点未改动）。` +
+            `请按 DeliveryPlan 结构修正后重试（version/kind/confirmKind/goal/repairPolicy/` +
+            `clips[role,durationSec,modelKey]/timeline[title,sourceNodeIds,export]/budget 必填），` +
+            `或去掉 delivery_plan 按普通提议继续。`,
+        )
+      }
+      const normalizedPlan = normalizeDeliveryPlan(checked.plan)
+      inlineDataPatch = { ...(inlineDataPatch ?? {}), deliveryPlan: normalizedPlan }
+      planDigest = deliveryPlanDigest(normalizedPlan)
+    }
     // P1-B B6（spec 2026-11-01-p1b-generation-job-design §4.1 幂等/epoch）：每次
     // propose（含撤回后重提）mark pending_confirm 时递增节点 proposalEpoch。撤回
     // （clear-propose）本身不动 epoch —— 重提必然再次走本方法，天然 +1。start-* 端点
@@ -1700,6 +1746,8 @@ export class AgentCanvasToolsService {
         caption?: string
         instrumental?: boolean
       }
+      /** A4a：交付计划指纹（FR-8「交付计划摘要」）。 */
+      deliveryPlanDigest?: string
     } = {
       type: String(node.type),
       promptPreview,
@@ -1707,6 +1755,7 @@ export class AgentCanvasToolsService {
       ...(title ? { title } : {}),
     }
     if (audioInlinePreview) summary.audioInline = audioInlinePreview
+    if (planDigest) summary.deliveryPlanDigest = planDigest
     if (typeof data.imageModel === 'string' && data.imageModel) summary.imageModel = data.imageModel
     if (typeof data.videoModel === 'string' && data.videoModel) summary.videoModel = data.videoModel
     if (typeof data.textModel === 'string' && data.textModel) summary.textModel = data.textModel

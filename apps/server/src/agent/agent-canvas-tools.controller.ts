@@ -120,7 +120,7 @@ class ProposeInlineParamsDto {
   instrumental?: boolean
 }
 
-class ProposeGenerationDto {
+export class ProposeGenerationDto {
   @IsString()
   sessionId!: string
 
@@ -149,6 +149,22 @@ class ProposeGenerationDto {
   @ValidateNested()
   @Type(() => ProposeInlineParamsDto)
   params?: ProposeInlineParamsDto
+
+  /**
+   * 交付计划（A4a 产出方，spec 2026-12-09-one-confirm-video-chain-design §4.2）：
+   * 模型随提议携带的**结构化**交付计划，服务端校验后落 node data.deliveryPlan
+   * （A3 执行收据的唯一权威来源 / A4b「按计划执行」的 SSOT）。
+   *
+   * 刻意用 `@IsObject()` 而非逐字段 DTO：计划结构的唯一口径是 shared 的
+   * `validateDeliveryPlan`，DTO 层只保证「是个对象」—— 逐字段 class-validator
+   * 等于把口径复制一份到 Nest，两份口径迟早漂移。
+   * ⚠️ 两个装饰器缺一不可：缺 `@IsObject()` ⇒ `whitelist: true` 静默剥掉该字段
+   * （不报错，表现为「模型传了计划、服务端永远拿到 undefined」）；
+   * 缺 `@IsOptional()` ⇒ 未携带计划的存量调用整体 400。
+   */
+  @IsOptional()
+  @IsObject()
+  deliveryPlan?: Record<string, unknown>
 }
 
 class ClearProposeGenerationDto {
