@@ -96,6 +96,12 @@ KEEP_REGISTRY_TAGS="${DISK_GUARD_KEEP_REGISTRY_TAGS:-15}"
 SESSIONS_RETENTION_DAYS="${DISK_GUARD_SESSIONS_RETENTION_DAYS:-14}"
 # 生产库备份保留份数
 KEEP_DB_BACKUPS="${DISK_GUARD_KEEP_DB_BACKUPS:-3}"
+# 孤儿 manifest revision 清理（缺口 7，2026-12-10）：
+#   最小回收门槛（MB）—— 低于此值就不 stop registry 做 GC，避免每次跑都打扰它。
+ORPHAN_RECLAIM_MIN_MB="${DISK_GUARD_ORPHAN_RECLAIM_MIN_MB:-256}"
+#   候选最小年龄（秒）—— 排除「正在 push」的中间态（多架构 push 先写子
+#   manifest、几秒后才建 tag）；3600s 远大于推送窗口。
+ORPHAN_MIN_AGE_SEC="${DISK_GUARD_ORPHAN_MIN_AGE_SEC:-3600}"
 # 告警面（与 service-guard.sh 同款）
 ALERT_FILE="${DISK_GUARD_ALERT_FILE:-/var/log/disk-guard.alert}"
 
@@ -357,6 +363,113 @@ if broken:
 PYEOF
 }
 
+# ── 缺口 7（2026-12-10 新增）：registry 孤儿 manifest revision 清理 ────────
+#
+# 根因（实测得出，不是推断）：
+#   registry 的 GC **只删 blob，不删 manifest revision**；而 revision 一旦存在，
+#   它引用的 layers 就会被 GC 标记为「保留」⇒ blob 永远回收不了。
+#   而 2026-11-05 之前的磁盘治理是「直接删 tag 目录」绕过 DELETE API
+#   ⇒ tag link 没了、revision 还在 ⇒ **僵尸 revision 持续累积**。
+#   实测（2026-12-10）：15 个 tag / **341 个 revision**，其中 **326 个无 tag 指向**，
+#   它们钉住 **764 个 blob / 2898MB**（≈ blobs 目录全部）；真正的孤儿 blob
+#   只有 138 个 / 0.6MB。
+#   ⇒ 症状：disk-guard 每 2 小时都在跑、GC 每次都报「0 blobs eligible」，
+#     blob 却从 4.8G 涨到 2.9G 并贴死 3000MB 红线（master 上已有一次
+#     Disk Watchdog failure，schedule run 48472894861）。
+#   ⇒ 单纯调小 keep-N 是治标（实测只能回收 ~256MB）；治本是把僵尸 revision 删掉。
+#
+# 为什么这些 revision 可以删（三条都必须在代码里成立）：
+#   ① 无 tag 指向 ⇒ `tags/list` 不返回它们 ⇒ runtime-deploy 的「tag 是否已存在」
+#      preflight 看不见它们 ⇒ 对任何工作流（发布/回退/skip_build）零功能影响；
+#   ② 不被任何**存活** manifest 引用（存活集合 = tag 直指的 index ∪ 这些 index
+#      的子 manifest）⇒ 删掉不破坏任何还能拉取的镜像；
+#   ③ 运行态镜像在存活集合里（实测 k3s deployment 只用
+#      127.0.0.1:5000/pi-runtime:96cd8fd1 这一个 tag）。
+#
+# ⛔ 保护 1：正在推送的中间态。多架构 docker push 是「先 PUT 子 manifest
+#    （此时还没有 tag）→ 再 PUT index（才建 tag）」⇒ 扫描撞上这个**秒级**窗口
+#    会误删子 manifest、让 push 失败 ⇒ 只处理 **mtime 早于 1 小时**的候选。
+# ⛔ 保护 2：先备份 manifest 本体（很小）+ digest 清单。DELETE by digest 会连
+#    manifest 本体一起删 ⇒ 删错时层不可逆，但 manifest 本体在可手工恢复。
+# ⛔ 保护 3：只有「预计可回收量 ≥ 门槛」才 stop registry 做 GC ⇒ 平时零打扰
+#    （registry 是 pi-runtime 的镜像源，停它有影响）。
+#
+# ⚠️ 本函数**不受水位门槛限制**（不像 prune_registry_tags 那样要求
+#    avail < 10GB）—— 它回收的是不可见的逻辑垃圾，不是水位应急；
+#    挂在水位门槛下就等于「等磁盘告警了才回收」。
+prune_orphan_registry_revisions() {
+  command -v python3 >/dev/null 2>&1 || { log "SKIP 孤儿 revision 清理: 无 python3"; return 0; }
+  REG_CONTAINER=pi-registry
+  docker ps --format '{{.Names}}' | grep -qx "$REG_CONTAINER" || {
+    log "SKIP 孤儿 revision 清理: 容器 $REG_CONTAINER 不在运行"; return 0; }
+  [ "$MODE" = dry-run ] && { log "DRY-RUN would prune orphan registry revisions"; return 0; }
+
+  # 清理逻辑放在**独立脚本**里（deploy/prune-orphan-registry-revisions.py）：
+  #   ① 判据与实现同源 —— 隔离复现测试（deploy/test-registry-orphan-gc.sh）
+  #      跑的是同一个脚本，不会出现「测的和跑的不是一份代码」；
+  #   ② shell heredoc 内嵌 python 无法被单测覆盖。
+  # 路径解析：优先 /opt/lnkpi/deploy（整仓 tar 同步的部署目录，install 到
+  # /usr/local/sbin 的副本旁边没有 .py）⇒ 回落脚本同目录。
+  SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+  ORPHAN_PRUNER=""
+  for p in /opt/lnkpi/deploy/prune-orphan-registry-revisions.py \
+           "$SCRIPT_DIR/prune-orphan-registry-revisions.py"; do
+    [ -f "$p" ] && { ORPHAN_PRUNER="$p"; break; }
+  done
+  [ -n "$ORPHAN_PRUNER" ] || {
+    log "SKIP 孤儿 revision 清理: 找不到 prune-orphan-registry-revisions.py"; return 0; }
+
+  V2_DIR=/data/pi-registry/docker/registry/v2
+  REPO=pi-runtime
+  BASE=http://127.0.0.1:5000
+  PLAN=/tmp/registry-orphan-plan.txt
+
+  # 第一步：只算不动（plan）—— 决定要不要为此停 registry
+  python3 "$ORPHAN_PRUNER" --mode plan --v2-dir "$V2_DIR" --repo "$REPO" \
+    --base "$BASE" --min-age-sec "$ORPHAN_MIN_AGE_SEC" >"$PLAN" 2>>"$LOG"
+  RECLAIM_MB=$(sed -n 's/^RECLAIM_MB=//p' "$PLAN" 2>/dev/null | head -1)
+  CAND_COUNT=$(sed -n 's/^CANDIDATES=//p' "$PLAN" 2>/dev/null | head -1)
+  case "$RECLAIM_MB" in
+    ''|*[!0-9]*) log "SKIP 孤儿 revision 清理: 计划解析失败"; rm -f "$PLAN"; return 0 ;;
+  esac
+  log "孤儿 revision 候选 $CAND_COUNT 个，预计可回收 ${RECLAIM_MB}MB（门槛 ${ORPHAN_RECLAIM_MIN_MB}MB）"
+  if [ "$RECLAIM_MB" -lt "$ORPHAN_RECLAIM_MIN_MB" ]; then
+    log "SKIP 孤儿 revision 清理: 可回收量低于门槛，不必停 registry 做 GC"
+    rm -f "$PLAN"
+    return 0
+  fi
+
+  # 第二步：备份 + DELETE by digest（registry 必须活着才能走 API）
+  BKDIR=/data/pi-registry-orphan-backup-$(date +%Y%m%dT%H%M%S)
+  mkdir -p "$BKDIR"
+  python3 "$ORPHAN_PRUNER" --mode apply --v2-dir "$V2_DIR" --repo "$REPO" \
+    --base "$BASE" --min-age-sec "$ORPHAN_MIN_AGE_SEC" --backup-dir "$BKDIR" \
+    >"$PLAN" 2>>"$LOG"
+  sed -n 's/^\(DELETED\|DELETE_FAILED\|BACKED_UP\)=/\1=/p' "$PLAN" >>"$LOG"
+  DELETED=$(sed -n 's/^DELETED=//p' "$PLAN" 2>/dev/null | head -1)
+  DELETE_FAILED=$(sed -n 's/^DELETE_FAILED=//p' "$PLAN" 2>/dev/null | head -1)
+  log "registry: 清理孤儿 revision 成功 ${DELETED:-0} 个，失败 ${DELETE_FAILED:-0} 个（备份 $BKDIR）"
+
+  # 第三步：plain GC —— **不带 --delete-untagged**（带了就毁掉保留 tag 的层，见文件头）
+  docker stop "$REG_CONTAINER" >/dev/null 2>&1 || true
+  sleep 2
+  docker run --rm --network none -v /data/pi-registry:/var/lib/registry \
+    --entrypoint /bin/registry registry:2 \
+    garbage-collect /etc/docker/registry/config.yml 2>&1 | tail -3 >>"$LOG"
+  docker start "$REG_CONTAINER" >/dev/null 2>&1 || true
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if curl -fsS -m 2 -o /dev/null "http://127.0.0.1:5000/v2/" 2>/dev/null; then
+      break
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  log "registry 重启后等待就绪: ${i}s"
+  log "孤儿 revision 清理 + GC 完成，可用空间 $(df --output=avail -k / | tail -1)KB"
+  rm -f "$PLAN"
+}
+
 # ── 缺口 3：sessions PVC 保留期（k3s local-path provisioner）────────────────
 # PI_RUNTIME_SESSIONS_MAX_COUNT=200 / TTL=30min ⇒ 磁盘上的 session 目录本不该
 # 堆到 200 个 1.7G。实测 200 个目录，其中 77 个超 14 天 = 466MB。
@@ -462,6 +575,14 @@ if [ "$AVAIL_KB" -lt 6815744 ]; then
   docker images -f dangling=true -q | xargs -r docker rmi >>$LOG 2>&1
   log "激进清理完成 avail=${AVAIL_KB}KB"
 fi
+
+# ── 缺口 7：孤儿 manifest revision 清理（**不受水位门槛限制**）────────────
+# 为什么放在水位门槛之外：它回收的是「不可见的逻辑垃圾」（无 tag 指向的僵尸
+# revision + 它们钉住的 blob），不是水位应急。挂在 avail<10GB 门槛下就等于
+# 「等磁盘告警了才回收」—— 而 2026-12-10 实测：avail 11.2GB（未告警）时
+# blob 已经贴死 3000MB 红线，GC 每 2 小时都跑却每次「0 blobs eligible」。
+# 本函数自带「可回收量门槛」（默认 256MB）⇒ 平时零打扰，攒够才停 registry。
+prune_orphan_registry_revisions
 
 # ── 水位告警：清理之后仍不够 ⇒ 通知人（清理只能止血，告警才能防复发）────
 FINAL_AVAIL_KB=$(df --output=avail -k / | tail -1)

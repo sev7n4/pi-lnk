@@ -183,6 +183,15 @@ jobs:
           echo "- Node: 22" >> "$GITHUB_STEP_SUMMARY"
           echo "- pnpm build: completed" >> "$GITHUB_STEP_SUMMARY"
 
+  registry-orphan-gc:
+    name: Registry orphan revision GC (isolated)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run isolated registry orphan-GC regression
+        run: bash deploy/test-registry-orphan-gc.sh
+
   docker-build:
     name: Build API Docker image
     if: github.event_name == 'pull_request'
