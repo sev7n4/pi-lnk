@@ -1,6 +1,12 @@
 import { reactive } from 'vue'
 import { estimateImageCredits } from '@/constants/credits'
 import { fetchPriceQuote, type PriceQuoteQuery } from '@/services/pricing-api'
+import {
+  deliveryPlanReceipt,
+  validateDeliveryPlan,
+  type DeliveryPlan,
+  type DeliveryReceipt,
+} from '@lnkpi/shared'
 
 export interface ProposalNodeData {
   nodeId: string
@@ -28,6 +34,18 @@ export interface ProposalNodeData {
   audioLyricsChars?: number
   audioCaption?: string
   audioInstrumental?: boolean
+  /**
+   * 权威交付计划（FR-2 执行收据的**唯一**来源）：来自 `node.data.deliveryPlan`。
+   *
+   * ⚠️ 无计划 / 计划不合法 ⇒ `undefined`（不是半份计划）——
+   * 收据必须对应「用户确认的那个计划」，前端不得从散落字段反推一个像计划的东西。
+   */
+  deliveryPlan?: DeliveryPlan
+  /**
+   * 执行收据投影（FR-2）：条数 / 每条 role+时长+beats / 模型清单 / 分辨率 / 音频策略 /
+   * 时间线 / 预算 / 关键字段指纹。无合法计划 ⇒ `undefined` ⇒ **不渲染收据区**。
+   */
+  deliveryReceipt?: DeliveryReceipt
 }
 
 /** 画布节点（结构化形状，与 `CanvasNodeLike` 兼容；节点数据经 props 传入，不读 store）。 */
@@ -90,6 +108,20 @@ export function resolveProposalNodeData(
   const audioInstrumental =
     typeof d.audioInstrumental === 'boolean' ? d.audioInstrumental : undefined
 
+  // 交付计划 → 执行收据（FR-2）。
+  // ⚠️ fail-closed：`node.data.deliveryPlan` 是**外部写入**的 JSON ⇒ 版本不认识 /
+  // 字段缺失 ⇒ 一律当作「没有计划」⇒ 不渲染收据（绝不尽力解析半份计划，
+  // 否则用户看到的收据与系统实际执行的对象不是同一个）。
+  let deliveryPlan: DeliveryPlan | undefined
+  let deliveryReceipt: DeliveryReceipt | undefined
+  if (d.deliveryPlan !== undefined && d.deliveryPlan !== null) {
+    const checked = validateDeliveryPlan(d.deliveryPlan)
+    if (checked.ok) {
+      deliveryPlan = checked.plan
+      deliveryReceipt = deliveryPlanReceipt(checked.plan) ?? undefined
+    }
+  }
+
   return {
     nodeId,
     title: String(d.label ?? d.title ?? '提议生成'),
@@ -112,6 +144,8 @@ export function resolveProposalNodeData(
     audioLyricsChars,
     audioCaption,
     audioInstrumental,
+    ...(deliveryPlan !== undefined ? { deliveryPlan } : {}),
+    ...(deliveryReceipt !== undefined ? { deliveryReceipt } : {}),
   }
 }
 

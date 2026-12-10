@@ -12,6 +12,8 @@ import { useDockNoticeStore } from '@/stores/dockNotice'
 import { useAuthStore } from '@/stores/auth'
 import type { SidebarAttachment, CreditTxEvent } from '@lnkpi/shared'
 import { normalizeMentionedKeys, SIDEBAR_ATTACHMENT_MAX } from '@lnkpi/shared'
+// 交付物 2 · FR-1：自由文本确认意图判定（确定性词表；与后端同一份 shared 实现）。
+import { classifyFreeTextIntent } from '@lnkpi/shared'
 import { apiUrl } from '@/services/api-base'
 import { membershipApi } from '@/services/users-api'
 import NeoAgentLogo from '@/components/agent/NeoAgentLogo.vue'
@@ -1905,20 +1907,46 @@ async function sendMessage(message: string, branchFromEntryId?: string, isRetry 
   if (!pendingQ && pendingP && pendingP.toolName === 'propose_generation') {
     const callId = resolveProposeCancelCallId(pendingP)
     if (callId) {
-      agent.trackWaitingUser({ status: 'resolved', toolName: 'propose_generation', callId, reason: 'answered' })
-      try {
-        const result = await submitAnswers({
-          threadId: agentThreadId.value,
-          sessionId: props.sessionId,
-          callId,
-          answers: {},
-          note: message.trim(),
-        }, answersPost)
-        if (result.deduped) await sendMessage(message)
-      } catch {
-        ElMessage.error('提交失败，请重试')
+      // ⭐ 交付物 2 · FR-1：先判定意图再决定 decision。
+      // 既有语义把**任何**消息都当 answer 提交 ⇒ 用户说「取消」也会被当确认 ⇒ 想撤销却被确认执行。
+      // ⇒ decline 必须走 decision:'decline'（runtime 以 aborted 交还）。
+      //   confirm / revise 走 answer（revise 的修改意见由 note 承载）。
+      //   new_request / unknown ⇒ 落回下方普通新轮，不劫持用户消息（fail-closed）。
+      const intent = classifyFreeTextIntent(message, true)
+      if (intent.intent === 'decline') {
+        agent.trackWaitingUser({ status: 'resolved', toolName: 'propose_generation', callId, reason: 'aborted' })
+        try {
+          const result = await submitAnswers({
+            threadId: agentThreadId.value,
+            sessionId: props.sessionId,
+            callId,
+            answers: {},
+            decision: 'decline',
+            note: message.trim(),
+          }, answersPost)
+          if (result.deduped) await sendMessage(message)
+        } catch {
+          ElMessage.error('提交失败，请重试')
+        }
+        return
       }
-      return
+      if (intent.intent === 'confirm' || intent.intent === 'revise') {
+        agent.trackWaitingUser({ status: 'resolved', toolName: 'propose_generation', callId, reason: 'answered' })
+        try {
+          const result = await submitAnswers({
+            threadId: agentThreadId.value,
+            sessionId: props.sessionId,
+            callId,
+            answers: {},
+            note: message.trim(),
+          }, answersPost)
+          if (result.deduped) await sendMessage(message)
+        } catch {
+          ElMessage.error('提交失败，请重试')
+        }
+        return
+      }
+      // intent.intent === 'new_request' | 'unknown' ⇒ 落回普通新轮（不结算）。
     }
   }
   const selectableTextModels = preferences.value?.selectableTextModels ?? []

@@ -31,6 +31,7 @@ import {
   type ProposalNodeData,
 } from '@/composables/useProposalNodeData'
 import { resolveModelDisplayName } from '@/utils/model-display'
+import type { DeliveryReceipt } from '@lnkpi/shared'
 import { tuneSheetOpen, tuneNodeId, openProposeTuneSheet } from './proposeWaitActions'
 import { useAutoApproveGeneration } from '@/composables/useAutoApproveGeneration'
 import { CANVAS_NODE_CANCEL_KEY, isViewableNodeType, MOBILE_NODE_OPEN_VIEWER_KEY } from '@/composables/canvasNodeActions'
@@ -355,6 +356,17 @@ function deliveryThumbOf(nodeId: string): string | undefined {
  */
 function proposalCredit(nodeId?: string): number | undefined {
   return proposalCreditCost(proposalData(nodeId))
+}
+
+/**
+ * 执行收据（FR-2 · 交付物 2 A3）：**权威**交付计划的只读投影。
+ *
+ * ⚠️ 无合法 `deliveryPlan` ⇒ `undefined` ⇒ 模板**整区不渲染**（fail-closed）：
+ * 收据必须对应「用户确认的那个计划」，前端不得从散落字段反推一个像计划的东西
+ * （那样用户看到的与系统实际执行的就不是同一个对象）。
+ */
+function proposalReceipt(nodeId?: string): DeliveryReceipt | undefined {
+  return proposalData(nodeId)?.deliveryReceipt
 }
 function artifactCredit(nodeId: string): number | undefined {
   return proposalCredit(nodeId)
@@ -800,6 +812,38 @@ const rootClass = computed(() =>
             消耗 {{ proposalCredit(part.nodeId) }} 积分
           </span>
           <span v-if="proposalData(part.nodeId)!.imageCount > 1" class="chip">{{ proposalData(part.nodeId)!.imageCount }} 张</span>
+        </div>
+
+        <!-- 执行收据（FR-2 · 交付物 2 A3）：条数 / 总时长 / 每条 role+beat+参考 / 模型 /
+             音频策略 / 成片与时间线 / 预算 / 计划指纹。
+             权威来源 = node.data.deliveryPlan（shared 端校验 + 只读投影）——
+             **不是**前端从零散字段拼出来的（那样用户看到的与系统实际执行的不是同一个对象）。
+             无合法计划 ⇒ 整区不渲染（fail-closed，不造数、不假装有收据）。
+             令牌纪律：一律复用既有 --lnk-* 语义令牌（全仓只减不增，不新增变量）。 -->
+        <div v-if="proposalReceipt(part.nodeId)" class="receipt" data-test="delivery-receipt">
+          <div class="rc-row">
+            <span class="rc-label">执行收据</span>
+            <span class="chip">{{ proposalReceipt(part.nodeId)!.clipCount }} 条</span>
+            <span class="chip">共 {{ proposalReceipt(part.nodeId)!.totalDurationSec }}s</span>
+            <span class="chip">{{ proposalReceipt(part.nodeId)!.resolution }}</span>
+            <span v-if="proposalReceipt(part.nodeId)!.estimatedCost !== undefined" class="chip credit">预计 {{ proposalReceipt(part.nodeId)!.estimatedCost }} 积分</span>
+            <span v-if="proposalReceipt(part.nodeId)!.estimatedSeconds !== undefined" class="chip">预计 {{ proposalReceipt(part.nodeId)!.estimatedSeconds }}s 生成</span>
+            <span class="rc-digest" :title="'计划指纹 ' + proposalReceipt(part.nodeId)!.digest">{{ proposalReceipt(part.nodeId)!.digest }}</span>
+          </div>
+          <div class="rc-row rc-sub">
+            <span class="rc-meta">成片 {{ proposalReceipt(part.nodeId)!.fileName }}</span>
+            <span class="rc-meta">时间线 {{ proposalReceipt(part.nodeId)!.timelineTitle }}</span>
+          </div>
+          <ul class="rc-clips">
+            <li v-for="(c, i) in proposalReceipt(part.nodeId)!.clips" :key="i" class="rc-clip">
+              <span class="rc-role">{{ c.role }}</span>
+              <span class="rc-meta">{{ c.durationSec }}s</span>
+              <span v-if="c.beatsCount > 0" class="rc-meta">{{ c.beatsCount }} beat</span>
+              <span v-if="c.refCount > 0" class="rc-meta">{{ c.refCount }} 参考</span>
+              <span v-if="c.audio" class="rc-meta">音频 {{ c.audio }}</span>
+              <span class="rc-meta">{{ resolveModelDisplayName(c.modelKey) }}</span>
+            </li>
+          </ul>
         </div>
 
         <!-- 提示词：仅 1 行预览（证据，非决策控件） -->
@@ -1304,6 +1348,46 @@ const rootClass = computed(() =>
   gap: 4px;
 }
 .chip.model { font-weight: var(--lnk-weight-semibold); } /* A-now 模型中性：不作成本主因强调 */
+/* 执行收据（FR-2 · 交付物 2 A3）：权威交付计划的只读投影区。
+   令牌纪律：一律复用既有 --lnk-* 语义令牌（全仓只减不增 ⇒ 本分支不新增变量）。 */
+.receipt {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-sm);
+  background: var(--lnk-surface-sunken);
+}
+.receipt .rc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.receipt .rc-sub { margin-top: 4px; }
+.receipt .rc-label {
+  font-size: var(--lnk-text-xs);
+  color: var(--lnk-text-primary);
+  font-weight: var(--lnk-weight-semibold);
+}
+.receipt .rc-meta { font-size: var(--lnk-text-xs); color: var(--lnk-text-muted); }
+.receipt .rc-digest {
+  margin-left: auto;
+  font-size: var(--lnk-text-xs);
+  color: var(--lnk-text-muted);
+  font-family: var(--lnk-font-mono);
+}
+.receipt .rc-clips {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.receipt .rc-clip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--lnk-text-xs);
+  color: var(--lnk-text-secondary);
+}
+.receipt .rc-role { color: var(--lnk-text-primary); font-weight: var(--lnk-weight-medium); }
 /* 2026-11-04 4 点优化③（推翻 2026-11-02「琥珀退役」极简定稿——用户裁决积分需琥珀强调）：
    pending 金额 chip 琥珀单点（--lnk-credit 唯一积分语义令牌 + 闪电 svg）；
    终态「未扣减」pill 保持中性（删除线已表达诚实语义，琥珀只标活跃成本位）。 */
