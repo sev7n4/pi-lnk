@@ -130,7 +130,7 @@ import { resolveForceSkillsMulti } from './pi-runtime/resolve-force-skills'
 import { stripPlanMarkers } from './planMarkers'
 import { normalizeAssistantText } from './text-normalize'
 import { PiPromptAssembler } from './pi-runtime/pi-prompt-assembler.service'
-import { createUiEventProjector, createThinkingAccumulator, createTextSegmentPersister, createUsageAccumulator, extractCanvasActions, extractCanvasCommands, extractPlanProposedEvent, extractTaskEvents, extractTextDelta, extractTextEnd, mapPiEventToUiEvent, classifyPiRunError, type PiRuntimeEvent } from './pi-runtime/pi-events'
+import { createUiEventProjector, createThinkingAccumulator, createTextSegmentPersister, createUsageAccumulator, deliveryExecutionTaskEvents, extractCanvasActions, extractCanvasCommands, extractPlanProposedEvent, extractTaskEvents, extractTextDelta, extractTextEnd, mapPiEventToUiEvent, classifyPiRunError, type PiRuntimeEvent } from './pi-runtime/pi-events'
 import { GenerationReaperService } from '../studio/generation-reaper.service'
 import {
   DEFAULT_GATE_TTL_MS,
@@ -3778,6 +3778,22 @@ export class AgentService implements OnModuleInit {
         creditQueue.push({ type: 'credit_tx', data: ev } as unknown as AgentStreamEvent)
       })
     }
+    // ── A4b：交付执行事务的进度投影（服务端直产 task 事件，不经模型）──
+    // 「一次确认贯通成片」的进度是**服务端按计划推进**出来的 ⇒ 模型不调 todo_write
+    // ⇒ 既有的 task_list 提取路径（只认工具结果 details.todo）拿不到它
+    // ⇒ 需一条总线通道把事务状态推成 task_list（前端 TaskItemStatus 已含
+    // pending/running/done/failed/needs_user ⇒ **前端零改动**）。
+    // ⚠️ 刻意无迟到回放（执行进度是易失瞬时态）；重连后的权威态由
+    // node.data.deliveryExecution（DB 权威）兜底。
+    const deliveryExecutionUnsub = (() => {
+      if (typeof this.eventBus?.subscribeSessionDeliveryExecution !== 'function') return undefined
+      return this.eventBus.subscribeSessionDeliveryExecution(sessionKey, (ev) => {
+        const { sessionId: _routeKey, ...rest } = ev
+        for (const task of deliveryExecutionTaskEvents(rest)) {
+          creditQueue.push(task as unknown as AgentStreamEvent)
+        }
+      })
+    })()
     // 可观测性专项 ④ + P1 skillId 转接：文本 /skill 命令优先，dock skillId 兜底；未知名 fail-soft 原文发送。
     // listSkills 仅在可能需要校验时调用（有命令或有 skillId/skillIds），失败降级 null（fail-soft）
     // P1 标尺④修复 + M1-3：dock 传的 UI 短 id（canvas/product-visual）先经内置映射，
@@ -4496,6 +4512,8 @@ export class AgentService implements OnModuleInit {
       await iterator.return?.(undefined)?.catch(() => {})
       // Epic 1 Task 5：流收口退订 credit_tx 订阅，避免 emitter 泄漏（R1）。
       creditUnsub?.()
+      // A4b：流收口退订执行进度订阅（同 R1 纪律）。
+      deliveryExecutionUnsub?.()
     }
 
     // ── D4（multi-device Task 6）：流末尾回传服务端裁定的回合归属 ──

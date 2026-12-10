@@ -639,6 +639,90 @@ export interface TaskWireEvent {
 	data: unknown;
 }
 
+/**
+ * A4b：交付执行事务 → task_list 事件（**服务端直产**，不经模型）。
+ *
+ * 规格：2026-12-11-delivery-execution-transaction-design.md §2.4 / §2.5 / AC-B7。
+ *
+ * ⭐ 为什么需要这条通道（回代码核实后的真实缺口）：
+ * 既有的 `task_list` 事件**只**从 `tool_execution_end` 的 `details.todo.diff` 提取
+ * （`extractTaskEvents`）⇒ **模型不主动调 `todo_write` 就没有 task 事件**。
+ * 而「一次确认贯通成片」的进度是**服务端按计划推进**出来的，模型不参与
+ * ⇒ 必须有一条**非工具结果派生**的 task 事件产出路径。
+ *
+ * ⭐ 为什么复用 task 事件而不是新造「执行事务」前端协议：
+ * 前端 `agentTaskProgress.ts` 的 `TaskItemStatus` 已经含
+ * `pending｜running｜done｜failed｜needs_user` ⇒ FR-4 的
+ * 「执行中 / 完成 / 需修复」三态**无需新造枚举**，前端零改动。
+ *
+ * ⚠️ 状态映射必须落在**既有词表**内（前端 `TERMINAL_STATUSES` 只认那 7 个值）。
+ */
+
+/** 执行事务步骤 → 前端 task item 的标题（用户可读）。 */
+const DELIVERY_EXECUTION_STEP_TITLES: Record<string, string> = {
+	generate: '生成视频片段',
+	timeline: '编排时间线',
+	trim: '校准时长',
+	render: '渲染成片',
+};
+
+/** 执行中主文案（activeForm）——前端执行中卡片的副标题。 */
+const DELIVERY_EXECUTION_ACTIVE_FORMS: Record<string, string> = {
+	generate: '正在生成视频片段',
+	timeline: '正在编排时间线',
+	trim: '正在校准时长',
+	render: '正在渲染成片',
+};
+
+/**
+ * 执行事务步骤状态 → 前端 `TaskItemStatus`。
+ *
+ * ⚠️ 只允许产出既有词表里的值（前端 `TERMINAL_STATUSES` 依赖它判完成）。
+ * - `pending` → `pending`
+ * - `running` → `running`
+ * - `done` → `done`
+ * - `failed` → 事务处于 `needs_repair` ⇒ `needs_user`（用户要选修复方式），
+ *   否则 `failed`（终态失败，用户只需知情）。
+ */
+export function deliveryExecutionTaskStatus(
+	stepStatus: string,
+	executionState: string,
+): "pending" | "running" | "done" | "failed" | "needs_user" {
+	if (stepStatus === "done") return "done";
+	if (stepStatus === "running") return "running";
+	if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_user" : "failed";
+	return "pending";
+}
+
+/**
+ * 执行事务 → 一条 `task_list` 事件（前端 todo 面板数据源）。
+ *
+ * ⭐ 事务整体只出**一条** `task_list`（items = 各步骤）⇒
+ * 用户侧呈现为**同一张**执行中卡片，而不是多张独立卡片（FR-4）。
+ */
+export function deliveryExecutionTaskEvents(execution: {
+	state: string;
+	steps: Array<{ key: string; status: string; detail?: string }>;
+}): TaskWireEvent[] {
+	if (!execution || !Array.isArray(execution.steps) || execution.steps.length === 0) return [];
+	return [
+		{
+			type: "task_list",
+			data: {
+				items: execution.steps.map((s) => ({
+					id: `dexec:${s.key}`,
+					title: DELIVERY_EXECUTION_STEP_TITLES[s.key] ?? s.key,
+					status: deliveryExecutionTaskStatus(s.status, execution.state),
+					...(DELIVERY_EXECUTION_ACTIVE_FORMS[s.key]
+						? { activeForm: DELIVERY_EXECUTION_ACTIVE_FORMS[s.key] }
+						: {}),
+					...(s.detail ? { errorHint: s.detail } : {}),
+				})),
+			},
+		},
+	];
+}
+
 function mapStatus(s: string): string {
 	// V-B′（2026-10-09 前端消费迭代）：completed→done / in_progress→running / 其余→pending——
 	// 前端 agentTaskProgress.applyTaskEvent 已消费 payload status（V-B 时代的 task_list 硬编码

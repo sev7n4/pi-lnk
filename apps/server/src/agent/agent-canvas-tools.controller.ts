@@ -9,6 +9,7 @@ import { AgentInternalGuard } from './agent-internal.guard'
 import { CompositionService, type PreviewCompositionInput } from './composition.service'
 import { WorkflowRecipeService } from './workflow-recipe.service'
 import { AgentMemoryService, type AgentMemoryScope, type AgentMemoryScopeFilter } from './agent-memory.service'
+import { DeliveryExecutionService } from './delivery-execution.service'
 
 // 被删历史（2026-10-17 prompt 节点下线，PR feat/prompt-node-decommission）：
 // UpsertPromptNodeDto（sessionId/userId/nodeId/prompt/content/position/stage）与
@@ -181,6 +182,23 @@ class ClearProposeGenerationDto {
 class SessionNodeDto {
   @IsString()
   sessionId!: string
+
+  @IsString()
+  nodeId!: string
+}
+
+/**
+ * 交付执行事务的启动/查询入参（A4b）。
+ *
+ * ⚠️ `userId` 必填：服务端要按 `sessionId + userId` 校验归属
+ * （与既有内部端点同口径：伪造 userId 会被外键/归属校验挡住）。
+ */
+class DeliveryExecutionDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  userId!: string
 
   @IsString()
   nodeId!: string
@@ -1341,7 +1359,24 @@ export class AgentCanvasToolsController {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AgentMemoryService) private readonly memory: AgentMemoryService,
     @Inject(CanvasService) private readonly canvasService: CanvasService,
+    @Inject(DeliveryExecutionService) private readonly deliveryExecution: DeliveryExecutionService,
   ) {}
+
+  // ── A4b：交付执行事务（服务端以计划驱动）──────────────────────────────
+  // ⚠️ **确认后才可启动**：调用方（pi-runtime）只应在确认臂（confirmed=true）调 start；
+  // 未确认就启动 ⇒ 等于绕过「用户确认的到底是什么」这道闸（AC-B5 的反面）。
+
+  @Post('delivery-execution/start')
+  async startDeliveryExecution(@Body() dto: DeliveryExecutionDto) {
+    const data = await this.deliveryExecution.start(dto)
+    return { code: 0, message: 'ok', data }
+  }
+
+  @Post('delivery-execution/get')
+  async getDeliveryExecution(@Body() dto: DeliveryExecutionDto) {
+    const data = await this.deliveryExecution.get(dto)
+    return { code: 0, message: 'ok', data }
+  }
 
   // 被删历史（2026-10-17 prompt 节点下线）：@Post('upsert-prompt-node') 端点
   // （→ tools.upsertPromptNode）曾在此；pi-runtime upsert_prompt_node 工具同批删。

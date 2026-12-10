@@ -9,6 +9,7 @@ import { PointsModule } from '../points/points.module'
 import { PricingModule } from '../pricing/pricing.module'
 import { AgentCanvasToolsController } from './agent-canvas-tools.controller'
 import { AgentCanvasToolsService } from './agent-canvas-tools.service'
+import { DeliveryExecutionService } from './delivery-execution.service'
 import { VideoTimelineBrowserController, VideoTimelineController } from './video-timeline.controller'
 import { VideoTimelineService } from './video-timeline.service'
 import { CanvasDigestService } from './canvas-digest.service'
@@ -61,6 +62,9 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
     // D2：子代理一等任务单据 + 1min 租约扫描 handler（onModuleInit 注册到 AutomationScheduler）
     SubagentTaskService,
     AgentCanvasToolsService,
+    // A4b：交付执行事务（服务端以计划驱动）。独立于 AgentCanvasToolsService
+    // （直接用 PrismaService + transactGovernedCanvasOps 读写画布）⇒ 不成环。
+    DeliveryExecutionService,
     ScriptFreezeProjectionService,
     PinVersionProjectionService,
     VideoTimelineService,

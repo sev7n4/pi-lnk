@@ -1,0 +1,240 @@
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
+import {
+	advanceDeliveryExecution,
+	completeDeliveryExecution,
+	deliveryExecutionId,
+	deliveryExecutionPlanMatches,
+	deliveryPlanDigest,
+	failDeliveryExecution,
+	startDeliveryExecution,
+	validateDeliveryPlan,
+	type DeliveryExecution,
+	type DeliveryExecutionStepKey,
+	type DeliveryPlan,
+} from '@lnkpi/shared'
+import { PrismaService } from '../prisma/prisma.service'
+import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
+import { SessionEventBus } from '../points/session-event-bus.service'
+
+/**
+ * 交付执行事务（服务端以计划驱动）。
+ *
+ * 规格：2026-12-11-delivery-execution-transaction-design.md §2 / FR-B1..FR-B8。
+ *
+ * ⭐ 这个服务存在的理由（父计划 §A4 前置核实收敛出的第①件）：
+ * 现状 `propose_generation → run_video_generation → video_timeline_create → …`
+ * 每一步都由**模型自由发起** ⇒「用户确认的到底是什么」「执行是否按确认走」
+ * 都**无法机械判定**（FR-2 §4.2 的实质失败）。
+ * ⇒ 本服务让服务端持有 `DeliveryPlan`，并**以计划驱动**事务推进。
+ *
+ * ⭐ 为什么不用 `AgentCanvasToolsService`（避免循环依赖）：
+ * `AgentCanvasToolsService` 是 Nest 侧最大的一块，且 `AgentService` 已注入它；
+ * 若本服务反向注入它 ⇒ `AgentService → … → DeliveryExecutionService → AgentCanvasToolsService`
+ * 容易成环（#398 部署事故：直接 import 类会静默拿到 undefined DI token）。
+ * ⇒ 采用**与 `VideoTimelineService` 同范式**：直接用 `PrismaService` +
+ * `transactGovernedCanvasOps` 读写画布 ⇒ **零新增依赖、零成环风险**。
+ */
+
+export type DeliveryExecutionStartResult =
+	| { ok: true; data: { execution: DeliveryExecution; deduped: boolean } }
+	| { ok: false; error: string; reason: string }
+
+type CanvasLike = {
+	nodes: Array<{ id: string; type: string; data: Record<string, unknown> }>
+	edges: Array<{ id: string; source: string; target: string }>
+}
+
+function parseCanvas(raw: string | null | undefined): CanvasLike {
+	try {
+		const parsed = JSON.parse(raw ?? '{}') as Partial<CanvasLike>
+		return {
+			nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+			edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+		}
+	} catch {
+		return { nodes: [], edges: [] }
+	}
+}
+
+/** node.data 上的事务字段名（与 `deliveryPlan` 同域）。 */
+export const DELIVERY_EXECUTION_KEY = 'deliveryExecution'
+
+@Injectable()
+export class DeliveryExecutionService {
+	constructor(
+		private readonly prisma: PrismaService,
+		/**
+		 * ⭐ **可选注入**：进度投影是**增强**而非事务正确性的一部分
+		 * （事务 SSOT 在 `node.data.deliveryExecution`，DB 权威）⇒ bus 缺失时降级为
+		 * 「只落盘不投影」，**不得**因此让事务本身失败。
+		 */
+		private readonly eventBus?: SessionEventBus,
+	) {}
+
+	/**
+	 * 投影执行进度到前端（选项 a：服务端直产 task 事件，不经模型）。
+	 *
+	 * ⚠️ 失败不抛：投影失败不影响事务落盘（事务正确性优先于展示）。
+	 */
+	private emitProgress(sessionId: string, nodeId: string, execution: DeliveryExecution): void {
+		if (!this.eventBus) return
+		try {
+			this.eventBus.emitDeliveryExecution({
+				sessionId,
+				nodeId,
+				state: execution.state,
+				steps: execution.steps.map((s) => ({
+					key: s.key,
+					status: s.status,
+					...(s.detail !== undefined ? { detail: s.detail } : {}),
+				})),
+			})
+		} catch {
+			/* 投影失败不炸事务 */
+		}
+	}
+
+	private async ownedSession(sessionId: string, userId: string) {
+		const session = await this.prisma.session.findFirst({ where: { id: sessionId, userId } })
+		if (!session) throw new ForbiddenException('无权访问该画布')
+		return session
+	}
+
+	/**
+	 * 读节点上的交付计划（**服务端写侧校验过的归一化副本**）。
+	 *
+	 * ⚠️ 这里**不重新信任模型**：node.data 上的计划是 A4a 写侧校验后才落的，
+	 * 本服务仍再校验一次（防御纵深：读侧独立口径，避免任一侧漂移导致静默分叉）。
+	 */
+	private readPlan(node: CanvasLike['nodes'][number] | undefined): DeliveryPlan | null {
+		if (!node) return null
+		const raw = node.data?.deliveryPlan
+		if (raw === undefined || raw === null) return null
+		const checked = validateDeliveryPlan(raw)
+		return checked.ok ? checked.plan : null
+	}
+
+	private readExecution(node: CanvasLike['nodes'][number] | undefined): DeliveryExecution | null {
+		if (!node) return null
+		const raw = node.data?.[DELIVERY_EXECUTION_KEY]
+		if (!raw || typeof raw !== 'object') return null
+		const exec = raw as DeliveryExecution
+		if (typeof exec.id !== 'string' || typeof exec.planDigest !== 'string' || !Array.isArray(exec.steps)) return null
+		return exec
+	}
+
+	/**
+	 * 启动执行事务。
+	 *
+	 * ⭐ **fail-closed（FR-B2 / AC-B4）**：计划缺失或非法 ⇒ **不建事务、不执行任何步骤**，
+	 * 返回明确的 reason（不抛 500、不静默按模型自由意图继续）。
+	 */
+	async start(input: { sessionId: string; userId: string; nodeId: string }): Promise<DeliveryExecutionStartResult> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const plan = this.readPlan(node)
+		if (!plan) {
+			return {
+				ok: false,
+				error: '节点上没有可用的交付计划（deliveryPlan 缺失或非法）',
+				reason: 'missing_delivery_plan',
+			}
+		}
+
+		// 计划指纹（复用 A1 的唯一口径；与 A3 收据同一份）。
+		const digest = deliveryPlanDigest(plan)
+
+		// 幂等：同节点已有事务 ⇒ 复用，不产生第二个（FR-B8 / AC-B8）。
+		const existing = this.readExecution(node)
+		if (existing && existing.id === deliveryExecutionId(digest, input.sessionId)) {
+			return { ok: true, data: { execution: existing, deduped: true } }
+		}
+
+		const execution = startDeliveryExecution(plan, digest, new Date().toISOString(), input.sessionId)
+
+		const written = await this.writeExecution(input.sessionId, input.nodeId, execution)
+		if (!written) return { ok: false, error: '画布写入未生效', reason: 'canvas_write_failed' }
+
+		this.emitProgress(input.sessionId, input.nodeId, execution)
+
+		return { ok: true, data: { execution, deduped: false } }
+	}
+
+	/** 读事务（供查询端点与推进点使用）。 */
+	async get(input: { sessionId: string; userId: string; nodeId: string }): Promise<DeliveryExecution | null> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		return this.readExecution(node)
+	}
+
+	/**
+	 * 推进某一步。
+	 *
+	 * ⭐ **计划指纹比对（FR-B3 / AC-B3）**：推进前必须比对当前计划指纹与事务内指纹；
+	 * 不一致 ⇒ 计划已被改写 ⇒ **不得继续执行**（关键字段变更必须重新确认）。
+	 */
+	async advance(input: {
+		sessionId: string
+		userId: string
+		nodeId: string
+		key: DeliveryExecutionStepKey
+		status: 'running' | 'done' | 'failed'
+		detail?: string
+	}): Promise<{ ok: boolean; execution: DeliveryExecution | null; error?: string }> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const execution = this.readExecution(node)
+		if (!execution) return { ok: false, execution: null, error: 'no_execution' }
+
+		const plan = this.readPlan(node)
+		const digest = plan ? deliveryPlanDigest(plan) : null
+		if (!digest || !deliveryExecutionPlanMatches(execution, digest)) {
+			const failed = failDeliveryExecution(execution, input.key, '计划已变更，需重新确认', new Date().toISOString())
+			await this.writeExecution(input.sessionId, input.nodeId, failed)
+			this.emitProgress(input.sessionId, input.nodeId, failed)
+			return { ok: false, execution: failed, error: 'plan_changed' }
+		}
+
+		let next = advanceDeliveryExecution(
+			execution,
+			input.key,
+			input.status,
+			input.detail,
+			new Date().toISOString(),
+		)
+		if (input.status === 'failed') {
+			next = failDeliveryExecution(next, input.key, input.detail, new Date().toISOString())
+		} else if (input.status === 'done') {
+			next = completeDeliveryExecution(next, new Date().toISOString())
+		}
+
+		await this.writeExecution(input.sessionId, input.nodeId, next)
+		this.emitProgress(input.sessionId, input.nodeId, next)
+		return { ok: true, execution: next }
+	}
+
+	/** 把事务写回 `node.data.deliveryExecution`（与 `deliveryPlan` 同域）。 */
+	private async writeExecution(sessionId: string, nodeId: string, execution: DeliveryExecution): Promise<boolean> {
+		const result = await transactGovernedCanvasOps(
+			this.prisma,
+			sessionId,
+			(canvas) => ({
+				ops: [
+					{
+						type: 'update_node' as const,
+						payload: { id: nodeId, data: { [DELIVERY_EXECUTION_KEY]: execution } },
+					},
+				],
+			}),
+			{ onStaged: 'conflict' },
+		)
+		return result.outcome === 'applied'
+	}
+}
