@@ -34,6 +34,18 @@ import {
   type StudioModality,
   buildSelectionDigest,
 } from '@lnkpi/shared'
+// 交付物 2 · FR-1：自由文本确认意图判定（确定性词表，服务端事实驱动）。
+import { classifyFreeTextIntent } from '@lnkpi/shared'
+
+/**
+ * 自由文本确认时写入 `answers` 的保留键。
+ *
+ * ⭐ 为什么要有保留键：runtime 侧 `answer` 接口的 answers 是 `Record<string, string[]>`，
+ * 语义是「对确认卡各题目的作答」。自由文本确认**没有对应题目**，
+ * ⇒ 必须用一个明确的保留键承载原话，否则会被误当成某个题目的作答
+ * （模型侧可能读到「某题：确认」而错配）。
+ */
+export const FREE_TEXT_CONFIRM_ANSWER_KEY = '__free_text_confirm'
 import { buildSidebarBlock, buildImageRecoveryHint, buildImageInjectedNotice } from './pi-runtime/sidebar-block'
 import { decodeCursor, paginateVisibleRows } from './messages-cursor'
 import { runWithMessageSeq } from './agent-message-seq'
@@ -2072,6 +2084,24 @@ export class AgentService implements OnModuleInit {
     userId?: string
     model?: string
   }): Promise<{ queued: boolean; entryId?: string }> {
+    // ⭐ 交付物 2 · FR-1：自由文本确认优先结算 pending 卡。
+    //
+    // 为什么必须在这里分流（回代码核实后的真实缺口）：
+    // 既有 `lateAnswerInject`（pi-runtime `session-manager.ts:2520`）把用户回应转成
+    // **纯文本** `"[迟到答案] …"` 塞回模型 ⇒ 模型无法机械区分「这是对上一张确认卡的确认」
+    // 与「这是一条新的创作请求」⇒ 用户回「确认，再拍一条」时后半句被当新请求追加，
+    // 「一句话成片」永远走不完。
+    //
+    // ⇒ 判据由**服务端事实**驱动：存在活的 pending 门（PendingInterruptionService SSOT）
+    //   + 确定性意图判定（shared 的 classifyFreeTextIntent）⇒ 命中则走**结构化结算**
+    //   （既有 answerPiPending 路径：门 CAS + runtime answer 注入），
+    //   **不再**把这条文本当普通消息入队。
+    //
+    // ⭐ fail-closed：意图判定拿不准（unknown / revise）⇒ 不结算，按普通消息走。
+    //   宁可让用户再点一次按钮，也不把「不是确认」误判成确认而误触发付费生成。
+    const settled = await this.trySettleFreeTextConfirm(input)
+    if (settled) return { queued: false }
+
     const piUrl = this.getPiRuntimeUrl()
     if (!piUrl) return { queued: false }
     const sessionKey = input.threadId?.trim() || input.sessionId
@@ -2092,6 +2122,66 @@ export class AgentService implements OnModuleInit {
       })
     }
     return res
+  }
+
+  /**
+   * ⭐ 交付物 2 · FR-1：尝试把一条自由文本结算为对活 pending 门的确认/拒绝。
+   *
+   * 返回 `true` 表示**已结算**（调用方不得再把它当普通消息入队）；
+   * 返回 `false` 表示未结算（按普通消息继续）。
+   *
+   * ## 判据链（全部是服务端事实，不交给模型猜）
+   * 1. 有活门？—— `PendingInterruptionService.getPending(threadId)`（durable SSOT，已落库）。
+   * 2. 文本意图？—— `classifyFreeTextIntent`（确定性词表 + fail-closed）。
+   * 3. 结算走**既有** `answerPiPending`（门 CAS + runtime answer 注入），不新写一套。
+   *
+   * ## 为什么 fail-soft（结算失败不抛）
+   * 用户已经明确说了「确认」。若结算失败就抛错，用户看到报错、以为没发出去 ⇒ 重发 ⇒
+   * 可能重复触发。⇒ 记 warn 后**仍按普通消息继续**（让模型至少收到这句确认），
+   * 同时保证「不同时入队两条」的约束在失败路径上不成立（失败路径本就没结算成功）。
+   *
+   * ⚠️ 但**不得**在结算失败时既结算又入队——那会让一次确认变成两条消息。
+   */
+  private async trySettleFreeTextConfirm(input: {
+    sessionId: string
+    threadId?: string
+    text: string
+    userId?: string
+  }): Promise<boolean> {
+    const threadKey = input.threadId?.trim() || input.sessionId
+    let pending: { callId: string; kind?: string; questions?: unknown } | null = null
+    try {
+      pending = (await this.pendingInterruptions?.getPending(threadKey)) ?? null
+    } catch (err) {
+      // 读门失败 ⇒ 不知道有没有门 ⇒ 一律不结算（fail-closed）。
+      this.piLogger?.warn?.(
+        `free-text confirm: pending gate lookup failed (thread=${threadKey}): ${err instanceof Error ? err.message : String(err)}`,
+      )
+      return false
+    }
+    if (!pending?.callId) return false
+
+    const intent = classifyFreeTextIntent(input.text, true)
+    if (intent.intent !== 'confirm' && intent.intent !== 'decline') return false
+
+    try {
+      const result = await this.answerPiPending({
+        sessionId: input.sessionId,
+        threadId: input.threadId,
+        callId: pending.callId,
+        answers: { [FREE_TEXT_CONFIRM_ANSWER_KEY]: [input.text] },
+        decision: intent.intent === 'decline' ? 'decline' : 'answer',
+        note: intent.matched ? `free-text:${intent.intent}:${intent.matched}` : undefined,
+        ...(input.userId ? { userId: input.userId } : {}),
+      })
+      // ⚠️ 只有真的结算成功才算「已结算」；否则回落成普通消息（不吞用户输入）。
+      return result?.ok === true
+    } catch (err) {
+      this.piLogger?.warn?.(
+        `free-text confirm settle failed (thread=${threadKey}, callId=${pending.callId}): ${err instanceof Error ? err.message : String(err)}`,
+      )
+      return false
+    }
   }
 
   /**

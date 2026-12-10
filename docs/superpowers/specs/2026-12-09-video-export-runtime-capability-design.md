@@ -155,8 +155,16 @@ videoTimelineRenderEnabled: process.env.VIDEO_TIMELINE_RENDER_ENABLED === 'true'
 | AC8 | 变异自检通过 | 分别改坏：后端字段恒 false、前端忽略字段、端点失败仍启用按钮 ⇒ 对应判据必须转红 |
 | AC9 | 移动端导出按钮跟随同一能力位（不再恒禁用） | 移动端 tile 单测：能力 true ⇒ 可点；false ⇒ 禁用且有原因 |
 | AC10 | 构建期变量在**代码与 CI 配置**中均已清除 | 全仓检索 `VITE_VIDEO_TIMELINE_RENDER_ENABLED`：**非注释行**零命中；`deploy.yml` 不再注入该变量 |
+| AC11 | **首帧求值后必须重算**：探测完成时，已在模板首帧求值过的派生状态必须从 `loading` 重算为终态 | `useCapabilities.test.ts` 时序锁（先首次求值 ⇒ 再探测成功 ⇒ 断言重算）；变异自检：把响应式改回普通 `let` ⇒ 该锁必须转红 |
+| AC12 | **服务端必须真调用 shared 判据，不得硬编码**：能力位取值必须来自 `isVideoTimelineRenderEnabled()`，硬编码 `false` 一律判失败 | `agent.service.capabilities.test.ts`（环境变量为 `'true'` ⇒ 下发 `true`）；变异自检：改回硬编码 `false` ⇒ 该用例必须转红 |
 
 > AC1、AC2、AC7 需要部署后验证；其余 PR 前可闭环。
+>
+> ⚠️ **AC11 / AC12 是实施期间回代码核实发现的规格盲区**（初版规格只覆盖「能力位读哪一层」，
+> 漏了「派生状态是否响应式」与「服务端是否真的调用了判据」）。
+> 这两条对应的是**「看起来改了、实际没生效」型缺陷**：
+> 硬编码 `false` ⇒ 按钮永远禁用；非响应式 `let` ⇒ computed 首次求值后永久缓存首帧值 ⇒ 按钮同样永远禁用。
+> ⇒ **单测全绿 ≠ 功能可用**：这两条都必须有「改坏即转红」的变异自检兜底。
 
 ## 8. 依赖与影响面
 
