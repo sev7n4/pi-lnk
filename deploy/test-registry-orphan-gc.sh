@@ -141,7 +141,14 @@ V2_ONLY_COUNT=$(python3 -c "import json;print(len(json.load(open('$DATA/layers.j
 #   这正是 2026-11-05 之前生产上的真实脏做法（disk-guard 注释里记着
 #   「否则磁盘治理只能『删 tag 目录』这种绕过 API 的脏做法」）⇒
 #   测的成因与生产上 326 个僵尸 revision 的成因**完全一致**，不是臆造场景。
-rm -rf "${V2_DIR}/repositories/${REPO}/_manifests/tags/v2"
+# ⚠️ 必须用**容器内的 root** 去删：registry 容器以 root 运行 ⇒ tag 目录属 root
+#    ⇒ CI runner（普通用户）直接 rm 会 "Permission denied" ⇒ set -e 直接退出 1。
+#    （生产上 disk-guard 以 root 跑所以不暴露 —— 这就是「CI 才能抓到」的典型。）
+#    用容器内路径（rootdirectory=/var/lib/registry ⇒ 数据在 /var/lib/registry/docker/registry/v2）。
+docker exec -u 0 "$CN" rm -rf "/var/lib/registry/docker/registry/v2/repositories/${REPO}/_manifests/tags/v2"
+if [ -e "${V2_DIR}/repositories/${REPO}/_manifests/tags/v2" ]; then
+  fatal "tag 目录 v2 未被删除（权限或路径问题）"
+fi
 echo "  已删 tag 目录 v2（模拟绕过 API 的脏删除）=> v2 的 revision 变孤儿"
 
 sleep 1
