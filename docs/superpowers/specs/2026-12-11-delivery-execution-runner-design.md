@@ -108,6 +108,32 @@ worker                 → 渲染 ⇒ 草稿 status:'completed' + 新建成片�
 `DeliveryClip.nodeId`（`packages/shared/src/deliveryPlan.ts:52`）是**模型**在 propose 时填的。
 服务端**不**推导、不兜底新建 ⇒ 缺失即 `needs_repair`（A4b 规格 §2.2「不造节点」）。
 
+### 1.7 ⭐ runtime 侧 gate 的完整判定（2026-12-11 补核，推翻了「必须下沉 shared」的结论）
+
+`services/pi-runtime/src/gate/generation-gate.ts`（`checkGenerationGate`）：
+
+| 层 | 判定 | 位置 |
+|---|---|---|
+| 工具白名单 | `run_image_generation` / `run_video_generation` / `run_text_generation` / `run_audio_generation` / `video_timeline_render` | `:105-112`（⚠️ **`video_timeline_create` 不在白名单** ⇒ 时间线创建**根本不设门禁**） |
+| 层① 同轮自批 | `store.wasProposedThisTurn()` ⇒ 拦截（等用户下一条消息） | `:220-225` |
+| 层② 画布 SSOT | `node.data.status === 'pending_confirm'`；render 另需 `proposalKind === 'video_timeline_render'` | `:227-234` |
+| V-γ 重试预算 | 第 2 次 run 直接放行（`retry:true`，「用户首次确认已表达该节点生成意图」）；第 3 次需用户重新确认 | `:197-218` |
+| fail-closed | 查询异常 ⇒ 拦截 | `:211-213`、`:237-238` |
+
+⇒ **两条关键推论**：
+
+1. ⭐ **服务端执行器根本不走 runtime gate**（它直接调 `AgentCanvasToolsService`）
+   ⇒ **执行器要写的 gate 判定是它自己的**，与 runtime 的 gate 是**两套不同的判定**
+   （前者管「服务端能不能为这个节点发起生成」，后者管「模型现在能不能发起生成」）
+   ⇒ ⭐ **不需要把 gate 下沉到 `@lnkpi/shared`，不需要改 pi-runtime 的依赖，不需要改它的 Dockerfile**
+   ⇒ 方案 X 的实施成本从「跨包重构 + 构建面变更」降到「Nest 侧写一条显式授权判定 + 用同一组测试向量锁住语义」。
+2. ⭐ **模型插不进来是天然结果**：clip 节点不在 `pending_confirm`（或已被执行器置为 `generating`）
+   ⇒ runtime gate 会拦住模型自己发起的 `run_*` ⇒ **执行器成为唯一执行路径**（正合 FR-B4「模型不得插队」）。
+
+⚠️ **残余风险（不消除、只登记）**：`pending_confirm` / `proposalKind` 这两个**词表**在两侧各有一份
+⇒ 语义漂移风险存在，但**这是既有状态**（Nest 侧 `VideoTimelineService.render` 已经在读
+`status==='pending_confirm'` + `proposalKind`）⇒ 不新增漂移面，只需**用同一组测试向量**把两侧钉住。
+
 ---
 
 ## 2. 设计
@@ -197,12 +223,14 @@ tick(sessionId, userId, nodeId):
 
 | 方案 | 做法 | 代价 |
 |---|---|---|
-| **X（推荐）** | 计划锚点授权：事务建在**成片节点**上，其存在即「用户已确认该计划」；执行器对 clip 节点的 gate 判定改为「节点在**本事务的 plan.clips** 内 **且** 事务的 `planDigest` 与节点上计划的指纹一致」⇒ **不放宽** `pending_confirm` 本身，只把授权**来源**从「节点自己的确认」换成「计划的一次确认」 | 需要把 gate 判定抽成**可复用函数**（runtime 与 Nest 共用同一份口径），否则两边漂移 |
+| **X（推荐）** | 计划锚点授权：事务建在**成片节点**上，其存在即「用户已确认该计划」；执行器对 clip 节点的授权判定改为「节点在**本事务的 `plan.clips`** 内 **且** 事务 `planDigest` 与节点上计划的指纹一致」⇒ **不放宽** `pending_confirm` 本身，只把授权**来源**从「节点自己的确认」换成「计划的一次确认」 | ⭐ **代价已被 §1.7 降级**：执行器走自己的判定，不碰 pi-runtime ⇒ 不改跨包依赖、不改 Dockerfile；只需在 Nest 侧写显式判定 + 用同一组测试向量钉住语义 |
 | Y | 给每个 clip 节点各弹一次确认 | 违背「一次确认」（FR-4） |
 | Z | 放宽 gate：只要有活动事务就放行任意节点 | ❌ 违反红线「不得放宽 `pending_confirm` 的 SSOT 校验」 |
 
-⇒ **X 需要把 gate 口径下沉到 `@lnkpi/shared`**（runtime 与 Nest 共用），否则会出现
-「runtime 放行口径」与「Nest 执行器放行口径」两套 ⇒ 静默分叉（记忆教训：跨层闭包锁）。
+⚠️ **X 的边界必须写死**：授权范围**有界** = 本事务 `plan.clips[].nodeId` / `plan.timeline.sourceNodeIds`
+⇒ 范围外的节点**仍然**必须自己 `pending_confirm`（执行器不得发起）。
+⭐ **X 的额外收益**：clip 节点不在 `pending_confirm` ⇒ runtime gate 会拦住模型自己发起的 `run_*`
+⇒ **模型插不进来是天然结果**，执行器成为唯一执行路径（正合 FR-B4）。
 
 ### 2.6 防重（render 步）
 
@@ -274,10 +302,11 @@ tick 时「已有 queued/generating 的 render 记录 ⇒ 不重复调用 render
 
 | 风险 | 对策 |
 |---|---|
-| 执行器绕过用户确认（烧钱） | 每步自带 gate 校验；授权范围有界（FR-B11） |
+| 执行器绕过用户确认（烧钱） | 每步自带授权判定（§2.5 X）；授权范围有界（FR-B11） |
 | 重复排队 render（重复渲染烧钱） | §2.6 防重 + AC-B13 |
 | 计划 export 被丢弃（成片参数不符确认） | AC-B11 逐字段断言 |
-| 两套 gate 口径漂移 | 口径下沉 shared，单一来源（§2.5 X） |
+| 两套 gate 语义漂移 | ⭐ **已降级**（§1.7）：执行器走**自己的**判定，不碰 pi-runtime ⇒ 不新增漂移面；用**同一组测试向量**钉住 `pending_confirm`/`proposalKind` 词表 |
+| 模型插队（模型自己发 `run_*`） | ⭐ **天然规避**（§1.7）：clip 节点不在 `pending_confirm` ⇒ runtime gate 拦截 ⇒ 执行器是唯一执行路径 |
 | tick 扫描拖垮 DB | 有界恢复扫描 + 内存注册表 |
 | 事务永久卡死 | tick 自愈（FR-B13）；失败即 `needs_repair`（**不重试**，归交付物 3） |
 | 与交付物 3 重复实现自愈 | 本步**只置态**，不重试 |
@@ -287,8 +316,12 @@ tick 时「已有 queued/generating 的 render 记录 ⇒ 不重复调用 render
 ## 6. 未闭环项
 
 - ⚠️ **§2.5 批量授权方案需用户拍板**（X / Y / Z）⇒ 阻塞 §2.1 之后的实现。
-- ⚠️ **gate 口径下沉 shared** 需回代码核实 runtime 侧 `generation-gate.ts` 的完整判定条件
-  （本规格只核实了 `status==='pending_confirm'` 与 `proposalKind` 两处）。
+  （⭐ 2026-12-11 补核：X 的成本已从「跨包重构 + 改 pi-runtime Dockerfile」降级为
+  「Nest 侧显式判定 + 测试向量对齐」—— 见 §1.7。）
+- ⚠️ **「授权判定」与 runtime gate 的语义对齐**需用**同一组测试向量**钉住
+  （`pending_confirm` / `proposalKind` 词表两侧各一份；不消除漂移风险，但不新增漂移面）。
+- ⚠️ **`trimOps` 的形状**未核实 ⇒ 实施前必须回代码确认 `packages/shared/src/canvas/videoTimeline.ts`
+  的 `TimelineOp` 定义（禁自造 op 结构）。
 - ⚠️ **A5 预检未接** ⇒ 执行前无预检闸门（`preflight` 恒空）。
 - ⚠️ **A4c 未接** ⇒ `needs_repair` 无用户可选修复项。
 - ⚠️ **真机验证未做** ⇒ 执行器涉及真实扣费与渲染 ⇒ 必须生产取证（需单独授权）。

@@ -12,7 +12,7 @@
 | # | 步骤 | 落点 | 验收 |
 |---|---|---|---|
 | R0 | **拍板批量授权方案**（规格 §2.5 X/Y/Z） | 用户 | — |
-| R1 | gate 口径下沉 shared（单一来源） | `packages/shared/src/generationGate.ts`（新） | runtime 与 Nest 共用同一判定 |
+| R1 | Nest 侧**显式授权判定**（不碰 pi-runtime，见下） | `apps/server/src/agent/delivery-authorization.ts`（新） | 单测 + 变异自检 |
 | R2 | 执行器纯逻辑层（步骤派发 + 终态判定，**不碰 IO**） | `packages/shared/src/deliveryRunner.ts`（新） | 单测 + 变异自检 |
 | R3 | Nest 执行器（读 SSOT → 派发 → 落事实） | `apps/server/src/agent/delivery-runner.service.ts`（新） | 单测 + 变异自检 |
 | R4 | 事务对象加 `draftNodeId` | `packages/shared/src/deliveryExecution.ts` | 共享层单测 |
@@ -29,43 +29,54 @@ R3 只做**IO**（读画布、调用既有 service、写回事务）。
 
 ---
 
-## 1. R1：gate 口径下沉 shared（**先做，否则 R3 会造第二套口径**）
+## 1. R1：Nest 侧显式授权判定（**不碰 pi-runtime**）
 
-### 1.1 现状核实（回代码）
+### 1.1 ⭐ 2026-12-11 补核结论：原计划「gate 口径下沉 shared」**不成立**
 
-`services/pi-runtime/src/gate/generation-gate.ts`：
+初版计划打算把 gate 判定下沉到 `@lnkpi/shared` 让 runtime 与 Nest 共用。
+**回代码核实后否决**：
 
-| 判定 | 位置 | 语义 |
+| 核实点 | 事实 | 位置 |
 |---|---|---|
-| `node.data.status === 'pending_confirm'` | `:119`、`:204`、`:229` | 通用放行条件 |
-| `node.data.proposalKind === 'video_timeline_render'` | `:119`、`:169` | render 额外条件 |
-| `GenerationGateStore.markProposed({confirmed})` | `:18-37` | 同轮自批豁免 |
+| runtime 的依赖 | `services/pi-runtime/package.json` **无** `@lnkpi/shared`（只有 `@earendil-works/*` + fastify/jsdom/turndown/typebox） | `services/pi-runtime/package.json:14-23` |
+| runtime 的构建 | Dockerfile 只 `COPY services/pi-runtime/package.json` + `pnpm install --filter @pi-lnk/pi-runtime` ⇒ **`packages/shared` 不在它的构建上下文里** | `services/pi-runtime/Dockerfile:6-16` |
+| runtime 的 gate | 两层：①同轮自批 ②画布 SSOT `pending_confirm`（render 另需 `proposalKind`）+ V-γ 重试预算 + fail-closed | `services/pi-runtime/src/gate/generation-gate.ts:105-239` |
 
-⚠️ **runtime 侧没有 shared 依赖**（记忆：A4a 核实结论「pi-runtime 持有 tool schema，
-但 Nest 有 `@lnkpi/shared`、pi-runtime 没有」）⇒ 下沉 shared 时**必须先确认 pi-runtime 的依赖方向**：
+⇒ ⭐ **关键推论**：**服务端执行器根本不经过 runtime gate**（它直接调 `AgentCanvasToolsService`）
+⇒ 执行器要写的判定是**它自己的**，与 runtime gate 管的不是一回事
+⇒ **不需要改跨包依赖、不需要改 Dockerfile、不需要碰 pi-runtime**
+⇒ 加 `@lnkpi/shared` 给 pi-runtime 反而是**引入构建面变更**（镜像变大 + 需验证 ESM/CJS 编译 + 全量重建）⇒ **不做**。
 
-- 若 pi-runtime 可以依赖 `@lnkpi/shared` ⇒ 直接下沉，两端共用；
-- 若**不能**（依赖方向受限）⇒ 则**不能**下沉，只能把 Nest 侧的判定写成**独立的第二份**，
-  并用**同一份测试向量**（跨包 fixture）锁住两端一致（否则静默分叉）。
+⭐ **额外收益**：clip 节点不在 `pending_confirm` ⇒ runtime gate 会拦住模型自己发起的 `run_*`
+⇒ **模型插不进来是天然结果**，执行器成为唯一执行路径（FR-B4）。
 
-⇒ **R1 的第一件事是核实 pi-runtime 的依赖方向**（读 `services/pi-runtime/package.json`）。
-
-### 1.2 共享判定函数（草案）
+### 1.2 R1 的实际内容
 
 ```ts
-// packages/shared/src/generationGate.ts
-export type GateDecision =
-  | { ok: true }
-  | { ok: false; reason: 'not_pending_confirm' | 'missing_proposal_kind' | 'not_in_plan_scope' }
+// apps/server/src/agent/delivery-authorization.ts
+export type DeliveryAuthorization =
+  | { ok: true; reason: 'plan_scope' | 'node_pending_confirm' }
+  | { ok: false; reason: 'not_in_plan_scope' | 'not_pending_confirm' | 'plan_digest_mismatch' }
 
-export function checkNodeGate(
-  nodeData: Record<string, unknown>,
-  opts: { toolName: string; /** 批量授权：允许的节点 id 集合（来自本事务的计划） */ planScope?: string[] },
-): GateDecision
+export function authorizeDeliveryTarget(input: {
+  nodeId: string
+  nodeStatus: string
+  /** 本事务计划授权的节点集合（plan.clips[].nodeId ∪ plan.timeline.sourceNodeIds）。 */
+  planScope: string[]
+  /** 本事务的计划指纹（与节点上计划指纹一致性由调用方保证）。 */
+  planDigest: string
+}): DeliveryAuthorization
 ```
 
-⚠️ **`planScope` 是批量授权的落点**（规格 §2.5 X）：
-`planScope` 命中 ⇒ 允许「凭计划的一次确认」放行；未命中 ⇒ 必须节点自己 `pending_confirm`。
+**判据**（三条同时锁）：
+1. `nodeId` 必须在 `planScope` 内 ⇒ 否则 `not_in_plan_scope`（**授权范围有界**，FR-B11）；
+2. 节点自己 `pending_confirm` ⇒ 放行（`node_pending_confirm`，常规路径）；
+3. 节点**不在** `pending_confirm` 但**在** `planScope` 内 ⇒ 放行（`plan_scope`，方案 X 的批量授权）
+   ⇒ ⚠️ 但必须额外确认「事务存在且 `state==='running'`」（由调用方保证）。
+
+⚠️ **测试向量对齐**：把 runtime gate 与 Nest 授权判定**用同一组 fixture** 测
+（`pending_confirm` 命中 / 不命中 / `proposalKind` 缺失 / 节点不存在）
+⇒ 两侧语义钉在同一张表上 ⇒ 漂移会红。
 
 ---
 
@@ -188,8 +199,10 @@ async tick(input: { sessionId: string; userId: string; nodeId: string }): Promis
 | 项 | 说明 |
 |---|---|
 | ⛔ **阻塞** | 规格 §2.5 批量授权方案未拍板 ⇒ R1 之后全部停摆 |
+| ✅ **已排除** | 「gate 口径下沉 shared / 改 pi-runtime 依赖 / 改其 Dockerfile」⇒ **不需要**（§1.1 已核实否决：执行器不走 runtime gate） |
 | ⚠️ `trimOps` 形状 | 未核实 ⇒ R3 前必须回代码确认 `TimelineOp` 定义 |
 | ⚠️ 恢复扫描成本 | `canvasData` 是 JSON blob ⇒ 有界扫描仍需实测；必要时改为「按 `updatedAt` 倒序 + 数量上限」 |
+| ⚠️ 授权范围越界 | `planScope` 必须**有界**（FR-B11）⇒ 范围外节点仍须自己 `pending_confirm` |
 | ⚠️ 真机验证 | 执行器涉及**真实扣费与渲染** ⇒ 生产取证需单独授权，且必须先在预发验证 |
 | ⚠️ A5 预检 | 未接 ⇒ 执行前无预检闸门 |
 | ⚠️ A4c | 未接 ⇒ `needs_repair` 无用户可选修复项 |
