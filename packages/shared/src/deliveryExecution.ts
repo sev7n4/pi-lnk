@@ -1,0 +1,163 @@
+/**
+ * 交付执行事务（Delivery Execution）——「以计划驱动执行」的状态机纯逻辑。
+ *
+ * 规格：2026-12-11-delivery-execution-transaction-design.md §2 / FR-B1..FR-B8。
+ * 父计划：2026-12-10-one-confirm-video-chain.md §2 阶段 A / A4。
+ *
+ * ⭐ 为什么是「服务端以计划驱动」而不是「模型自己按计划走」：
+ * 现状是 `propose_generation → run_video_generation → video_timeline_create →
+ * video_timeline_edit → propose-render → render` 每一步都由**模型自由发起**
+ * ⇒ 「用户确认的到底是什么」「执行是否按确认走」都**无法机械判定**（FR-2 §4.2 的实质失败）。
+ * ⇒ 本模块把「下一步该做什么」变成**由计划推导**的纯函数，服务端据此推进。
+ *
+ * ⭐ 口径纪律：
+ * - **禁造数**：本文件不生成任何业务数值；缺失的耗时/成本一律 `undefined`，不填 0。
+ * - **fail-closed**：计划缺失/非法 ⇒ 上层不得建事务（本模块只接受已校验的 `DeliveryPlan`）。
+ * - **不重试**：任一步失败 ⇒ `needs_repair`。**自愈阶梯归交付物 3**
+ *   （父计划 §5：本交付物只负责产出结构化失败事实，不私写重试逻辑）。
+ */
+import type { DeliveryPlan } from './deliveryPlan'
+
+/** 事务状态：执行中 / 已完成 / 需修复。 */
+export type DeliveryExecutionState = 'running' | 'completed' | 'needs_repair'
+
+/** 事务步骤键。 */
+export type DeliveryExecutionStepKey = 'generate' | 'timeline' | 'trim' | 'render'
+
+/** 单步状态。 */
+export type DeliveryExecutionStepStatus = 'pending' | 'running' | 'done' | 'failed'
+
+export interface DeliveryExecutionStep {
+	key: DeliveryExecutionStepKey
+	status: DeliveryExecutionStepStatus
+	/** 机器可读的补充说明（如「计划已变更」「缺少节点 id」）。可选——缺失不填 0。 */
+	detail?: string
+}
+
+export interface DeliveryExecution {
+	/** 事务 id（由计划指纹 + 会话确定性推导 ⇒ 同计划同会话天然幂等）。 */
+	id: string
+	/** 建事务时的计划指纹；推进前必须比对（AC6 / FR-B3）。 */
+	planDigest: string
+	state: DeliveryExecutionState
+	steps: DeliveryExecutionStep[]
+	createdAt: string
+	updatedAt: string
+}
+
+/**
+ * 由计划推导步骤序列（AC-B1）。
+ *
+ * ⭐ **步骤集合完全由计划决定**，不接受外部传入 ⇒
+ * 调用方无法塞入「计划外步骤」，模型也无法插队（AC-B2）。
+ *
+ * 推导规则：
+ * - `generate`：计划有 clip（成片必有 clip）⇒ 一步；
+ * - `timeline`：计划有 `timeline.sourceNodeIds` ⇒ 一步；
+ * - `trim`：**仅当** `timeline.trims` 非空 ⇒ 一步
+ *   （空 trims 表示「按真实视频时长」，此时没有独立的裁剪动作 ⇒ 不造一步）；
+ * - `render`：计划有 `timeline.export` ⇒ 一步。
+ */
+export function deliveryExecutionSteps(plan: DeliveryPlan): DeliveryExecutionStep[] {
+	const steps: DeliveryExecutionStep[] = []
+	if (plan.clips.length > 0) steps.push({ key: 'generate', status: 'pending' })
+	if (plan.timeline.sourceNodeIds.length > 0) steps.push({ key: 'timeline', status: 'pending' })
+	if ((plan.timeline.trims ?? []).length > 0) steps.push({ key: 'trim', status: 'pending' })
+	steps.push({ key: 'render', status: 'pending' })
+	return steps
+}
+
+/**
+ * 事务 id（确定性 ⇒ 幂等）。
+ *
+ * ⚠️ 为什么不用随机 id：随机 id 会让「同一节点重复收到确认」产生**第二个事务**
+ * ⇒ 两个事务并行推进同一步 ⇒ 重复生成/重复渲染（成本事故）。
+ * ⇒ 确定性 id 让重复启动**复用**既有事务（FR-B8 / AC-B8）。
+ */
+export function deliveryExecutionId(planDigest: string, sessionId: string): string {
+	return `dexec:${sessionId}:${planDigest}`
+}
+
+/** 建事务：状态 `running`，步骤全 `pending`。 */
+export function startDeliveryExecution(
+	plan: DeliveryPlan,
+	planDigest: string,
+	now: string,
+	sessionId: string,
+): DeliveryExecution {
+	return {
+		id: deliveryExecutionId(planDigest, sessionId),
+		planDigest,
+		state: 'running',
+		steps: deliveryExecutionSteps(plan),
+		createdAt: now,
+		updatedAt: now,
+	}
+}
+
+/**
+ * 推进/标记某一步。
+ *
+ * ⭐ **单调性**：状态只能 `pending → running → done|failed`，
+ * 已 `done`/`failed` 的步骤**不得**被改回 `pending`/`running`
+ * ⇒ 重复调用是幂等的，不会把已完成的步骤打回去（FR-B8）。
+ */
+export function advanceDeliveryExecution(
+	exec: DeliveryExecution,
+	key: DeliveryExecutionStepKey,
+	status: DeliveryExecutionStepStatus,
+	detail?: string,
+	now?: string,
+): DeliveryExecution {
+	const idx = exec.steps.findIndex((s) => s.key === key)
+	if (idx < 0) return exec
+	const current = exec.steps[idx]
+	if (current.status === 'done' || current.status === 'failed') return exec
+	const next: DeliveryExecutionStep = { key, status }
+	if (detail !== undefined) next.detail = detail
+	const steps = exec.steps.slice()
+	steps[idx] = next
+	return { ...exec, steps, updatedAt: now ?? exec.updatedAt }
+}
+
+/**
+ * 全部步骤完成 ⇒ `completed`。
+ *
+ * ⚠️ **仍有未完成步骤时不得置 completed**（变异自检④）：
+ * 否则「生成还没好」也会被报成「成片完成」⇒ 用户看到假完成（禁造数）。
+ */
+export function completeDeliveryExecution(exec: DeliveryExecution, now?: string): DeliveryExecution {
+	const allDone = exec.steps.length > 0 && exec.steps.every((s) => s.status === 'done')
+	if (!allDone) return exec
+	return { ...exec, state: 'completed', updatedAt: now ?? exec.updatedAt }
+}
+
+/**
+ * 任一步失败 ⇒ `needs_repair`。
+ *
+ * ⚠️ **不重试、不降级**（归交付物 3）。此处只置态并记事实。
+ */
+export function failDeliveryExecution(
+	exec: DeliveryExecution,
+	key: DeliveryExecutionStepKey,
+	detail?: string,
+	now?: string,
+): DeliveryExecution {
+	const idx = exec.steps.findIndex((s) => s.key === key)
+	const steps = exec.steps.slice()
+	if (idx >= 0) {
+		const next: DeliveryExecutionStep = { key, status: 'failed' }
+		if (detail !== undefined) next.detail = detail
+		steps[idx] = next
+	}
+	return { ...exec, state: 'needs_repair', steps, updatedAt: now ?? exec.updatedAt }
+}
+
+/**
+ * 计划指纹比对（FR-B3 / AC-B3）。
+ *
+ * 不一致 ⇒ 计划已被改写 ⇒ **不得继续执行**（关键字段变更必须重新确认）。
+ */
+export function deliveryExecutionPlanMatches(exec: DeliveryExecution, currentDigest: string): boolean {
+	return exec.planDigest === currentDigest
+}
