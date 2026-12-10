@@ -1922,3 +1922,34 @@ describe("canvas-write: set_video_prompt_preset", () => {
 		assert.ok(!("id" in style));
 	});
 });
+
+// ── A4a 交付计划透传（propose_generation → Nest propose-generation）──────
+// 判据：模型侧 snake_case 的 delivery_plan 原样透传为 body 的 deliveryPlan；
+// 缺省时**不得**出现该键（存量调用逐字节不变）。
+describe("canvas-write: propose_generation 交付计划透传（A4a）", () => {
+	it("带 delivery_plan ⇒ body 出现 deliveryPlan 且原样（不本地改写、不本地校验）", async () => {
+		const { client, calls } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		const delivery_plan = {
+			version: 1,
+			kind: "simple",
+			goal: "做一条 10 秒成片",
+			clips: [{ role: "shot1", durationSec: 10, modelKey: "agnes-video-v2.0" }],
+		};
+		await run(findTool(tools, "propose_generation"), { node_id: "n1", delivery_plan });
+		assert.deepEqual(calls[0].body, {
+			sessionId: "s1",
+			userId: "u1",
+			nodeId: "n1",
+			sidebarImageCount: 1,
+			deliveryPlan: delivery_plan,
+		});
+	});
+
+	it("未带 delivery_plan ⇒ body 不出现 deliveryPlan 键（存量逐字节不变）", async () => {
+		const { client, calls } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		await run(findTool(tools, "propose_generation"), { node_id: "n1" });
+		assert.equal("deliveryPlan" in calls[0].body, false);
+	});
+});

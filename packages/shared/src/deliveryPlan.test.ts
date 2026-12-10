@@ -5,6 +5,7 @@ import {
   deliveryPlanKeyFields,
   normalizeDeliveryPlan,
   parseDeliveryPlan,
+  validateDeliveryPlan,
   type DeliveryPlan,
 } from './deliveryPlan'
 
@@ -175,5 +176,24 @@ describe('关键字段摘要（AC6：变更必须重新确认）', () => {
     }
     // 反向：非关键字段不得出现在投影里（防止以后有人顺手把 goal 加进来）。
     expect(Object.prototype.hasOwnProperty.call(keys, 'goal')).toBe(false)
+  })
+})
+
+/**
+ * 归一化闭包锁（A4a 跨层）：**写侧落盘形状 ⇒ 读侧校验必过**。
+ *
+ * A3 的收据渲染走 `useProposalNodeData` → `validateDeliveryPlan(node.data.deliveryPlan)`；
+ * A4a 的落盘方是 Nest（`normalizeDeliveryPlan(checked.plan)`）。
+ * ⇒ 两端各有一道校验：若归一化产出的形状**不被自己的校验接受**，
+ * 写侧会「成功落盘」而读侧当作「没有计划」⇒ 收据静默不出现（零报错、最难查的一类）。
+ * 本锁把这条闭包钉死：normalize 的产物必须仍是合法计划。
+ */
+describe('交付计划对象 · 归一化闭包（写侧落盘 ⇒ 读侧校验必过）', () => {
+  it('normalizeDeliveryPlan 的产物仍是合法计划（收据必渲染）', () => {
+    const v = validateDeliveryPlan(basePlan())
+    expect(v.ok).toBe(true)
+    if (!v.ok) return
+    const normalized = normalizeDeliveryPlan(v.plan)
+    expect(validateDeliveryPlan(normalized).ok).toBe(true)
   })
 })

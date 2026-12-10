@@ -474,7 +474,11 @@ export function createCanvasWriteTools(
 				"Audio inline params (optional, take precedence over node params and land on the node at propose time): " +
 				"design uses roles/scripts/instruction, music uses caption/lyrics/instrumental, voice uses voice/emotion. " +
 				"⚠️ design 类模型（综合音频）上游要求必须传 scripts（台词段）——歌词/台词务必经本参数随提议携带，" +
-				"不要只写进节点正文或 prompt（上游会 400 'director or scripts is required'）。",
+				"不要只写进节点正文或 prompt（上游会 400 'director or scripts is required'）。" +
+				" delivery_plan (optional): structured delivery plan for a one-shot final-cut chain; only for video nodes. " +
+				"It is the SSOT of 'what the user confirmed' (rendered as the execution receipt on the confirm card, and the " +
+				"plan the server executes after confirmation). The server validates it field by field and rejects the whole " +
+				"proposal if invalid — so send a complete plan or omit it; a half-filled plan only costs a retry.",
 			parameters: Type.Object({
 				node_id: Type.String({ description: "Canvas node id" }),
 				kind: Type.Optional(Type.String({ description: "audio: voice | design | music" })),
@@ -497,8 +501,19 @@ export function createCanvasWriteTools(
 				instruction: Type.Optional(Type.String({ description: "audio design: 整体演绎指导（≤500 字）" })),
 				caption: Type.Optional(Type.String({ description: "audio music: 风格描述" })),
 				lyrics: Type.Optional(Type.String({ description: "audio music: 歌词（可空）" })),
-				instrumental: Type.Optional(Type.Boolean({ description: "audio music: 纯音乐（无歌词）" })),
-			}),
+			instrumental: Type.Optional(Type.Boolean({ description: "audio music: 纯音乐（无歌词）" })),
+			delivery_plan: Type.Optional(
+				Type.Record(Type.String(), Type.Unknown(), {
+					description:
+						"成片交付计划（结构化 JSON 对象；仅视频节点用）。必填：version=1、kind='simple'|'complex'、" +
+						"goal（一句话目标）、confirmKind='execution'|'plan'、repairPolicy='auto_then_ask'|'ask_only'、" +
+						"clips[{role, durationSec(秒,>0), modelKey, beats?, refNodeIds?, audio?}]、" +
+						"timeline{title, sourceNodeIds[], export{fileName, resolution:'720p'|'1080p'|'2k'|'4k', " +
+						"format:'mp4'|'mov', volume, muted, keepFullAudioTail}}、budget{estimatedCost?, estimatedSeconds?}。" +
+						"preflight 由服务端预检写入，**不要自己填**。",
+				}),
+			),
+		}),
 			execute: async (
 				id,
 				p: {
@@ -509,10 +524,11 @@ export function createCanvasWriteTools(
 					roles?: Array<{ role: string; voice: string }>;
 					scripts?: Array<{ role?: string; text: string }>;
 					instruction?: string;
-					caption?: string;
-					lyrics?: string;
-					instrumental?: boolean;
-				},
+				caption?: string;
+				lyrics?: string;
+				instrumental?: boolean;
+				delivery_plan?: Record<string, unknown>;
+			},
 				onUpdate,
 				tc: LnkpiToolContext,
 				_invocation,
@@ -539,14 +555,17 @@ export function createCanvasWriteTools(
 				] as const) {
 					if (p[key] !== undefined) params[key] = p[key];
 				}
-				const hasParams = Object.keys(params).length > 0;
-				const base = await client.post("/agent/internal/propose-generation", {
-					sessionId: tc.sessionId,
-					userId: tc.userId,
-					nodeId: p.node_id,
-					sidebarImageCount,
-					...(hasParams ? { params } : {}),
-				});
+			const hasParams = Object.keys(params).length > 0;
+			const base = await client.post("/agent/internal/propose-generation", {
+				sessionId: tc.sessionId,
+				userId: tc.userId,
+				nodeId: p.node_id,
+				sidebarImageCount,
+				...(hasParams ? { params } : {}),
+				// A4a 交付计划：原样透传，**不在 runtime 本地校验/改写**——
+				// 口径唯一持有者是 Nest（validateDeliveryPlan），runtime 无 @lnkpi/shared 依赖。
+				...(p.delivery_plan !== undefined ? { deliveryPlan: p.delivery_plan } : {}),
+			});
 			// RB-D5 短路：Nest fail-closed ⇒ 不进阻塞等待，镜像同工具 not-confirmed 结果形状
 			// （Ruling 1：withWriteSignal 会包出 {ok:true,data} 与 fail-closed 语义矛盾）。
 			// D1（spec 2026-12-02-propose-gate-hardening-design §4.1）：判定放宽为**任意**

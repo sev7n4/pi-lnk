@@ -248,3 +248,66 @@ if (!pendingQ && pendingP && pendingP.toolName === 'propose_generation') {
 
 ⚠️ **仍需真机验证（静态推不出）**：模型收到注入的 answer 后**是否真会在同回合继续发起 `run_*`**
 ⇒ 属 A4 的**行为验收项**（生产取证），不是代码判据。
+
+---
+
+### A4a 实施记录（2026-12-10，交付物 2 A4a：交付计划产出方）
+
+**分支**：`feat/delivery-plan-producer`（基线 `origin/master` = `56e7b86f`，即 #1102 合并后的 master）。
+
+#### A4a 的边界（做什么 / 不做什么）
+
+| 做 | 不做（留给后续） |
+|---|---|
+| 交付计划的**写入方**：模型随提议携带 ⇒ 服务端写侧校验 ⇒ 落 `node.data.deliveryPlan` | A4b「按计划驱动执行」的编排（以计划串起 生成→时间线→trim→render） |
+| 写侧**权威校验**（非法即 400，早失败） | A5 预检（素材可达 / 模型可用 / 预算 / beat 覆盖 ⇒ 写 `preflight`） |
+| **禁自报**：剥离模型自述的 `preflight` | A4c 失败 → `NEEDS_REPAIR` + FR-6 用户化选项 |
+| summary 回带计划指纹（FR-8 可观测） | 模型「真会产出合法计划」的行为验收（需 prompt/skill + 真机取证） |
+
+#### 关键决策（回代码核实后的结论，非拍脑袋）
+
+1. **校验落点**：上文的「三选一（待拍板）」已被**回代码核实推翻其前提** ——
+   产出方并不在 pi-runtime，而在 **Nest 侧**（`propose_generation` 的内联参数先例
+   `audioScripts/audioLyrics` 就在 Nest 落盘），且 **Nest 有 `@lnkpi/shared`**、
+   **pi-runtime 没有**。
+   ⇒ 最终形态 = **两段式**：pi-runtime **原样透传**（零新增依赖、零构建风险）
+   ＋ Nest **写侧权威校验**（唯一口径持有者）。
+   ⇒ 「方案 b（pi-runtime 加 @lnkpi/shared）」**不需要**，跨包依赖风险为零。
+
+2. **`preflight` 必须剥离（禁自报）**：`DeliveryPreflight` 的注释写明
+   「由服务端预检写入，不信任模型自述」，但若模型自己构造整个 `DeliveryPlan`，
+   它就能自写 `preflight.passed: true`。
+   ⇒ 依据 `DELIVERY_PLAN_KEY_FIELDS`（**preflight 刻意不在关键字段集里**）
+   ⇒ 剥离它**不影响**「计划是否变更」的判定口径（AC6）⇒ 剥离是安全的。
+
+3. **交付计划只属视频节点**：计划的 clips 是视频片段、timeline 导出 mp4/mov
+   ⇒ 挂在图片/文本/音频节点上无意义，且会让 A3 收据渲染在错误的确认卡上。
+
+4. **等价物检索结论**（第一原则）：
+   - `DeliveryTimelinePlan.export` 与既有 `shared/canvas/videoTimeline.ts` 的
+     `TimelineExport` **逐字段同构** ⇒ 改为**复用**（类型 + 分辨率白名单），
+     不再平行维护第二份契约；
+   - `pi-runtime` 的 `propose_plan`（C3 plan-gate）**不是**等价物
+     （它是「整场多步任务方案 + todo 管道」，无 clips/timeline/budget 语义）；
+   - `set_node_generation_params` / `update_node` 白名单 patch **不适用**
+     （语义与写入时机都不同）⇒ 沿用 `propose_generation` 内联参数先例。
+
+#### 跨层闭包锁（本次最容易被漏掉的一条）
+
+两端各有一道校验：Nest 落盘用 `validateDeliveryPlan` + `normalizeDeliveryPlan`，
+前端 A3 收据用 `validateDeliveryPlan(node.data.deliveryPlan)`。
+若归一化产出的形状**不被自己的校验接受** ⇒ 写侧「成功落盘」而读侧当作「没有计划」
+⇒ **收据静默不出现，零报错**（最难查的一类）。
+⇒ 新增 shared 闭包锁：`normalizeDeliveryPlan` 的产物必须**仍是合法计划**。
+
+#### 判据与变异自检
+
+- shared：交付计划 22 条（含新闭包锁 1 条）/ 收据 9 条 / 时间线 22 条；
+- apps/server：交付计划 7 条 + 控制器 DTO 30 条；
+- pi-runtime：canvas-write 103 条（新增 2 条）。
+- **变异自检 11 条全部精确转红**（含 3 条 DTO 装饰器的两种不同失效形态、
+  2 条 runtime 透传、2 条 shared 闭包/契约漂移）。
+
+⚠️ **未闭环（不得当已闭环）**：模型**是否真会**产出合法计划 ⇒ 行为问题，
+需 prompt/skill 配合 + 真机取证；且 A4a 刚落盘的计划**尚无消费者**
+（A4b 执行事务、A5 预检未接）⇒ 生产上收据区仍不会出现（除非模型自发带计划）。

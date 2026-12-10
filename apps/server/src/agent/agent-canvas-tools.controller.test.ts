@@ -6,6 +6,7 @@ import {
   CreateCanvasInternalDto,
   RenameCanvasInternalDto,
   InstantiateRecipeDto,
+  ProposeGenerationDto,
   RunTextGenerationDto,
   SaveMemoryDto,
   SearchMemoryDto,
@@ -277,5 +278,31 @@ describe('eval provisioning DTO（P1 create/rename canvas）', () => {
       { type: 'body', metatype: RenameCanvasInternalDto },
     )
     expect(ok).toEqual({ sessionId: 's1', userId: 'u1', title: 'eval-used-x' })
+  })
+})
+
+// ── A4a 交付计划透传（propose-generation）──────────────────────────────
+// ⛔ 强制验收项：main.ts:30 是 whitelist:true，漏 @IsOptional()/@IsObject()
+// 会被**静默剥字段**——表现为「模型传了交付计划，服务端永远拿到 undefined」。
+describe('ProposeGenerationDto（交付计划透传）', () => {
+  const pipe = new ValidationPipe({ transform: true, whitelist: true })
+  const meta = { type: 'body' as const, metatype: ProposeGenerationDto }
+  const base = { sessionId: 's1', userId: 'u1', nodeId: 'n1' }
+
+  it('deliveryPlan 作为对象原样透传（whitelist 不剥离）', async () => {
+    const deliveryPlan = { version: 1, kind: 'simple', goal: '做一条 10 秒成片' }
+    const result = await pipe.transform({ ...base, deliveryPlan }, meta)
+    expect(result.deliveryPlan).toEqual(deliveryPlan)
+  })
+
+  it('缺省 deliveryPlan ⇒ undefined（存量调用逐字节不变）', async () => {
+    const result = await pipe.transform(base, meta)
+    expect(result.deliveryPlan).toBeUndefined()
+  })
+
+  it('deliveryPlan 非对象（字符串）→ ValidationPipe 拒绝', async () => {
+    await expect(pipe.transform({ ...base, deliveryPlan: 'oops' }, meta)).rejects.toBeInstanceOf(
+      BadRequestException,
+    )
   })
 })
