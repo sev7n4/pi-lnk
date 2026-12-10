@@ -488,6 +488,7 @@ describe('GetAssetContractSnapshotDto + controller 透传', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     )
     const dto = { sessionId: 's1' }
     const out = await controller.getAssetContractSnapshot(dto)

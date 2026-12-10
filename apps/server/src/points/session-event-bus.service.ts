@@ -78,6 +78,35 @@ export type UserUtteranceBusEvent = {
 export type UserUtteranceListener = (ev: UserUtteranceBusEvent) => void
 
 /**
+ * delivery_execution 总线事件（A4b，spec 2026-12-11-delivery-execution-transaction-design §2.4/§2.5）：
+ * 交付执行事务的步骤进度。
+ *
+ * ⭐ 为什么需要这条通道（回代码核实后的真实缺口）：
+ * 既有的 `task_list` 事件**只**从 runtime 工具结果的 `details.todo.diff` 提取
+ * ⇒ **模型不主动调 `todo_write` 就没有 task 事件**。
+ * 而「一次确认贯通成片」的进度是**服务端按计划推进**出来的（模型不参与）
+ * ⇒ 必须有一条**非工具结果派生**的进度通道。
+ *
+ * ⭐ 为什么复用 task 事件而不是新造前端协议：
+ * 前端 `agentTaskProgress.ts` 的 `TaskItemStatus` 已含
+ * `pending｜running｜done｜failed｜needs_user` ⇒ FR-4 的
+ * 「执行中 / 完成 / 需修复」三态**无需新造枚举**，前端零改动。
+ *
+ * ⚠️ 刻意**无迟到回放**（与 turn_ack 同理由）：执行进度是**易失**的瞬时态，
+ * 晚回放会把已结束的步骤重播成「进行中」⇒ 只投订阅在飞的连接；
+ * 重连后的权威态由 `node.data.deliveryExecution`（DB 权威）兜底。
+ */
+export type DeliveryExecutionBusEvent = {
+  /** 路由键：与 runEventStream 订阅键同口径（threadId?.trim() || sessionId）。 */
+  sessionId?: string
+  nodeId: string
+  state: string
+  steps: Array<{ key: string; status: string; detail?: string }>
+}
+
+export type DeliveryExecutionListener = (ev: DeliveryExecutionBusEvent) => void
+
+/**
  * 迟到订阅回放窗口（2026-11-04 结算实时性根治，机制 A 防御）：
  * 仅回放保留时刻距今不超过该窗口的最近一笔 turn_settled。
  *
@@ -114,6 +143,8 @@ export class SessionEventBus {
   private readonly turnAckEmitters = new Map<string, EventEmitter>()
   /** user_utterance 三类用户发言领域事件共用注册表（2026-11-11，见 UserUtteranceBusEvent）。 */
   private readonly userUtteranceEmitters = new Map<string, EventEmitter>()
+  /** delivery_execution 执行进度事件注册表（A4b，见 DeliveryExecutionBusEvent）。 */
+  private readonly deliveryExecutionEmitters = new Map<string, EventEmitter>()
 
   /**
    * 迟到订阅回放（2026-11-04 结算实时性根治，机制 A 防御）：按会话保留最近一笔
@@ -223,11 +254,25 @@ export class SessionEventBus {
     return this.subscribe(this.userUtteranceEmitters, sessionId, 'user_utterance', fn)
   }
 
+  /**
+   * DeliveryExecutionService 在事务状态变更后调用；无路由键静默丢弃。
+   * ⚠️ 刻意**无迟到回放**（见 DeliveryExecutionBusEvent 注释：进度是易失瞬时态）。
+   */
+  emitDeliveryExecution(ev: DeliveryExecutionBusEvent): void {
+    if (!ev.sessionId) return
+    this.deliveryExecutionEmitters.get(ev.sessionId)?.emit('delivery_execution', ev)
+  }
+
+  /** runEventStream 订阅本会话的执行进度；结束时退订。无回放（见 emit 侧注释）。 */
+  subscribeSessionDeliveryExecution(sessionId: string, fn: DeliveryExecutionListener): () => void {
+    return this.subscribe(this.deliveryExecutionEmitters, sessionId, 'delivery_execution', fn)
+  }
+
   private subscribe(
     registry: Map<string, EventEmitter>,
     key: string,
-    event: 'credit_tx' | 'turn_settled' | 'turn_ack' | 'turn_not_submitted' | 'user_utterance',
-    fn: CreditTxListener | TurnSettledListener | TurnAckListener | TurnNotSubmittedListener | UserUtteranceListener,
+    event: 'credit_tx' | 'turn_settled' | 'turn_ack' | 'turn_not_submitted' | 'user_utterance' | 'delivery_execution',
+    fn: CreditTxListener | TurnSettledListener | TurnAckListener | TurnNotSubmittedListener | UserUtteranceListener | DeliveryExecutionListener,
   ): () => void {
     let emitter = registry.get(key)
     if (!emitter) {

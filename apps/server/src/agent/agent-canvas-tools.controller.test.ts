@@ -73,6 +73,7 @@ describe('AgentCanvasToolsController 新端点透传', () => {
       {} as never,
       {} as never,
       { create: createCanvas, update: renameCanvas } as never,
+      {} as never,
     )
     return { controller, updateNode, listNodeModelOptions, createCanvas, renameCanvas }
   }
@@ -180,6 +181,7 @@ describe('AgentCanvasToolsController memory 端点透传', () => {
       {} as never,
       {} as never,
       { saveMemory, searchMemory } as never,
+      {} as never,
     )
     return { controller, saveMemory, searchMemory }
   }

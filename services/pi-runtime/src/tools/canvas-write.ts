@@ -932,6 +932,25 @@ export function createCanvasWriteTools(
 						typeof startRes?.generationRecordId === "string" && startRes.generationRecordId
 							? startRes.generationRecordId
 							: undefined;
+					// ⭐ A4b：确认成功后启动**交付执行事务**（服务端以计划驱动）。
+					// ⚠️ **只在确认臂里调用**（本分支的前提就是 outcome.confirmed === true）
+					// ⇒ 未确认绝不建事务（AC-B5 的反面：不绕过「用户确认的到底是什么」）。
+					// ⚠️ **只在视频节点上启动**：交付计划只属成片视频节点（A4a 的写侧约束）。
+					// ⚠️ **失败不炸主链**：事务启动失败（最常见 = 节点没有合法计划 ⇒ fail-closed）
+					// 不得让已成功的生成启动变成失败 ⇒ 记 warn 并继续。
+					if (nodeType === "video") {
+						try {
+							await client.post("/agent/internal/delivery-execution/start", {
+								sessionId: tc.sessionId,
+								userId: tc.userId,
+								nodeId: p.node_id,
+							});
+						} catch (err) {
+							console.warn(
+								`[delivery-execution] 启动执行事务失败（不影响已启动的生成）：${err instanceof Error ? err.message : String(err)}`,
+							);
+						}
+					}
 					// ⭐ 生成中 live 上画布（2026-10-31 蓝色小汽车生产实证，保留）：start 响应的
 					// started actions（generating + generationRecordId）立即经 B-6 onUpdate 通道
 					// 下发全量快照；缺 actions（旧 Nest）时按 Nest startImageGeneration.started

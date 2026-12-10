@@ -213,6 +213,41 @@ deliveryExecution: {
 | 不改前端 todo 面板协议 | `TaskItemStatus` 已含 `running`/`needs_user` |
 | 不复活 `ProposeConfirmOverlay` | 2026-11-22 用户拍板已退役，有测试断言其不存在 |
 
+### 2.7 ⚠️ 本规格的落地被切成两段（本节是实施期的诚实切分）
+
+**A4b-1（本规格已落地的那一段）**：
+
+| 层 | 交付物 |
+|---|---|
+| S1 | `packages/shared/src/deliveryExecution.ts`：步骤推导 / 幂等 id / 单调推进 / 完成判定 / 失败置态（纯函数，18 条单测 + 7/7 变异自检） |
+| S2 | `apps/server/src/agent/delivery-execution.service.ts`：服务端持有计划、fail-closed、指纹比对、幂等、落盘 `node.data.deliveryExecution`（19 条单测 + 6/6 变异自检） |
+| S3/S4 | 内部端点 `delivery-execution/start` / `delivery-execution/get` + module 注册 |
+| S5 | 进度投影：`SessionEventBus` 新增 `delivery_execution` 通道 → `agent.service.ts` 主路径订阅 → `pi-events.ts` 产 `task_list`（前端零改动） |
+| S6 | runtime 确认成功臂调 `/delivery-execution/start`（仅 video 节点、失败不炸主链） |
+
+**A4b-2（尚未落地）= 执行器**：把「步骤完成」变成「自动推进下一步」的那一层。
+
+⚠️ **A4b-1 单独上线是惰性的**：事务建好后停在 `state='running'` + 首步 `pending`，
+因为**没有任何代码调用 `advance()`** ⇒ 不会自动发起生成、不会自动编排时间线、不会自动渲染。
+⇒ **A4b-2 未落地前，不得对外宣称「一次确认贯通成片」已闭环**。
+⇒ A4b-2 的规格与实施计划见
+[交付执行器规格](./2026-12-11-delivery-execution-runner-design.md) 与
+[交付执行器实施计划](../plans/2026-12-11-delivery-execution-runner.md)。
+
+### 2.8 执行器的关键代码事实（2026-12-11 回代码核实，供 A4b-2 直接引用）
+
+| # | 事实 | 位置 | 对 A4b-2 的约束 |
+|---|---|---|---|
+| E1 | 视频生成是 **fire-and-forget**：`this.completeVideo(record.id, …).catch(console.error)` | `apps/server/src/studio/studio.service.ts:2354-2363` | 事务**不能**靠调用栈推进，必须读 SSOT |
+| E2 | 生成终态**回写节点**：`syncAgentNodeStatus(existing, { status:'completed', url })` | `studio.service.ts:3324`（成功）/ `:3350`（BYOK `fallback_pending`） | ⇒ **统一可观测信号 = `node.data.status`** |
+| E3 | Nest 侧 `startVideoGeneration` **不校验** `status==='pending_confirm'` | `apps/server/src/agent/agent-canvas-tools.service.ts:2851-2898`（gate 在 runtime `generation-gate.ts`） | ⇒ 服务端执行器**必须自带 gate 校验**，否则等于绕过确认 |
+| E4 | `VideoTimelineService.create` **硬编码** export（`1080p` / `keepFullAudioTail:false` / `volume:1`） | `apps/server/src/agent/video-timeline.service.ts:87-93` | ⇒ 计划的 `timeline.export` 参数**会被丢弃** ⇒ 必须有一步把 export 写回 timeline |
+| E5 | `create` 产出的草稿节点 id = `vt_<uuid>`，**只在运行时产生** | `video-timeline.service.ts:106` | ⇒ 事务必须记 `draftNodeId`，否则后续步无锚点 |
+| E6 | render 授权由 `edit` 的 render-requesting op 触发（`reduced.requestsRender` ⇒ 置 `pending_confirm` + `proposalKind:'video_timeline_render'`） | `video-timeline.service.ts:164-170` | ⇒ render 步必须显式走 **edit(带 render 请求) ⇒ render** 两步 |
+| E7 | render 端点只**建 queued 记录**；真正渲染在**独立进程**的 worker 里 | `video-timeline.service.ts:197-212` + `apps/server/src/video-timeline.worker.ts`（setInterval 3s） | ⇒ 执行器**不可能**靠进程内 hook 感知 render 完成 ⇒ 必须读 SSOT（草稿节点 `status`） |
+| E8 | worker 完成时写草稿 `status:'completed'` + 新建成片节点 `vf_<uuid>`；失败写 `status:'failed'` | `apps/server/src/agent/video-timeline.worker.ts:160-189` / `:214-234` | ⇒ 同 E2，统一读 `node.data.status` |
+| E9 | `DeliveryClip.nodeId` 是**模型提供**的，服务端不推导 | `packages/shared/src/deliveryPlan.ts:52` | ⇒ 缺失即 `needs_repair`（不造节点），不得兜底新建 |
+
 ---
 
 ## 3. 功能需求
@@ -304,8 +339,16 @@ deliveryExecution: {
 
 ## 6. 未闭环项（必须显式登记）
 
+- ⛔ **A4b-2 执行器未落地** ⇒ `advance()` **没有任何调用方** ⇒ 事务建好后停在
+  `state='running'` + 首步 `pending` ⇒ **不会自动推进**（不发起生成 / 不编排时间线 / 不渲染）。
+  ⇒ A4b-1 单独上线是**惰性**的；「一次确认贯通成片」**尚未闭环**。
+  规格与计划：[交付执行器规格](./2026-12-11-delivery-execution-runner-design.md) ·
+  [交付执行器实施计划](../plans/2026-12-11-delivery-execution-runner.md)。
 - ⚠️ **模型是否真会产出合法计划** ⇒ 行为问题（需 prompt/skill + 真机取证）。
   A4b 只能保证「**有计划就按计划走，没计划就不走**」，不能保证「一定有计划」。
 - ⚠️ **模型收到注入的 answer 后是否真会在同回合继续发起 `run_*`** ⇒ 行为验收项（生产取证）。
 - ⚠️ **A5 预检未接** ⇒ `preflight` 恒为空 ⇒ 「预检失败不得静默生成」在 A4b 阶段仍无服务端依据。
 - ⚠️ **A4c 未接** ⇒ `needs_repair` 只有状态，**没有用户可选的修复项**（FR-6 表格未落地）。
+- ⚠️ **批量授权语义未定** ⇒ 一次确认授权「计划里的 N 个 clip 节点」，但那些节点各自仍是
+  `pending_confirm`；服务端执行器如何在**不放宽**既有 gate 的前提下表达「这一次确认覆盖整批」
+  （A4b-2 §2.5 待拍板）。
