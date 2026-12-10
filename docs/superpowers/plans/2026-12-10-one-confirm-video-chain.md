@@ -181,3 +181,70 @@ if (!pendingQ && pendingP && pendingP.toolName === 'propose_generation') {
 - **交付物 3**（未实施）：失败自愈阶梯 —— 规格已明确「谁来重试」归交付物 3；
   本交付物只负责**产出结构化失败事实 + 提供修复选项**（规格 FR-6 注）。
   ⇒ 本次**不得**在交付物 2 内私写重试逻辑。
+
+---
+
+### A4 前置核实（2026-12-10，实施 A3 时顺带查清 ⇒ 避免 A4 重复造轮子）
+
+⭐ **A4 的执行骨架大概率已存在**（来自 A1 阶段已核实的 M4/M5）：
+
+- **M4** `GenerationGateStore.markProposed({confirmed:true})` —— 允许**确认后的同轮 `run_*`**，
+  SSOT `pending_confirm` 兜底。规格原文即「**一次确认后允许同批生成调用，不再强行拆成用户可见回合**」
+  ⇒ 这已是「执行事务」的骨架（当前由**模型自由发起**各步，gate 只负责放行）。
+- **M5** `video_timeline_render` 额外要求节点 `status=pending_confirm` 且
+  `proposalKind=video_timeline_render` ⇒ 一次性收据授权 render，内部自动 propose-render → render。
+
+⇒ A4 的真实缺口**不是**「再写一套编排」，而是三件事：
+
+| 缺口 | 现状 | A4 要做的 |
+|---|---|---|
+| ① 计划无 SSOT | 计划由模型自由发起各步 ⇒ 「按计划执行」无机械保证 | 服务端持有 `DeliveryPlan`，以计划驱动执行 |
+| ② 无「执行中」事务视图 | 内部步骤是独立回合 | 用户侧呈现为同一「执行中」事务（FR-4） |
+| ③ 无失败修复闸 | 失败即停在回合 | `NEEDS_REPAIR` + FR-6 用户化选项（与交付物 3 阶梯衔接） |
+
+⭐ **产出方（`node.data.deliveryPlan` 的写入）已有现成范式**：
+`propose_generation` 的**音频内联参数**（`kind/voice/roles/scripts/caption/lyrics/instrumental`）
+就是「**结构化参数随提议携带 ⇒ 落 node data ⇒ 确认卡只读展示**」的完整先例
+（`useProposalNodeData` 的 `audioScriptsSegments/audioLyricsChars` 正是读它）。
+⇒ 产出方应沿用同一范式：`propose_generation` 增加**可选** `delivery_plan` 参数 ⇒ propose 时落 node data。
+
+⚠️ **硬事实约束（影响方案选型）**：`services/pi-runtime/package.json` **无 `@lnkpi/shared` 依赖**
+（只有 pi-ai / pi-agent-core / pi-mcp / readability / fastify / jsdom / turndown / typebox）。
+
+⇒ 校验落点三选一（**待拍板**）：
+
+| 选项 | 做法 | 代价 |
+|---|---|---|
+| **a（推荐）** | **写侧透传 + 读侧校验**：pi-runtime 只把 `delivery_plan` 原样写进 node data，**不做 schema 校验**；校验在读侧（前端 `useProposalNodeData` 已 fail-closed；服务端可再校验一次） | **零新增依赖、零构建风险**（pi-runtime 是独立镜像，改依赖要重验构建） |
+| b | pi-runtime 加 `@lnkpi/shared` 依赖，用 `validateDeliveryPlan` 在写侧拒 | 跨包依赖 + 镜像构建变更（该服务有独立 Docker 流程） |
+| c | 校验放 apps/server（Nest 侧），pi-runtime 完全不碰 | 需要 Nest 侧新增写入路径 ⇒ 跨服务职责外扩 |
+
+⚠️ 另注：**模型是否真会产出合法计划**是行为问题（需 prompt/skill 配合），
+不能靠代码保证 ⇒ A4 必须保留「计划缺失 ⇒ 不进入执行事务 ⇒ 不静默按模型自由意图执行」的兜底。
+
+### A4 前置核实（补）：generation gate 的放行口径 ⇒ 「一次确认贯通」的骨架**已存在**
+
+`checkGenerationGate`（`gate/generation-gate.ts:182-239`）的放行依据是**节点状态**，不是回合：
+
+1. 同轮自批检查 `wasProposedThisTurn`（同回合 propose→run 内存拦截）；
+2. 画布 SSOT `node.data.status === 'pending_confirm'`（跨轮 / 跨会话重建均成立）；
+3. `video_timeline_render` 额外要求 `proposalKind === 'video_timeline_render'`；
+4. V-γ 重试预算**按 node_id 独立计**（同节点第 2 次 run 直接放行，第 3 次转 `ask_user`）。
+
+⭐ **关键结论**：`src/index.ts:220` 在 after_tool 钩子里 `markProposed(sessionId, nodeId, { confirmed })`，
+而 `confirmed` 取自**提议被确认**的工具结果 ⇒ 用户确认后 `wasProposedThisTurn` 不再判同轮自批
+⇒ **A2「确认后不新起回合、直接继续」不会被 gate 的自批拦截拦住** ✓
+
+⇒ 且放行按**节点状态** ⇒ **一次确认后，所有处于 `pending_confirm` 的节点都可 `run_*`**
+⇒ 「一次确认贯通多 clip」的**骨架已存在**。
+
+⇒ A4 的实际工作收敛为三件（不是「再写一套编排」）：
+
+| # | 做什么 | 为什么现在做不到 |
+|---|---|---|
+| ① | 服务端持有 `DeliveryPlan`，以计划**驱动**执行 | 当前各步由模型自由发起 ⇒ 「按计划执行」无机械保证（FR-2 §4.2 要求） |
+| ② | 内部步骤对用户呈现为**同一「执行中」事务** | 当前是独立回合/独立卡片（FR-4 要求） |
+| ③ | 失败 → `NEEDS_REPAIR` + FR-6 用户化选项 | 当前失败即停在回合（FR-6 要求，且需与交付物 3 阶梯衔接） |
+
+⚠️ **仍需真机验证（静态推不出）**：模型收到注入的 answer 后**是否真会在同回合继续发起 `run_*`**
+⇒ 属 A4 的**行为验收项**（生产取证），不是代码判据。
