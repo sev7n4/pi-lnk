@@ -84,7 +84,10 @@ build_variant() {
   mkdir -p "$DATA/ctx"
   # marker 层做成 4MB 随机数据 ⇒ 回收量可观测（几 KB 的层看不出「回收」）
   printf 'FROM %s\nRUN head -c 4194304 /dev/urandom > /tmp/variant-marker-%s\n' "$SRC_IMAGE" "$marker" >"$DATA/ctx/Dockerfile"
-  docker build -q -t "127.0.0.1:${PORT}/${REPO}:${tag}" "$DATA/ctx" >/dev/null
+  # ⚠️ **不要用 `docker build -q`**：GitHub runner 上 `docker build` 走 buildx
+  #   （DOCKER_BUILDKIT=1），而 buildx **不支持 -q** ⇒ 直接参数报错退出。
+  #   经典 builder 支持 -q ⇒ 两者都兼容的写法是「不用 -q，只重定向输出」。
+  docker build -t "127.0.0.1:${PORT}/${REPO}:${tag}" "$DATA/ctx" >/dev/null 2>&1
 }
 build_variant v1 one
 build_variant v2 two
