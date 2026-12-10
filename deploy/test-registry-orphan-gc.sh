@@ -29,7 +29,13 @@ ok() { echo "  ok - $*"; }
 
 cleanup() {
   docker rm -f "$CN" >/dev/null 2>&1 || true
-  rm -rf "$DATA"
+  # ⚠️ 容器以 root 写入 registry 数据 ⇒ 宿主普通用户（CI runner）**删不掉**
+  #    （rm: Permission denied）。而 `set -e` 下 cleanup 返回非 0 ⇒
+  #    **整个 job 会被判失败**，哪怕测试主体全过（CI 上就是这样炸的）。
+  # ⇒ 清理失败必须完全不影响退出码。
+  chmod -R u+w "$DATA" 2>/dev/null || true
+  rm -rf "$DATA" 2>/dev/null || true
+  return 0
 }
 trap cleanup EXIT
 
