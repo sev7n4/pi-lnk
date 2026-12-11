@@ -842,6 +842,19 @@ const rootClass = computed(() =>
               <span v-if="c.refCount > 0" class="rc-meta">{{ c.refCount }} 参考</span>
               <span v-if="c.audio" class="rc-meta">音频 {{ c.audio }}</span>
               <span class="rc-meta">{{ resolveModelDisplayName(c.modelKey) }}</span>
+              <!-- 分镜提示词展示（P1-b）：数据源 = 权威计划 projection 的 c.beats（已随 deliveryPlan 校验）。
+                   ≥2 beat → 表格（每行可选中复制）；===1 → 段落；无 beats → 不渲染。
+                   只读展示，不提供 answer 文本回填（回填须走 patchNode / video_timeline_edit 结构化通道）。 -->
+              <div v-if="c.beats && c.beats.length >= 2" class="rc-beats" data-test="beats-table">
+                <span class="rc-beats-label">分镜表</span>
+                <ol class="rc-beat-list">
+                  <li v-for="(beat, bi) in c.beats" :key="bi" class="rc-beat-row">
+                    <span class="rc-beat-no">{{ bi + 1 }}</span>
+                    <span class="rc-beat-text">{{ beat }}</span>
+                  </li>
+                </ol>
+              </div>
+              <p v-else-if="c.beats && c.beats.length === 1" class="rc-beat-solo" data-test="beats-solo">{{ c.beats[0] }}</p>
             </li>
           </ul>
         </div>
@@ -1388,6 +1401,25 @@ const rootClass = computed(() =>
   color: var(--lnk-text-secondary);
 }
 .receipt .rc-role { color: var(--lnk-text-primary); font-weight: var(--lnk-weight-medium); }
+/* 分镜提示词展示（P1-b）：≥2 beat 表格 / ===1 段落；整块换行，文本可选中复制。令牌只复用既有。 */
+.receipt .rc-beats { flex-basis: 100%; margin-top: 3px; }
+.receipt .rc-beats-label { font-size: var(--lnk-text-xs); color: var(--lnk-text-muted); }
+.receipt .rc-beat-list { margin: 2px 0 0; padding: 0; list-style: none; }
+.receipt .rc-beat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 4px;
+  border-left: 2px solid var(--lnk-border-default);
+}
+.receipt .rc-beat-no { flex: none; color: var(--lnk-text-muted); font-family: var(--lnk-font-mono); }
+.receipt .rc-beat-text { flex: 1; color: var(--lnk-text-secondary); user-select: text; }
+.receipt .rc-beat-solo {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  color: var(--lnk-text-secondary);
+  user-select: text;
+}
 /* 2026-11-04 4 点优化③（推翻 2026-11-02「琥珀退役」极简定稿——用户裁决积分需琥珀强调）：
    pending 金额 chip 琥珀单点（--lnk-credit 唯一积分语义令牌 + 闪电 svg）；
    终态「未扣减」pill 保持中性（删除线已表达诚实语义，琥珀只标活跃成本位）。 */
