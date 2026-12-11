@@ -1,0 +1,175 @@
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
+import type { DeliveryExecution } from '@lnkpi/shared'
+import { PrismaService } from '../prisma/prisma.service'
+import { DeliveryRunnerService } from './delivery-runner.service'
+import { DELIVERY_EXECUTION_KEY } from './delivery-execution.service'
+
+/**
+ * A4b-2 周期驱动（tick）。
+ *
+ * 规格：2026-12-11-delivery-execution-runner-design.md §2.4 / FR-B13。
+ *
+ * ⭐ 为什么是周期 tick 而不是事件 hook：
+ * 渲染 worker 是**独立进程**、生成是 fire-and-forget ⇒ 漏一个事件就永久卡死
+ * ⇒ 只能周期重读 SSOT（与仓库既有 worker / reaper 范式同款）。
+ *
+ * ⛔ **默认关闭**（`DELIVERY_RUNNER_ENABLED === 'true'` 才起 timer）：
+ * 执行器会真实发起付费生成 + 渲染；规格 §6 明确「真机验证需单独授权」
+ * ⇒ 合并/部署后**不得**未经授权就在生产自动扣费。
+ *   `tickOnce()` 不受 flag 限制，供测试与授权后的取证脚本显式调用。
+ *
+ * ⭐ 活跃集合双通道（防漏 + 防全表扫）：
+ * - `register()`：controller 在 `start` 成功后登记（加速，O(1)）；
+ * - `recover()`：启动时 + 每 N 轮的**有界**扫描（`updatedAt >= now - 2h`）
+ *   ⇒ 进程重启、漏登记都能自愈（FR-B13）。
+ *
+ * ⭐ 零循环依赖：driver → runner → execution（单向）；
+ *   `register()` 由最上层 controller 调用，execution 不反向注入 driver。
+ */
+const DEFAULT_TICK_INTERVAL_MS = 5_000
+const RECOVER_EVERY_TICKS = 12
+const RECOVER_LOOKBACK_MS = 2 * 60 * 60 * 1000
+
+type CanvasLike = {
+	nodes: Array<{ id: string; type: string; data: Record<string, unknown> }>
+	edges: unknown[]
+}
+
+function parseCanvas(raw: string | null | undefined): CanvasLike {
+	try {
+		const parsed = JSON.parse(raw ?? '{}') as Partial<CanvasLike>
+		return {
+			nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+			edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+		}
+	} catch {
+		return { nodes: [], edges: [] }
+	}
+}
+
+function isRunningExecution(raw: unknown): raw is DeliveryExecution {
+	if (!raw || typeof raw !== 'object') return false
+	const exec = raw as DeliveryExecution
+	return exec.state === 'running' && typeof exec.id === 'string' && Array.isArray(exec.steps)
+}
+
+@Injectable()
+export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
+	private timer: ReturnType<typeof setInterval> | undefined
+	private running = false
+	private tickCount = 0
+	/** sessionId → 该会话上处于 running 事务的锚节点 id 集合。 */
+	private readonly active = new Map<string, Set<string>>()
+
+	constructor(
+		private readonly prisma: PrismaService,
+		private readonly runner: DeliveryRunnerService,
+	) {}
+
+	private get intervalMs(): number {
+		const raw = Number(process.env.DELIVERY_RUNNER_TICK_INTERVAL_MS)
+		return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TICK_INTERVAL_MS
+	}
+
+	/** start 成功后登记（加速通道；失败也不影响恢复扫描兜底）。 */
+	register(sessionId: string, nodeId: string): void {
+		if (!sessionId || !nodeId) return
+		let set = this.active.get(sessionId)
+		if (!set) {
+			set = new Set<string>()
+			this.active.set(sessionId, set)
+		}
+		set.add(nodeId)
+	}
+
+	/** 活跃集合的只读快照（测试与取证用）。 */
+	activeEntries(): Array<{ sessionId: string; nodeIds: string[] }> {
+		return [...this.active.entries()].map(([sessionId, set]) => ({ sessionId, nodeIds: [...set] }))
+	}
+
+	onModuleInit(): void {
+		if (process.env.DELIVERY_RUNNER_ENABLED !== 'true') return
+		// 启动时先恢复一次，再起周期 timer（单飞：tickOnce 内部已保护）
+		void this.recover().catch((err) => console.warn('[delivery-runner] recover failed', err))
+		this.timer = setInterval(() => void this.tickOnce(), this.intervalMs)
+		this.timer.unref?.()
+	}
+
+	onModuleDestroy(): void {
+		if (this.timer) {
+			clearInterval(this.timer)
+			this.timer = undefined
+		}
+	}
+
+	/** 有界恢复扫描：最近 2h 内更新的会话里找 running 事务并登记。 */
+	async recover(now = new Date()): Promise<number> {
+		const cutoff = new Date(now.getTime() - RECOVER_LOOKBACK_MS)
+		const sessions = await this.prisma.session.findMany({
+			where: { updatedAt: { gte: cutoff } },
+			select: { id: true, userId: true, canvasData: true },
+		})
+		let found = 0
+		for (const session of sessions) {
+			const canvas = parseCanvas(session.canvasData)
+			for (const node of canvas.nodes) {
+				if (isRunningExecution(node.data?.[DELIVERY_EXECUTION_KEY])) {
+					this.register(session.id, node.id)
+					found++
+				}
+			}
+		}
+		return found
+	}
+
+	/** 单飞 tick：慢 tick 不重叠（同 video-timeline.worker.ts 范式）。 */
+	async tickOnce(): Promise<void> {
+		if (this.running) return
+		this.running = true
+		try {
+			this.tickCount++
+			// 周期恢复（权威通道）：漏登记 / 进程重启都能自愈
+			if (this.tickCount === 1 || this.tickCount % RECOVER_EVERY_TICKS === 0) {
+				await this.recover().catch((err) => console.warn('[delivery-runner] recover failed', err))
+			}
+			const entries = [...this.active.entries()]
+			for (const [sessionId, nodeIds] of entries) {
+				for (const nodeId of nodeIds) {
+					// 取 userId：从会话表读（runner.tick 需要 userId 做归属校验）
+					const session = await this.prisma.session.findUnique({
+						where: { id: sessionId },
+						select: { userId: true },
+					})
+					if (!session) {
+						this.unregister(sessionId, nodeId)
+						continue
+					}
+					try {
+						await this.runner.tick({ sessionId, userId: session.userId, nodeId })
+					} catch (err) {
+						console.warn(`[delivery-runner] tick failed ${sessionId}/${nodeId}`, err)
+					}
+					// tick 后事务若已离开 running ⇒ 移出活跃集合（不永久占用）
+					const current = await this.prisma.session.findUnique({
+						where: { id: sessionId },
+						select: { canvasData: true },
+					})
+					const canvas = parseCanvas(current?.canvasData)
+					const node = canvas.nodes.find((n) => n.id === nodeId)
+					if (node && !isRunningExecution(node.data?.[DELIVERY_EXECUTION_KEY])) {
+						this.unregister(sessionId, nodeId)
+					}
+				}
+			}
+		} finally {
+			this.running = false
+		}
+	}
+
+	private unregister(sessionId: string, nodeId: string): void {
+		const set = this.active.get(sessionId)
+		if (!set) return
+		set.delete(nodeId)
+		if (set.size === 0) this.active.delete(sessionId)
+	}
+}

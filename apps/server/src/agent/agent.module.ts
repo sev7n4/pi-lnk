@@ -10,6 +10,8 @@ import { PricingModule } from '../pricing/pricing.module'
 import { AgentCanvasToolsController } from './agent-canvas-tools.controller'
 import { AgentCanvasToolsService } from './agent-canvas-tools.service'
 import { DeliveryExecutionService } from './delivery-execution.service'
+import { DeliveryRunnerService } from './delivery-runner.service'
+import { DeliveryRunnerDriver } from './delivery-runner.driver'
 import { VideoTimelineBrowserController, VideoTimelineController } from './video-timeline.controller'
 import { VideoTimelineService } from './video-timeline.service'
 import { CanvasDigestService } from './canvas-digest.service'
@@ -65,6 +67,11 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
     // A4b：交付执行事务（服务端以计划驱动）。独立于 AgentCanvasToolsService
     // （直接用 PrismaService + transactGovernedCanvasOps 读写画布）⇒ 不成环。
     DeliveryExecutionService,
+    // A4b-2：执行器（判定在 shared 纯函数，IO 在本层）+ 周期驱动。
+    // ⭐ 驱动默认关闭（DELIVERY_RUNNER_ENABLED === 'true' 才起 timer）⇒
+    //   合并/部署后不会未经授权就真实发起付费生成与渲染（规格 §6）。
+    DeliveryRunnerService,
+    DeliveryRunnerDriver,
     ScriptFreezeProjectionService,
     PinVersionProjectionService,
     VideoTimelineService,
