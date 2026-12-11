@@ -1967,4 +1967,33 @@ describe("canvas-write: propose_generation 交付计划透传（A4a）", () => {
 		assert.match(desc, /budget 必填对象/);
 		assert.match(desc, /最小合法骨架/);
 	});
+
+	it("schema：delivery_plan 描述必须写清 clips[].nodeId 是画布真实节点 id 且服务端不推导", () => {
+		const { client } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		const tool = findTool(tools, "propose_generation");
+		const props = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;
+		const desc = props.delivery_plan?.description ?? "";
+		assert.match(desc, /nodeId/);
+		assert.match(desc, /画布/);
+		assert.match(desc, /不推导|不新建/);
+	});
+
+	it("schema：delivery_plan 最小骨架的每个 clip 都带 nodeId（照抄即可被执行器消费）", () => {
+		const { client } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		const tool = findTool(tools, "propose_generation");
+		const props = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;
+		const desc = props.delivery_plan?.description ?? "";
+		const skeletonMatch = desc.match(/最小合法骨架（照抄再改值）：(\{.*\})。/s);
+		assert.ok(skeletonMatch, "描述里应能提取最小合法骨架 JSON");
+		const skeleton = JSON.parse(skeletonMatch![1]);
+		assert.ok(Array.isArray(skeleton.clips) && skeleton.clips.length > 0, "骨架应含至少一条 clip");
+		for (const clip of skeleton.clips) {
+			assert.ok(
+				typeof clip.nodeId === "string" && clip.nodeId.length > 0,
+				`骨架里每个 clip 都要带非空 nodeId，实际=${JSON.stringify(clip)}`,
+			);
+		}
+	});
 });
