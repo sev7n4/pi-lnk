@@ -142,10 +142,11 @@ async function openCanvasTab(api, sessionId) {
 // ------------------------------------------------- server-side truth ----
 /** 从 runtime pod 的 events.jsonl 读服务端记录的工具调用序列（判据只认这个）。 */
 function serverToolCalls(canvasSessionId) {
-  const script = `
-POD=$(kubectl -n ${'pi-lnk-runtime'} get pods -o jsonpath="{.items[0].metadata.name}")
-kubectl -n pi-lnk-runtime exec $POD -- sh -c "cat /data/sessions/${canvasSessionId}-*/events.jsonl 2>/dev/null || true"
-`
+  const ns = process.env.LNKPI_RUNTIME_NS ?? 'pi-lnk-runtime'
+  const script = [
+    `POD=$(kubectl -n ${ns} get pods -o jsonpath="{.items[0].metadata.name}")`,
+    `kubectl -n ${ns} exec $POD -- sh -c "cat /data/sessions/${canvasSessionId}-*/events.jsonl 2>/dev/null || true"`,
+  ].join('\n')
   const out = execFileSync('ssh', ['-o', 'ConnectTimeout=15', '-o', 'BatchMode=yes', cfg.sshHost, script], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -156,7 +157,8 @@ kubectl -n pi-lnk-runtime exec $POD -- sh -c "cat /data/sessions/${canvasSession
     if (!line.includes('tool_execution_start')) continue
     const m = line.match(/"toolName":"([a-z_0-9]+)"/)
     if (m) names.push(m[1])
-    const s = line.match(/"toolName":"load_skill".*?"args":\{.*?"name":"([a-z0-9-]+)"/)
+    // load_skill 的 args 直接跟在 toolName 后面：{"name":"<skill>", ...}
+    const s = line.match(/"toolName":"load_skill","args":\{"name":"([a-z0-9-]+)"/)
     if (s) loaded.push(s[1])
   }
   return { names, loaded }
