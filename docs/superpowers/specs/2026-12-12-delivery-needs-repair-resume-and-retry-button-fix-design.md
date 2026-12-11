@@ -441,3 +441,63 @@ A2 负责「**外部没恢复**时系统自己能扛」（自动重试 / 降级 
 > （今天仍能过 V5，但此后改写那 3489 字节不再被拦）。
 > ⇒ 正确做法：**只改 `lines`**，与历史 bump（`5a041352` 6892→6911）形状一致。
 > ⇒ 该 manifest 的 `prefix_bytes` 是**历史边界**，不是当前文件长度。
+
+---
+
+## 13. 生产取证（2026-12-12，PR #1114 合并部署后）
+
+> 部署：master `d95ee0f6`（squash 合并）→ 镜像 `lnkpi-api:d95ee0f6`（healthy）→ web 产物含新判据
+> （bundle 内 `function cle(e){return !e||!$u(e.status)?"none":"retry"}` + `if(cle(K)==="retry"){…}`）
+> 验证标的：生产会话 `cmxj6doz9000qn301t4zwp83u`（此前卡在 `needs_repair` 的真实事务）。
+
+### 13.1 恢复判定隔离断言（容器内**真实 dist 产物**）
+
+| 判据 | 结果 |
+|---|---|
+| AC-1 全部 clip completed ⇒ 可恢复 | ✅ `resume` |
+| AC-3 仅一个 completed、其余 failed ⇒ 不恢复 | ✅ `noop` |
+| AC-4 计划指纹变化 ⇒ 不恢复 | ✅ `noop` |
+| AC-13 恢复转移：state=running + generate 步重置为 pending + 计数 `resume#1` | ✅ PASS |
+
+**4 PASS / 0 FAIL**（用 `/app/packages/shared/dist/` 的真实编译产物，非源码、非 mock）。
+
+### 13.2 D2 真机：对话「重试生成」从死按钮变真发起（CDP 真机）
+
+| 步骤 | 取证 |
+|---|---|
+| 点击前 | 对话时间线渲染「重试生成」按钮（`.btn-stop.danger`，`agent-turn-timeline` 内）；节点「赛博朋克城市夜景」显示「生成失败 · 可重试」；事务 `state=needs_repair` |
+| 点击后 · 积分 | **78444 → 78414**（扣 30 积分 ⇒ **真实发起了付费生成**） |
+| 点击后 · 节点 | 「生成失败 · 可重试」→「**视频生成中...**」；`errorCode` 清空 |
+| 点击后 · 新记录 | `GenerationRecord` 新增一条 `type=video, status=generating`（此前只有 1 条 failed） |
+| 点击后 · 对话时间线 | 出现「停止生成」「预扣 30 积分」⇒ **新回合真的开始了** |
+
+⇒ 修复前：连点 3 次 ⇒ 无 agent 回合、无新 GenerationRecord、无上游尝试；
+**修复后：一次点击 ⇒ 扣费 + 新记录 + 新回合**。
+
+### 13.3 D1 真机：视频成功后事务**自动续跑**并走完 timeline → render
+
+| 时刻 | 事务状态 | 生成记录 |
+|---|---|---|
+| T0 | `state=needs_repair` steps=`generate:failed,timeline:pending,render:pending` | `generating` |
+| T+3min | **`state=running` steps=`generate:done,timeline:done,render:pending`** | `completed` |
+| T+4min | **`state=completed` steps=`generate:done,timeline:done,render:done`** | `completed` |
+
+⇒ **用户只点了一次「重试生成」**，其余全部由执行器自动推进（5s tick）：
+视频成功 → 恢复判定成立 → `generate` 判 done → `timeline` 建草稿并写回 export → `render` 完成。
+
+### 13.4 最终产物
+
+| 产物 | 证据 |
+|---|---|
+| clip 节点 `video-1797005120073-1` | `status=completed`；`mediaInfo={kind:video,resolution:720p,aspectRatio:9:16,bytes:4826084}`；真实 MP4 URL（agnes-ai.space） |
+| 时间线草稿节点 `vt_400bfc21-…` | `status=completed`；`proposalKind=video_timeline_render`；`timeline.export={fileName:cyberpunk_city_night.mp4,resolution:1080p,format:mp4,volume:1,muted:true,keepFullAudioTail:false}` |
+| 前端 UI | 对话时间线显示「查看结果 ✓」「已结算 · 实扣 30 积分」「已生成 1 张 · 用时 2m 42s」；画布显示成片画面与播放按钮 |
+
+### 13.5 结论
+
+**「一句话一次确认成片」在失败分支上已闭环**：
+外部限流导致失败 → 用户点「重试生成」（D2 修复：从死按钮变真发起）→ 视频成功 →
+事务自动恢复并续跑（D1 修复：`needs_repair` 不再是硬终态）→ `timeline`/`render` 自动完成 → 成片。
+
+⚠️ 边界仍诚实：**外部限流本身未被解决**（属 A2「自动重试 + 降级」范围）。
+本单保证的是「外部恢复后系统能续跑」，不保证「外部不挂」。
