@@ -1594,6 +1594,14 @@ export class AgentService implements OnModuleInit {
           this.piLogger?.error?.(
             `background drain failed (thread=${baseThreadId}): ${String(err)}`,
           )
+          // 终态帧补投（2026-12-11 生产 cmx78m7 根因）：ack 模式下主 SSE 已返回，
+          // generator 深处的异常（如 preflight 后仍超 180MB 的 session_too_large / 413）
+          // 只在这里冒泡。此前仅打日志 ⇒ 前端 runEventStream 收不到任何终态帧，
+          // isPreparingPlaceholder 判定 streaming 未终止 ⇒「正在准备…」永久转圈。
+          // 复用既有 prompt_failed 通道（reason 语义 = prompt 未被受理），零新增事件类型；
+          // emit 键与 runEventStream 订阅键同为 baseThreadId（threadId||sessionId）。
+          // 无在飞订阅时 bus 静默丢弃，零副作用。
+          this.eventBus?.emitTurnNotSubmitted({ sessionId: baseThreadId, reason: 'prompt_failed' })
         }
       })()
     }

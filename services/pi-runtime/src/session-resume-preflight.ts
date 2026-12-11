@@ -37,12 +37,6 @@ const TRANSIENT_NAMESPACES = new Set([
 	"pi.pending.assistant_frame",
 ]);
 
-interface PrepRef {
-	seq: number;
-	key: string;
-	namespace: string;
-}
-
 export interface PreflightResult {
 	/** 精简副本路径（供 repo.open 使用）；=== originalPath 表示未压缩/回退。 */
 	path: string;
@@ -57,34 +51,43 @@ export interface PreflightResult {
 }
 
 /**
- * 从一行 JSONL 事务里提取 preparation 的 set/delete 引用；非 preparation 行返回 null。
- * 只取标量字段，不触碰 value 内容（避免持有大对象）。
+ * 逐事务重写一行：只删「命中终态 seq 的瞬态 set」事务，其余事务原样保留。
+ *
+ * 生产实证（2026-12-11）：87.58MB 的巨型行并非单个 set 事务，而是
+ * [preparation set(seq 28744), pi.op.state set(28745), pi.lane.state set(28746)] 三事务数组。
+ * 整行删除会连 state / lane.state 一起丢掉，破坏回放终态；必须逐事务过滤。
+ *
+ * 返回 null 表示该行无需改动（调用方原样拷贝，保持逐字节旧行为）。
  */
-function prepRefOf(line: string): { kind: "set" | "delete"; ref: PrepRef } | null {
-	// 快速跳过：绝大多数行不含瞬态命名空间。
+function rewriteLineDroppingTerminalSets(
+	line: string,
+	terminalSeqs: Set<number>,
+): { line?: string; dropped: number } | null {
 	if (!line.includes('"namespace":"pi.')) return null;
+	let tx: unknown;
 	try {
-		const tx = JSON.parse(line) as unknown;
-		const writes = Array.isArray(tx) ? tx : [tx];
-		for (const w of writes) {
-			if (typeof w !== "object" || w === null) continue;
-			const rec = w as Record<string, unknown>;
-			if (rec.kind !== "value" || typeof rec.namespace !== "string") continue;
-			if (!TRANSIENT_NAMESPACES.has(rec.namespace)) continue;
-			if (typeof rec.key !== "string" || typeof rec.seq !== "number") continue;
-			const ref = { seq: rec.seq, key: rec.key, namespace: rec.namespace };
-			if (rec.op === "set") return { kind: "set", ref };
-			if (rec.op === "delete") return { kind: "delete", ref };
-		}
+		tx = JSON.parse(line);
 	} catch {
-		// 损坏行：本预检不负责修复（上游 fail-soft 跳过），这里也跳过。
+		return null; // 损坏行 fail-soft：本预检不修，原样保留。
 	}
-	return null;
-}
-
-/** 瞬态 value 的复合键：namespace 相同才可比 key。 */
-function refKey(ref: PrepRef): string {
-	return `${ref.namespace}\0${ref.key}`;
+	const isArray = Array.isArray(tx);
+	const writes: unknown[] = isArray ? (tx as unknown[]) : [tx];
+	let dropped = 0;
+	const kept = writes.filter((w) => {
+		if (typeof w !== "object" || w === null) return true;
+		const rec = w as Record<string, unknown>;
+		if (rec.kind !== "value" || rec.op !== "set" || typeof rec.namespace !== "string") return true;
+		if (!TRANSIENT_NAMESPACES.has(rec.namespace)) return true;
+		if (typeof rec.key !== "string" || typeof rec.seq !== "number") return true;
+		if (terminalSeqs.has(rec.seq)) {
+			dropped += 1;
+			return false;
+		}
+		return true;
+	});
+	if (dropped === 0) return null;
+	if (kept.length === 0) return { dropped }; // 整行都是已终态瞬态 set ⇒ 删整行
+	return { line: JSON.stringify(isArray ? kept : kept[0]), dropped };
 }
 
 /** 流式收集「已有对应 delete」的 preparation set 的 seq 集合。 */
@@ -96,15 +99,29 @@ async function collectDroppableSetSeqs(path: string): Promise<Set<number>> {
 	const rl = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
 	try {
 		for await (const line of rl) {
-			const hit = prepRefOf(line);
-			if (!hit) continue;
-			const k = refKey(hit.ref);
-			if (hit.kind === "set") {
-				const arr = byKey.get(k);
-				if (arr) arr.push(hit.ref.seq);
-				else byKey.set(k, [hit.ref.seq]);
-			} else {
-				deleted.add(k);
+			if (!line.includes('"namespace":"pi.')) continue;
+			let tx: unknown;
+			try {
+				tx = JSON.parse(line);
+			} catch {
+				continue; // 损坏行 fail-soft
+			}
+			// 必须遍历行内**所有**事务：compaction 终态把同一次压缩的多个 preparation
+			// delete 写在同一数组里，目标 key 常不在首位（生产 553MB 会话根因）。
+			for (const w of Array.isArray(tx) ? tx : [tx]) {
+				if (typeof w !== "object" || w === null) continue;
+				const rec = w as Record<string, unknown>;
+				if (rec.kind !== "value" || typeof rec.namespace !== "string") continue;
+				if (!TRANSIENT_NAMESPACES.has(rec.namespace)) continue;
+				if (typeof rec.key !== "string" || typeof rec.seq !== "number") continue;
+				const k = `${rec.namespace}\0${rec.key}`;
+				if (rec.op === "set") {
+					const arr = byKey.get(k);
+					if (arr) arr.push(rec.seq as number);
+					else byKey.set(k, [rec.seq as number]);
+				} else if (rec.op === "delete") {
+					deleted.add(k);
+				}
 			}
 		}
 	} finally {
@@ -152,13 +169,18 @@ export async function preflightCompactTranscript(
 	let outputBytes = 0;
 	try {
 		for await (const line of rl) {
-			const hit = prepRefOf(line);
-			if (hit && hit.kind === "set" && terminalSeqs.has(hit.ref.seq)) {
-				dropped += 1;
+			const rewritten = rewriteLineDroppingTerminalSets(line, terminalSeqs);
+			if (rewritten === null) {
+				// 无任何事务被删：原样拷贝，逐字节保持旧行为。
+				out.write(line + "\n");
+				outputBytes += Buffer.byteLength(line) + 1;
 				continue;
 			}
-			out.write(line + "\n");
-			outputBytes += Buffer.byteLength(line) + 1;
+			dropped += rewritten.dropped;
+			if (rewritten.line !== undefined) {
+				out.write(rewritten.line + "\n");
+				outputBytes += Buffer.byteLength(rewritten.line) + 1;
+			}
 		}
 	} finally {
 		rl.close();

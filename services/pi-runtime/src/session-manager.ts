@@ -1383,6 +1383,10 @@ export class SessionManager {
 				await preflightCompactTranscript(newest.path);
 				const after = await stat(newest.path).catch(() => undefined);
 				if (after && after.size > limit) {
+					// P2 预防告警（2026-12-11）：复用既有 promptErrors counter 的 reason 维度，
+					// 零新增 metric 类型 ⇒ Prometheus pi_runtime_llm_prompt_errors_total
+					// {reason="session_too_large"} 可直接配告警，早于用户报"正在准备…永转"发现。
+					this.metrics?.observePromptError("session_too_large");
 					throw new SessionTooLargeError(newest.path, after.size, limit);
 				}
 			}
