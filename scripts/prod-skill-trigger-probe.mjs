@@ -33,9 +33,14 @@ import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Cdp, mintJwt, dedupeTabs } from './prod-cdp-smoke.mjs'
+import {
+  resolveChromeBinary,
+  buildChromeArgs,
+  closeChromeGracefully,
+  waitForCdp,
+} from './lib/chrome-lifecycle.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const RUN_ID = 'skill-probe-' + Date.now()
 
 const cfg = {
@@ -84,33 +89,32 @@ async function apiJson(path, method = 'GET', body) {
 
 // ------------------------------------------------------------- chrome ----
 async function launchChrome() {
-  const profile = '/tmp/lnkpi-skill-probe-profile'
-  rmSync(profile, { recursive: true, force: true })
-  mkdirSync(profile, { recursive: true })
-  const child = spawn(
-    CHROME_BIN,
-    [
-      '--remote-debugging-port=' + cfg.cdpPort,
-      '--user-data-dir=' + profile,
-      '--headless=new',
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--window-size=1440,900',
-      'about:blank',
-    ],
-    { stdio: 'ignore', detached: false },
-  )
-  // Chrome 与探针同生命周期：命令退出即被杀（独立后台启动会被连带 SIGTERM）。
-  const api = `http://127.0.0.1:${cfg.cdpPort}`
-  for (let i = 0; i < 60; i++) {
-    await sleep(500)
-    try {
-      const v = await (await fetch(api + '/json/version')).json()
-      if (v?.Browser) return { child, api, browser: v.Browser }
-    } catch { /* 还没起来 */ }
+  // Chrome 二进制解析、启动参数、优雅关闭**全部走 scripts/lib/chrome-lifecycle.mjs**
+  // （顶层脚本不得硬编码真 Chrome 路径 —— 那是 CI 门禁 chrome-lifecycle 的红线）。
+  const { binary, kind } = resolveChromeBinary({ env: process.env })
+  const profile = `/tmp/lnkpi-skill-probe-chrome-${Date.now()}`
+  const child = spawn(binary, buildChromeArgs({
+    port: cfg.cdpPort,
+    profileDir: profile,
+    width: 1440,
+    height: 900,
+  }), { stdio: 'ignore' })
+  let api
+  try {
+    api = await waitForCdp({ port: cfg.cdpPort })
+  } catch (e) {
+    // 启动失败也必须回收子进程，否则重演孤儿 Chrome + code_sign_clone 泄漏。
+    child.kill('SIGTERM')
+    throw e
   }
-  throw new Error('chrome did not start on port ' + cfg.cdpPort)
+  return { child, api, kind, profile }
+}
+
+async function closeChrome(api, child) {
+  const result = await closeChromeGracefully({ child, port: Number(api.split(':').pop()) })
+  if (result.method !== 'browser.close' && result.method !== 'already-exited') {
+    console.error('[chrome-lifecycle] non-graceful exit: ' + JSON.stringify(result))
+  }
 }
 
 async function openCanvasTab(api, sessionId) {
@@ -228,7 +232,7 @@ async function main() {
     console.log(`[session] created ${canvasSessionId} (${created.status})`)
 
     chrome = await launchChrome()
-    console.log(`[chrome] ${chrome.browser} on ${chrome.api}`)
+    console.log(`[chrome] kind=${chrome.kind} api=${chrome.api}`)
     const cdp = await openCanvasTab(chrome.api, canvasSessionId)
 
     let assistantCount = 0
@@ -286,7 +290,9 @@ async function main() {
         console.log('[cleanup] runtime dir cleanup failed: ' + e.message)
       }
     }
-    if (chrome?.child) { try { chrome.child.kill('SIGKILL') } catch { /* 已退出 */ } }
+    if (chrome?.child && chrome?.api) { try { await closeChrome(chrome.api, chrome.child) } catch { /* 已退出 */ } }
+    // Chrome 的 profile 目录也要清（构建期 clone 残留会累积）。
+    if (chrome?.profile) { try { rmSync(chrome.profile, { recursive: true, force: true }) } catch { /* 已不存在 */ } }
     // JWT 明文留盘 = 凭据残留，必须清。
     try { rmSync(cfg.tokenFile, { force: true }) } catch { /* 已不存在 */ }
   }
