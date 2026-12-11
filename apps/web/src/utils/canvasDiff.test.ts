@@ -120,6 +120,32 @@ describe('diffCanvasData', () => {
     expect(out.ops[0]).toEqual({ type: 'update_node', payload: { id: 'n1', data: { url: null } } })
   })
 
+  // 交付执行事务由服务端单一写者持有（delivery-execution.service writeExecution）。
+  // 前端不认识该字段，回拉/PATCH 循环里 current 缺它 ⇒ 若不在白名单会被 diff 成
+  // deliveryExecution:null 覆盖服务端正在 running 的事务，执行器从此读不到事务、
+  // 「一次确认自动成片」链断裂（2026-12-11 生产真机复现）。deliveryPlan 同理（服务端
+  // 写侧校验过的归一化副本，客户端不得回写）。二者必须纳入双端 ratchet 白名单。
+  it('交付字段（deliveryExecution/deliveryPlan）「有→无」不得产生 null 覆盖', () => {
+    expect(CLIENT_FORBIDDEN_NODE_DATA_KEYS.has('deliveryExecution')).toBe(true)
+    expect(CLIENT_FORBIDDEN_NODE_DATA_KEYS.has('deliveryPlan')).toBe(true)
+    const saved = d([
+      {
+        id: 'n1',
+        type: 'video',
+        position: { x: 0, y: 0 },
+        data: {
+          deliveryExecution: { id: 'dexec:1', state: 'running', steps: [] },
+          deliveryPlan: { version: 1 },
+          title: 't',
+        },
+      },
+    ])
+    const current = d([{ id: 'n1', type: 'video', position: { x: 0, y: 0 }, data: { title: 't' } }])
+    const out = diffCanvasData(saved, current)
+    expect(out.ops).toEqual([])
+    expect(out.droppedKeys).toBe(2)
+  })
+
   it('边：新增/删除/端点变更（remove+add）', () => {
     const saved = d(
       [{ id: 'n1', type: 'text', position: { x: 0, y: 0 }, data: {} }],
