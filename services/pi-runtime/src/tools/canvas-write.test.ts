@@ -1964,5 +1964,7 @@ describe("canvas-write: propose_generation 交付计划透传（A4a）", () => {
 		assert.match(desc, /muted \(boolean\)/);
 		assert.match(desc, /keepFullAudioTail \(boolean\)/);
 		assert.match(desc, /preflight 可省略/);
+		assert.match(desc, /budget 必填对象/);
+		assert.match(desc, /最小合法骨架/);
 	});
 });

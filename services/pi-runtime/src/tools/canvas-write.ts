@@ -512,8 +512,9 @@ export function createCanvasWriteTools(
 						"timeline{title, sourceNodeIds[], export{fileName, resolution:'720p'|'1080p'|'2k'|'4k', " +
 						"format:'mp4'|'mov', volume (number), muted (boolean), keepFullAudioTail (boolean)}}" +
 						"（export 六个字段全必填，即使无音频也要写 volume/muted/keepFullAudioTail）、" +
-						"budget{estimatedCost?, estimatedSeconds?}。" +
-						"preflight 可省略（由服务端 A5 预检写入，不要自报通过）。",
+						"budget 必填对象（可写 {}；estimatedCost?/estimatedSeconds? 可选）。" +
+						"preflight 可省略（由服务端 A5 预检写入，不要自报通过）。" +
+						`最小合法骨架（照抄再改值）：{"version":1,"kind":"simple","goal":"两条12秒成片","confirmKind":"execution","repairPolicy":"auto_then_ask","clips":[{"role":"shot1","durationSec":12,"modelKey":"agnes-video-2.5-flash","audio":"none"}],"timeline":{"title":"成片","sourceNodeIds":["clip1"],"export":{"fileName":"final.mp4","resolution":"1080p","format":"mp4","volume":1,"muted":true,"keepFullAudioTail":false}},"budget":{}。`,
 				}),
 			),
 		}),
