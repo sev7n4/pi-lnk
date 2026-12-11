@@ -159,8 +159,9 @@ export function deliveryResumeCount(exec: DeliveryExecution): number {
 export function allClipsCompleted(plan: DeliveryPlan, nodeStatuses: Record<string, string>): boolean {
 	const ids = plan.clips.map((c) => c.nodeId)
 	if (ids.length === 0) return false
+	// ⚠️ 缺 nodeId ⇒ 不可判定 ⇒ 不算完成（不造节点、不猜）
 	if (ids.some((id) => !id)) return false
-	return ids.every((id) => nodeStatuses[id] === GENERATE_TERMINAL_SUCCESS)
+	return ids.every((id) => nodeStatuses[id as string] === GENERATE_TERMINAL_SUCCESS)
 }
 
 /**
