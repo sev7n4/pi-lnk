@@ -413,3 +413,31 @@ A2 负责「**外部没恢复**时系统自己能扛」（自动重试 / 降级 
 | R2 | 失败 clip 节点**缺 prompt** ⇒ `retryNodeGeneration` 守卫会提示「请先填写提示词」 | 真机确认交付链路的 clip 节点确实带 prompt（由 `propose_generation` 创建 ⇒ 带） |
 | R3 | D3（移动端瓦片重试）代码链路完整但真机未复现 | 宽/窄视口、元素**可见**时点击并抓服务端日志；未证实前不立缺陷 |
 | R4 | `needs_repair` 事务常驻活跃集合 ⇒ tick 负载上升 | 恢复判定是纯读 + 纯函数（不写库、无副作用）⇒ 成本仅一次画布读；且恢复次数有上界 |
+
+### 12.6 全量测试证据（2026-12-12）
+
+| 包 | 结果 |
+|---|---|
+| `packages/shared` | **986 tests / 82 files 全通过** |
+| `apps/server` | **3442 tests / 307 files 全通过**（agent 1862 + 其余 1580） |
+| `apps/web` | **4103 tests / 497 files 全通过**（utils+pages 760、components/agent 1412、components/canvas 825、mobile+composables 1191、其余 675） |
+| 变异自检 | `scripts/delivery-resume-mutation.py` → **8/8 按预期转红** |
+
+> ⚠️ 环境备注（非产品问题）：本机 WorkBuddy 沙箱会通过 `NODE_OPTIONS` 注入 fs shim，
+> 把每次文件读变成一条 broker record ⇒ 8000+ 次读会打爆会话 8192 条缓冲
+> （表现为 `Broker record capacity exhausted` / SIGTERM）。
+> ⇒ 跑大批量测试时用 `NODE_OPTIONS= ./node_modules/.bin/vitest run ...` 清空该注入即可。
+
+### 12.7 CI 两处失败与修正（评审后新增）
+
+| # | 失败 | 根因 | 修正 |
+|---|---|---|---|
+| 1 | `Build monorepo` → `packages/shared build: TS2538: Type 'undefined' cannot be used as an index type` | `DeliveryClip.nodeId` 是可选字段 ⇒ `ids` 元素类型含 `undefined` ⇒ 不能直接作索引 | `allClipsCompleted` 内 `nodeStatuses[id as string]`（前置 `ids.some(id => !id)` 已保证非空） |
+| 2 | `Verify spec figures` → `V2 行数漂移: CanvasPage.vue` | manifest 登记 `CanvasPage.vue` = 6912 行，本单 +10 行 ⇒ 登记漂移 | 手工只改 `lines` 字段（6912 → 6922） |
+
+> ⚠️ **陷阱记录（值得写进规范）**：`--emit-manifest` **不能**用来重算该 manifest——
+> 它会把 `append_only_prefix_bytes` 从**故意冻结**的 34217 重算为母规格当前全长 37706
+> （并改 sha256）⇒ 等于把后追加内容重新纳入「历史段」⇒ **静默废掉 V5 的只追加检测**
+> （今天仍能过 V5，但此后改写那 3489 字节不再被拦）。
+> ⇒ 正确做法：**只改 `lines`**，与历史 bump（`5a041352` 6892→6911）形状一致。
+> ⇒ 该 manifest 的 `prefix_bytes` 是**历史边界**，不是当前文件长度。
