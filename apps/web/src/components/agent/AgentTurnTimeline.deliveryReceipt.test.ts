@@ -132,4 +132,46 @@ describe('AgentTurnTimeline — 执行收据（FR-2 · A3）', () => {
     expect(w.find('button[aria-label="取消"]').exists()).toBe(true)
     expect(w.find('[data-test="delivery-receipt"]').exists()).toBe(true)
   })
+
+  // ---- P1-b：分镜提示词展示分级（≥2 表格 / ===1 段落 / 无则不渲染）----
+  it('⭐ ≥2 beat ⇒ 渲染分镜表，逐行展示 beats 文本（可选中复制，权威源）', () => {
+    const w = mountCard({
+      data: { deliveryPlan: plan({ clips: [{ role: 'shot1', durationSec: 4, beats: ['首帧：角色进门', '2s 后：转身面向窗'], modelKey: 'agnes-video-2.5-flash' }] }) },
+    })
+    const table = w.find('[data-test="beats-table"]')
+    expect(table.exists()).toBe(true)
+    expect(table.text()).toContain('分镜表')
+    expect(table.text()).toContain('首帧：角色进门')
+    expect(table.text()).toContain('2s 后：转身面向窗')
+    expect(table.findAll('.rc-beat-row').length).toBe(2)
+    expect(w.find('[data-test="beats-solo"]').exists()).toBe(false)
+  })
+
+  it('⭐ ===1 beat ⇒ 渲染单段落，不出表', () => {
+    const w = mountCard({
+      data: { deliveryPlan: plan({ clips: [{ role: 'shot1', durationSec: 4, beats: ['单个连续镜头'], modelKey: 'agnes-video-2.5-flash' }] }) },
+    })
+    const solo = w.find('[data-test="beats-solo"]')
+    expect(solo.exists()).toBe(true)
+    expect(solo.text()).toBe('单个连续镜头')
+    expect(w.find('[data-test="beats-table"]').exists()).toBe(false)
+  })
+
+  it('⭐ 无 beats ⇒ 不渲染分镜区（不造数）', () => {
+    const w = mountCard({
+      data: { deliveryPlan: plan({ clips: [{ role: 'shot1', durationSec: 4, modelKey: 'agnes-video-2.5-flash' }] }) },
+    })
+    expect(w.find('[data-test="beats-table"]').exists()).toBe(false)
+    expect(w.find('[data-test="beats-solo"]').exists()).toBe(false)
+  })
+
+  it('⭐ 分镜文本来自权威计划（改 beats 文本 ⇒ 展示随之变，非硬编码）', () => {
+    const w = mountCard({
+      data: { deliveryPlan: plan({ clips: [{ role: 'shot1', durationSec: 4, beats: ['甲段', '乙段'], modelKey: 'agnes-video-2.5-flash' }] }) },
+    })
+    const table = w.find('[data-test="beats-table"]')
+    expect(table.text()).toContain('甲段')
+    expect(table.text()).toContain('乙段')
+    expect(table.text()).not.toContain('0-2s') // plan() 默认 beats 未被复用
+  })
 })

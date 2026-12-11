@@ -237,6 +237,21 @@ function onClose() {
         </select>
       </div>
 
+      <!-- 时长 / 类型：紧跟模型之后（参数固定顺序 模型→时长→比例→条数，P1-a）。
+           视频时长 / 音频类型仍为只读真值（capability 与 voice/kind 强耦合，C-later 接编辑），
+           本次只调整展示顺序，不动 v-model / 可编辑性。 -->
+      <!-- 视频：时长只读真值（duration 档位与模型能力耦合，C-later 接编辑） -->
+      <div v-if="isVideo" class="field">
+        <span class="flabel">时长</span>
+        <span class="fval" data-test="ro-video-duration">{{ data?.videoDuration ? `${data.videoDuration}s` : '—' }}</span>
+      </div>
+
+      <!-- 音频：分类只读（voice/kind 编辑强耦合画布 dock，C-later） -->
+      <div v-if="modality === 'audio'" class="field">
+        <span class="flabel">类型</span>
+        <span class="fval" data-test="ro-audio-kind">{{ data?.audioKind || '—' }}</span>
+      </div>
+
       <!-- 比例：image=可编辑（静态枚举）；video=只读真值（capability 驱动，C-later 接编辑） -->
       <div v-if="isImage || isVideo" class="field">
         <template v-if="isImage">
@@ -270,18 +285,6 @@ function onClose() {
           <span class="flabel">分辨率</span>
           <span class="fval" data-test="ro-video-resolution">{{ data?.videoResolution || '—' }}</span>
         </template>
-      </div>
-
-      <!-- 视频：时长只读真值（duration 档位与模型能力耦合，C-later 接编辑） -->
-      <div v-if="isVideo" class="field">
-        <span class="flabel">时长</span>
-        <span class="fval" data-test="ro-video-duration">{{ data?.videoDuration ? `${data.videoDuration}s` : '—' }}</span>
-      </div>
-
-      <!-- 音频：分类只读（voice/kind 编辑强耦合画布 dock，C-later） -->
-      <div v-if="modality === 'audio'" class="field">
-        <span class="flabel">类型</span>
-        <span class="fval" data-test="ro-audio-kind">{{ data?.audioKind || '—' }}</span>
       </div>
 
       <div v-if="isImage" class="field">
