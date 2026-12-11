@@ -233,10 +233,14 @@ export function validateDeliveryPlan(raw: unknown): DeliveryPlanValidation {
   if (!isNonEmptyString(p.goal)) return { ok: false, reason: 'bad_goal' }
   if (!REPAIR_POLICIES.has(String(p.repairPolicy))) return { ok: false, reason: 'bad_repair_policy' }
 
-  if (typeof p.preflight !== 'object' || p.preflight === null || Array.isArray(p.preflight)) {
+  // preflight 是服务端 A5 预检的写入位，模型侧不应自填 ⇒ 缺失时由这里补空表，
+  // 与「preflight 由服务端写入」的口径一致（不是模型自报通过）。
+  const rawPreflight = p.preflight
+  const preflight = rawPreflight === undefined ? { checks: [] } : rawPreflight
+  if (typeof preflight !== 'object' || preflight === null || Array.isArray(preflight)) {
     return { ok: false, reason: 'bad_preflight' }
   }
-  const pf = p.preflight as Record<string, unknown>
+  const pf = preflight as Record<string, unknown>
   if (pf.checks !== undefined) {
     if (!Array.isArray(pf.checks)) return { ok: false, reason: 'bad_preflight' }
     for (const c of pf.checks) {
@@ -268,7 +272,8 @@ export function validateDeliveryPlan(raw: unknown): DeliveryPlanValidation {
     return { ok: false, reason: 'bad_budget' }
   }
 
-  return { ok: true, plan: raw as DeliveryPlan }
+  const plan = rawPreflight === undefined ? { ...raw, preflight } : raw
+  return { ok: true, plan: plan as DeliveryPlan }
 }
 
 /**

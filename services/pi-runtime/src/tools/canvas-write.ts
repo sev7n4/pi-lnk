@@ -507,10 +507,13 @@ export function createCanvasWriteTools(
 					description:
 						"成片交付计划（结构化 JSON 对象；仅视频节点用）。必填：version=1、kind='simple'|'complex'、" +
 						"goal（一句话目标）、confirmKind='execution'|'plan'、repairPolicy='auto_then_ask'|'ask_only'、" +
-						"clips[{role, durationSec(秒,>0), modelKey, beats?, refNodeIds?, audio?}]、" +
+						"clips[{role, durationSec(秒,>0), modelKey, beats?, refNodeIds?, " +
+						"audio?: 'model' | 'none' | 'asset'（字符串枚举，禁写 true/false）}]、" +
 						"timeline{title, sourceNodeIds[], export{fileName, resolution:'720p'|'1080p'|'2k'|'4k', " +
-						"format:'mp4'|'mov', volume, muted, keepFullAudioTail}}、budget{estimatedCost?, estimatedSeconds?}。" +
-						"preflight 由服务端预检写入，**不要自己填**。",
+						"format:'mp4'|'mov', volume (number), muted (boolean), keepFullAudioTail (boolean)}}" +
+						"（export 六个字段全必填，即使无音频也要写 volume/muted/keepFullAudioTail）、" +
+						"budget{estimatedCost?, estimatedSeconds?}。" +
+						"preflight 可省略（由服务端 A5 预检写入，不要自报通过）。",
 				}),
 			),
 		}),

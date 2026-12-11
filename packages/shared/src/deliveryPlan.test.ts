@@ -45,6 +45,13 @@ describe('交付计划对象 · 结构与版本', () => {
     expect(normalizeDeliveryPlan(p)).toEqual(p)
   })
 
+  it('preflight 可省略（服务端写入，模型不填；normalize 补空检查表）', () => {
+    const { preflight: _preflight, ...withoutPreflight } = basePlan()
+    const r = parseDeliveryPlan(JSON.stringify(withoutPreflight))
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(normalizeDeliveryPlan(r.plan).preflight).toEqual({ checks: [] })
+  })
+
   it('解析合法 JSON 成功', () => {
     const r = parseDeliveryPlan(JSON.stringify(basePlan()))
     expect(r.ok).toBe(true)

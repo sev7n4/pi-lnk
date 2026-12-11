@@ -1952,4 +1952,17 @@ describe("canvas-write: propose_generation 交付计划透传（A4a）", () => {
 		await run(findTool(tools, "propose_generation"), { node_id: "n1" });
 		assert.equal("deliveryPlan" in calls[0].body, false);
 	});
+
+	it("schema：delivery_plan 描述必须写清 audio 枚举、export 字段类型与 preflight 可省略", () => {
+		const { client } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		const tool = findTool(tools, "propose_generation");
+		const props = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;
+		const desc = props.delivery_plan?.description ?? "";
+		assert.match(desc, /audio\?: 'model' \| 'none' \| 'asset'/);
+		assert.match(desc, /volume \(number\)/);
+		assert.match(desc, /muted \(boolean\)/);
+		assert.match(desc, /keepFullAudioTail \(boolean\)/);
+		assert.match(desc, /preflight 可省略/);
+	});
 });
