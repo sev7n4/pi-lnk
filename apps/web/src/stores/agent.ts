@@ -818,6 +818,18 @@ export const useAgentStore = defineStore('agent', () => {
     callId?: string
     title?: string
     timeoutMs?: number
+    /**
+     * 2026-11-30 生产实证（MCP 连接器 P0，#1045）：任何携带题面的等待（mcp_connector_write
+     * 确认等）经 waiting_user 下发 questions，原样透传给时间线层——turnTimeline 据此
+     * 建可交互 question part（与 ask_user 同通道）。此前组件消费点丢弃该字段
+     * ⇒ reducer 收不到 ⇒ 确认卡不渲染 ⇒ 120s 超时 denied。
+     */
+    questions?: Array<{
+      id: string
+      question: string
+      options: { label: string; value: string }[]
+      multiSelect?: boolean
+    }>
   }) {
     // T4 打点：propose 等待开始（幂等键 callId；时长由 part.startedAt 承载）。
     if (data.status === 'waiting' && data.toolName === 'propose_generation' && data.callId) {

@@ -587,3 +587,95 @@ D.3 收敛后的三刀执行结果（实施记录 SSOT = `docs/superpowers/plans
 - 定价线 P3-B/P3-C、ADR-0016 M0–M4 路线图（其他窗口线，不属本刀）。
 
 **部署面核对（消除疑似缺口）**：生产 pi-runtime `build_info=b19dc038` 落后 master `08b0086f` 共 11 提交，但 `compare b19dc038...master` 实测该 11 提交**全为 web/docs，零 `services/pi-runtime` / `skills/` 变更** ⇒ runtime 停在 b19dc038 属预期，非漏部署。D.4 诚实边界维持，本附录不宣告 ALL_PASS。
+
+---
+
+## 附录 E · 2026-12-03 最新代码复核状态回填（v1.4，只追加）
+
+> **性质**：本附录是「按最新代码再审视一轮」的只追加状态回填，不是第二份体系总纲；正文与附录 A–D（历史时点快照）一律不改，**权威修正值以本附录为准**。触发依据：路标 §19.5「新证据（生产数据 / 上游大版本 / 部署形态变化）触发重审」，本轮新证据 = master 由 `ac61f4cd`/`08b0086f` 前移至 `2eac9f51`、生产验收指标由零数据行变为有声明、创作域新增可执行的槽位 / preset 硬门。落位按本文 `:6–7` 与 `:531`、`:571` 的只追加纪律；不重开方向 / No-Go / 优先级。
+> **取证时点**：2026-12-03T10:31:49Z（生产 `date -u`）。权威 master `2eac9f51`（#1051，2026-12-02T10:47:48Z，`gh api`）；生产 Nest `lnkpi-api:2eac9f51`，生产 pi-runtime `ce877265`（`build_info` 与 `/healthz` 双证）。
+> **复核口径**：当前主工作树仍停在 `99a71371`（11-30）且存在用户其他任务的有别改动（连接器相关文件）与未跟踪目录；**所有 master 结论用 `git show 2eac9f51:<path>` / `git grep -E <pat> 2eac9f51 -- <path>` 取得，未把工作树当权威**。判「零命中」均做已知词反向对照，遵 §8.2-5。
+
+### E.0 第一原则与等价物检索结论表（AGENTS.md:67–86 强制）
+
+本附录不新增判据 / 工具 / 数据字段 / 引擎；下表逐项证明「等价物已存在 ⇒ 只接线、不新建」：
+
+| 命题 / 候选机制 | master 既有等价物 | 结论 | 依据 |
+|---|---|---|---|
+| 新建质量门引擎 / 门 DSL | 上游 `before_tool` block、`after_tool` patch、`before_run_end` followUp；本项目 `gate/*` 与 `tool-rejection-flag.ts` | **驳回新建** | `agent-harness.ts:430–502`；`index.ts:170/176/298/320/328`；`tool-rejection-flag.ts:37–56` |
+| 新增「资产身份 / 版本 / 血统」字段 | `assetContract.ts:10–23`（`assetId/contentHash/version/pinnedVersion/derivedFrom/stale`）、`lineage.server.ts:15–68`、`imageVersions.ts` 的 `parentVersionId`、`Story`/`Shot` 已加列 | **不新增字段**；缺口是写者，不是 schema | `schema.prisma:335–337,371–377`；`migrations/20261116000000_d1_asset_contract/migration.sql` |
+| 新增 VLM / 人脸相似度硬门 | `generateVisionQaJson`、`image-refine.ts` 单图回流；身份一致性一手机制为生成时条件注入 | **维持否决** | §4.1 C-4 / §4.3；`skills/drama-qc-review/SKILL.md:52` 自限「L0 不证明脸没漂移」 |
+| 新增「门结果落 transcript」机制 | `appendCustomEntry` + `lnkpi.task` 已在 `plan-gate-wiring.ts:113` 写入；`EntryProjector` 被 B-2 plan 明示不注册 | **无需新建**；§5.2/C.5 的「零消费」已过期 | `2026-11-16-b2-task-contract-custom-entry-plan.md:20,81` |
+| 新增 tool exposure / 可见性工具 | `setActiveTools` 由 plan-gate 消费；`setToolVisibility` 仅过滤 `tool_search` 候选池（会话授权层），非重复实现 | **不新建** | `tiering.ts:220–230,240–258,360–380`；`index.ts:129–132`；`connectors/enabled.ts:53/99/122` |
+| 新增台词字数 / 时长判据字段 | `judgeDurationBudget`（4.5 字/秒）与 `video-timeline.worker.ts:54,139–144` 的 ffprobe 时长检查已存在；`dialogueChars` 无结构化源 | **不造数**；诚实 fail-closed 保留 | `asset-oracle.ts:7,40`；`getAssetContractSnapshot` 注释 `agent-canvas-tools.service.ts:3746–3748` |
+| 新增 eval runner / judge 校准工具 | `eval/{golden-cases,runner,driver,registry,transcript,cli}.ts` 已存在且相对旧基线零差异 | **不新建**；judge 漂移仍排在 C-1c 之后 | `git diff --name-only 08b0086f..2eac9f51 -- services/pi-runtime/src/eval` 为空 |
+
+### E.1 复核基准与可复现命令（只读）
+
+| 项 | 本轮权威值 | 命令 / 途径 |
+|---|---|---|
+| 真实 master | `2eac9f51`（#1051，12-02T10:47:48Z） | `gh api repos/sev7n4/pi-lnk/commits/master`；`git fetch origin master && git log -1 origin/master` |
+| 生产部署单元 | Nest `lnkpi-api:2eac9f5138f…`；K3s `127.0.0.1:5000/pi-runtime:ce877265`（`build_info=ce877265`、`/healthz version=ce877265`、`uptime 83568.9s`） | `ssh deploy-cvm 'docker ps'` / `kubectl get deploy -n pi-lnk-runtime -o jsonpath=...image` / `curl --noproxy '*' http://127.0.0.1:30100/metrics` |
+| runtime 落后是否漏部署 | `git diff --stat ce877265..2eac9f51` 共 9 文件，全为 `.github/workflows/ci.yml`、`docs/ops`、`scripts/*` ⇒ **零 runtime / skills 差异**，非漏部署 | 同上 git 命令；与 D.6 的 `b19dc038` 判据同形 |
+| skills / Gate | master `skills/` 共 **12** 份 `SKILL.md`（新增 `video-timeline-editing`）；编号 Gate **31 → 32**（`drama-motion-video` 新增 Gate 0），`drama-qc-review` 新增 **L0 引用槽位契约**（机器硬门映射，非新判定器实现） | `git ls-tree -r --name-only 2eac9f51 skills/`；`git grep -n -E '^- \*\*Gate [0-9]' 2eac9f51 -- skills/drama-*` |
+| 工具数 | `ALWAYS_ON_TOOL_NAMES` **44**（旧 39）；源码扫描注册 **63**（旧 54），延迟 **19**；新增 preset / voice / timeline 工具 | `git show 2eac9f51:services/pi-runtime/src/tools/tiering.ts`；`scripts/verify-tool-tiering.ts:88–97` 同口径 |
+| hook | 注册 **8/11 类**（新增 `before_run`，`plan-gate-wiring.ts:233`）、17 注册点；`transform_context` 增一个 listener（畸形 toolCall 清洗）；`before_drive` / `after_response` / `before_navigation` 仍零 | `git grep -n -E 'hooks\.on\(' 2eac9f51 -- services/pi-runtime/src`（排除测试） |
+| 入口一致性缺陷 | `/healthz` 返回 `"pi":"0.85.1 (vendored…)"`，而 vendor / deps / `architecture.md` 均为 **0.99.2**；`app.ts:95` 是硬编码字符串 | `curl .../healthz` + `git show 2eac9f51:services/pi-runtime/src/app.ts | sed -n '90,98p'`；**不可用 `pi` 字段作版本锚**，只用 `version` + 镜像 tag |
+| 生产验收指标 | `pi_runtime_acceptance_total{outcome="declared"} 1`；`acceptance_kind_total` 仅 `# TYPE` 行 | `curl .../metrics | grep -E '^pi_runtime_acceptance'` |
+| 生产门禁指标 | `propose_gate_blocked{kind="latch"} 29`；`propose_outcome`：`invalid_ref_slots 4`、`missing_object_slot_section 3`、`invalid_prompt_preset 2`、`missing_prompt_preset_marker 2`、`answered 14`、`auto_approved 47`、`timeout 5`；`plan_decisions{decision="execute"} 1`；`plan_gate_blocked` 本窗口零数据行 | 同上 `grep -E '^pi_runtime_(propose_|plan_)'` |
+| 创作域指标面 | `grep -Ei 'quality|consist|passport|axis|identity|storyboard|stale|lineage'` 仍**只命中** `skill_loads_total{skill="drama-storyboard"} 1`；已知词反向对照命中 ⇒ 排除 fake-0 | 同 C.3 命令 |
+| 生产数据面 | `GenerationRecord 7064`（`completed 5263 / failed 1432 / fallback_pending 368 / processing 1`，非 completed ≈ **25.5%**）；`Shot 14`（`axisSide/screenDirection/shotSize/durationMs/pinnedAssetId` **全为 NULL**）；`Story 6`（`contentHash/lockedAt` **全为 NULL**）；`Material 7`、`UserAsset 167` | `ssh deploy-cvm 'docker cp lnkpi-api:/app/apps/server/data/lnkpi.db /tmp/x.db'` → `sqlite3 'file:/tmp/x.db?mode=ro' …` |
+| 12-02 文档落位 | 工作树显示 `??` 的两份 12-02 spec 在 master **真实存在**（`gh api contents/...?ref=2eac9f51` 均 200）；其中 `video-text-ref-verbatim-design.md` 工作树比 master 多 1 行本地增量 | `gh api` 存在性判定 + `diff -u`；提示工作树 HEAD 落后，不是「master 没有」 |
+
+### E.2 逐条裁决：上一版断言在最新代码下的状态
+
+| # | 断言（出处） | 本轮 verdict | 权威修正值 / 处置 |
+|---|---|---|---|
+| 1 | master `ac61f4cd` / `08b0086f`、生产 `1010f1fd`/`b19dc038`（§4.4 / D.6） | **已过期** | master `2eac9f51`；生产 Nest `2eac9f51`、K3s `ce877265`。runtime 落后 1 提交且零 runtime/skills 差异，非漏部署 |
+| 2 | 9 份 SKILL.md / 31 条 Gate（§3.2、§5.1）/ 11 份（C.2 #3） | **已过期** | 12 份 SKILL.md、32 条编号 Gate + `drama-qc-review` L0；Gate 仍是自然语言 SOP，机器断言在 `videoPromptSlotContract.ts` / `videoPromptPresetContract.ts` |
+| 3 | 常驻 39 / 注册 57 / 延迟 18（C.3 / C.5） | **已过期** | 44 / 63 / 19；按第一原则不因工具数增长新建能力，新增工具均复用既有门面 |
+| 4 | 7/11 hook、`appendCustomEntry` 零消费（§5.2 / C.5） | **已过期** | 8/11（+`before_run`）；`lnkpi.task` 自 #912 已写入（D.6 基准即已消费），`EntryProjector` 仍明确不注册 |
+| 5 | `pi_runtime_acceptance_total` 只有 `# TYPE`、零声明（§3.4 / C.8 / D.6） | **已被生产事实推翻** | `{outcome="declared"} 1`；`acceptance_kind_total` 仍零数据行 ⇒ **C-2c 四 gate 仍不得判达标**，D-0「观测先行」方向不变，但「声明率零」的根因描述需改为「声明稀疏、kind 未采样」 |
+| 6 | `plan_gate_blocked` 由零变有（C.8 #3）/ timeout 11 无 execute（§4.2-3） | **counter 时点变化** | 本窗口 `plan_gate_blocked` 零数据行、`plan_decisions{decision="execute"} 1`；不可写成恒真，仍按 §8「时点值」处理 |
+| 7 | 「零创作域质量门指标」「门是否触发未观测」（§4.2-2、C.3） | **需拆分修正** | 指标**命名面**仍零（无 quality/consist/passport 类）；但新 L0 硬门在生产 `propose_outcome` 有 **11 次真实拦截**（`invalid_ref_slots 4` / `missing_object_slot_section 3` / `invalid_prompt_preset 2` / `missing_prompt_preset_marker 2`）⇒ 「门零触发」不再成立，D-0 的观测对象应改为「既有拦截率的归因与高拦截镜头分布」 |
+| 8 | 三 oracle + stale 传播已实现、生产声明率零（D.5 / D.6） | **仍成立（前半）** | 五个核心文件 blob 与 `08b0086f` 完全一致；生产 `Shot` 14 行七列全 NULL、`Story` 6 行无 hash/lock ⇒ 数据面无写者的诚实 fail-closed 结论**继续成立**，不得据 schema 存在宣称门生效 |
+| 9 | L3 真缺口 = 资产身份/版本/血统、镜头表 schema、ref 权威等级、跨 skill 机器契约（§5.1 / §6） | **部分补齐** | 12-01/12-02 槽位 + preset 契约机器化了「视频 prompt ↔ 画布 ref ↔ 模板」链路（含 T 槽 verbatim 送达）；**未覆盖**资产 ID 写者、`Shot` framing/blocking、IP bible / 镜头表交接、L1–L4 人工审片 |
+| 10 | 硬拒唯一路径 = `rejectionResult()` → `after_tool` patch，禁抛错 / 禁 patch vendor（§5.3 / C.7） | **仍成立** | vendor `execution/tools.ts:148` 恒 `{isError:false}` 未变；`tool-rejection-flag.ts:37–56` 仍是唯一 `isError:true` patch 点；`before_tool` block 走 vendor `immediateError`，不属该通道 |
+| 11 | 版本三重一致（记忆锚：镜像 tag + `PI_RUNTIME_VERSION` + healthz `version`） | **新缺陷** | `version` 三重一致成立（`ce877265`），但 `/healthz` 的 `pi` 字段硬编码 `0.85.1` 与 vendor / deps / `architecture.md` 的 `0.99.2` 冲突；任何版本取证只读 `version` 字段，修 `app.ts:95` 另立小刀 |
+| 12 | 非 completed ≈25% 是首要观测缺口（§4.2-2） | **仍成立且略升** | 7064 条中非 completed 1801（≈25.5%）；`failed 1432` 较旧快照 +167；仍无 gate / quality 表与指标名 |
+| 13 | 路标 §19.5 冻结、D-1 闭环、不宣告 ALL_PASS（D.5 / D.6） | **仍成立** | 路标本体零 diff（仅 11-20 A-6 状态行）；D-1 计划与 spec 状态均标闭环；本附录仍不宣告 ALL_PASS |
+
+### E.3 剩余缺口（以 master 为准，按既有落点排）
+
+1. **数据面写者缺位（P0，归 D-1 既有立项，不新建刀）**：`assetId` / `derivedFrom` / `authority` / `pinnedVersion` / `Story.lock` / `Shot` 七列均只有 schema 与只读消费；`applyAssetToNode` 只写 `url/status/label`，`saveNodeToAssetLibrary` 写 `UserAsset` 但不回写节点。修法只能是服务端单一写者接线或重新锚定真实结构化数据面，禁止「造字段让门可判定」（D.1 三判据）。
+2. **D-0 / C-2c 观测未达**：`declared=1` 但 `acceptance_kind` 无数据行、无声明率 / 门覆盖率基线；G1–G4 仍按 C-2c spec 判未达，只做状态输入，不拍阈值。
+3. **镜头表 schema 与轴线断言**：`Shot` 有 `axisSide/screenDirection/shotSize` 但无生产写者，无 `framing/blocking`；`12-01-reference-slot-prompt-design.md:290` 明写不改镜头表字段 ⇒ 若要推进须另立立项 spec，不在本附录开新方向。
+4. **感知层与 judge 校准**：无跨图比对 / face embedding / VLM 抽样监控；`lip-sync` 未开始；`video-timeline.worker.ts` 的 ffprobe 是渲染防溢出，不是质检。judge 漂移仍需 human gold set + TPR/TNR，排在 C-1c 与 429 墙之后。
+5. **版本锚卫生**：`/healthz` 的 `pi` 字段与 vendor 版本冲突，属可单独立项的小修；在修好前不得把该字段当上游版本证据。
+6. **文档治理欠账**：master 的 `docs/README.md` 对 12-01 / 12-02 新增 spec 零登记（违反 `docs.md:26`），属既存状态；若入库本附录，按本文 §9 同步补登记并重跑索引，不手改 `INDEX.md`。
+
+### E.4 本轮处置与诚实边界
+
+- 本轮结论是**审视 / 裁决**，不是实施：未改产品代码、未新增表 / 工具 / 判据、未提交、未开 PR、未部署、未做端到端复测；用户其他任务的未提交改动未触碰。
+- 合法落位：本附录（本文既有的「只追加状态回填」序列 E）；后续细化仍按 §12 回到 C-2c / D-1 / C-1 / 12-01 / 12-02 各既有立项 spec，不写回冻结路标、不另写体系总纲。
+- 指标与 DB 数字绑定 `ce877265` 部署窗口与 `2026-12-03T10:31:49Z`，随下次部署 / 写入滚动，禁止写成恒真事实；本文与 D-1 spec 未宣告任何未闭环项 `ALL_PASS`。
+
+---
+
+## 附录 F · 2026-12-03 对抗性审核勘误（只追加，权威值以本附录为准）
+
+> **性质**：附录 E 作为 10:31:49Z 快照保留不改；本附录登记 11:50:21Z 复核发现的硬错误与根因修正。**不重开方向 / No-Go / 优先级**，正文与附录 A–E 历史快照不动。完整审核与根因型方案见 `docs/superpowers/specs/2026-12-03-creative-harness-evidence-failclosed-design.md`（本文只指向，不复制其设计）。
+
+| # | 附录 E 原文 | 权威修正值（master `ba4787b0` #1053，生产 `11:50:21Z`） | 证据 |
+|---|---|---|---|
+| 1 | 权威 master `2eac9f51` | **`ba4787b066dedb1ea505bee6b3044786ae65f44e`**（#1053，2026-12-03T11:01:11Z） | `gh api repos/sev7n4/pi-lnk/commits/master` |
+| 2 | 生产 Nest tag `2eac9f51` | tag 不稳定（11:26Z 曾为 `latest`、11:50Z 为 `ba4787b0`）⇒ **不得用 tag 反查 commit**，用 `/healthz` / `build_info` / 镜像 digest | `ssh deploy-cvm 'docker ps'` 两次快照 |
+| 3 | `git diff --stat ce877265..2eac9f51` 9 文件全为 CI/docs/scripts | 到 `ba4787b0` 为 **18 文件**，含 `packages/agent` / `packages/shared` 代码；**仍零 `services/pi-runtime/src` 与 `skills/` 差异**，runtime 停在 `ce877265` 非漏部署 | `git diff --stat ce877265..ba4787b0` |
+| 4 | 工具常驻 44 / 注册 63 / 延迟 19 | **常驻 44 / 注册 66 / 延迟 22**（`scripts/verify-tool-tiering.ts:88–97` 同口径） | `git show ba4787b0:services/pi-runtime/src/tools/tiering.ts` |
+| 5 | HookMap 8/11 已注册 | 17 注册点 / 8 类成立，但第 8 类 `before_compaction` 是 `hooks?.on?.(...)` 可选链，失败即未注册；口径须披露 | `git grep -n -E 'hooks(\?\.)?\.on\?\?\(' ba4787b0 -- services/pi-runtime/src` |
+| 6 | 新 L0 门「生产真实拦截 11 次」⇒ 高拦截镜头分布 | 11 = 四类 reason 的**被拒 propose 调用数**，无 shot/session 维度；不得推出内容缺陷数或镜头分布；分母须含 `aborted 2 / answered 14 / auto_approved 47 / timeout 5` | `propose_outcome_total` 原样行 + `metrics.ts:362–372` |
+| 7 | `declared=1` 时「声明稀疏、kind 未采样」是根因 | **根因是解析拒绝**：`todo.ts:175` 先计 `declared`、`:192` 解析成功才计 `kind`；且 `acceptance` 仅模型自填、`propose-plan` 不产出。`declared=1/kind=0` 是解析拒绝签名，补埋点不治本 | `todo.ts:173–193`、`propose-plan.ts:88–96` |
+| 8 | 「三 oracle 无写者」是根因 | 表征而非根因：真根因是 `asset-oracle.ts:20/37/55` 对空证据一律 `pass`；且 `contentHash/version/stale` 有写者（3/5 通道）、`Material.metadata` 有写者但 strict parser 拒收、事实在 `UserAsset.metadata` 未投影 | `asset-oracle.ts`、`assetContract.ts:52–60`、`material.service.ts:1323–1345` |
+| 9 | 「无人写而人人可写」（隐含） | 确认：`SERVER_OWNED_ASSET_FIELDS` 与 `CLIENT_FORBIDDEN_NODE_DATA_KEYS` 均不含 `assetId/pinnedVersion/derivedFrom`，属写权限缺口，非字段缺失 | `agent-canvas-tools.service.ts:188–206`、`sessions-canvas-patch.ts:32–44` |
+
+**处置**：E.3 中「P0 观测先行」若被理解为「先加声明率 / 拦截分布指标」，按本文附录 F #7/#8 与根因型方案规格 §4-A 裁决**驳回**；正确顺序 = 空证据 fail-closed → 既有写点投影 → 单一写者 ratchet → acceptance 派生。F 不宣告任何未闭环项 `ALL_PASS`。

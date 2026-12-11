@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Req, UseGuards } from '@nestjs/common'
+import { Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common'
 import type { Request } from 'express'
 import { AuthGuard } from '../auth/auth.guard'
 import { AgentInternalGuard } from '../agent/agent-internal.guard'
@@ -13,8 +13,11 @@ export class ConnectorController {
   constructor(private readonly service: ConnectorService) {}
 
   @Get()
-  list(@Req() req: AuthedRequest) {
-    return this.service.listForUser(req.user.sub)
+  // #1046：grant/revoke 是 (user, session, connector) 三元组，状态查询支持会话级过滤——
+  // 前端面板带 sessionId 时状态与操作同维度（否则其它会话的 grant 污染本会话展示）；
+  // 不带时保持用户级聚合（向后兼容）。
+  list(@Req() req: AuthedRequest, @Query('sessionId') sessionId?: string) {
+    return this.service.listForUser(req.user.sub, sessionId || undefined)
   }
 
   @Post(':id/grant')

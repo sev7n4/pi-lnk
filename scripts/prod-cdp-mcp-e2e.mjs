@@ -58,7 +58,7 @@ function readConfig(env) {
     pollLimitMs: num('LNKPI_POLL_LIMIT_MS', 240000),
     probeText:
       env.LNKPI_PROBE_TEXT ??
-      '请严格执行以下三步，不要发文字询问，直接按顺序做：1) 调用 tool_search 工具，关键词 filesystem，找出 mcp__filesystem-demo__ 开头的工具；2) 从结果中选 mcp__filesystem-demo__list_directory，path 参数传 "." 并发起调用（平台可能弹出确认卡，等待用户在卡片上批准即可，不要取消）；3) 把工具返回的目录内容写进最终回复。',
+      '请严格执行以下四步，不要发文字询问，直接按顺序做：1) 调用 tool_search 工具，关键词 filesystem，找出 mcp__filesystem-demo__ 开头的工具；2) 调用 mcp__filesystem-demo__list_allowed_directories 查询允许访问的目录范围（平台可能弹出确认卡，等待用户在卡片上批准即可，不要取消）；3) 用第 2 步返回的真实根路径调用 mcp__filesystem-demo__list_directory 列出该目录内容；4) 把第 2、3 步的工具返回写进最终回复。',
   }
 }
 
@@ -286,7 +286,27 @@ async function runConversation(cdp, cfg, token) {
   const before = asList(await listMsgs()) || []
   const beforeIds = new Set(before.map((x) => x.id))
 
-  const typed = await cdp.evalJs(`(() => {
+  const typed = await (async () => {
+    // 移动端 composer 默认收起为 bare-bar（peek 态）：textarea 0×0 隐藏、无可见发送键——
+    // 必须先点开 bare-bar 展开 composer，才能输入与发送（2026-11-30 移动轮实证）。
+    // 另：面板流程切到了「发现」tab——chat composer 只在「对话」tab 渲染，先切回。
+    if (cfg.mode === 'mobile') {
+      await cdp.evalJs(`(() => {
+        const items = [...document.querySelectorAll('nav.mobile-tab-bar .tab-item')];
+        const chat = items.find((x) => /对话/.test(x.innerText || ''));
+        if (chat) { chat.click(); return 'CHAT_TAB'; }
+        return 'NO_TAB_BAR';
+      })()`)
+      await sleep(1200)
+      const expanded = await cdp.evalJs(`(() => {
+        const bar = document.querySelector('[data-testid="composer-bare-bar"]');
+        if (bar && bar.getBoundingClientRect().height > 0) { bar.click(); return 'EXPANDED'; }
+        return 'ALREADY_OPEN';
+      })()`)
+      await sleep(1200)
+      if (expanded !== 'EXPANDED' && expanded !== 'ALREADY_OPEN') return 'NO_COMPOSER_' + expanded
+    }
+    return await cdp.evalJs(`(() => {
     const ta = document.querySelector('textarea.mention-input-field');
     if (!ta) return 'NO_TEXTAREA';
     ta.focus();
@@ -295,21 +315,31 @@ async function runConversation(cdp, cfg, token) {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     return 'TYPED';
   })()`)
+  })()
   add('T1_typed', ok(typed === 'TYPED'), typed)
   if (typed !== 'TYPED') return checks
-  await sleep(900)
-  await cdp.evalJs(`(() => {
+  const clickSend = `(() => {
     const b = [...document.querySelectorAll('.dock-generate-btn')].find((x) => {
       const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0;
     });
     if (b) b.click();
     return b ? 'CLICKED' : 'NO_SEND';
-  })()`)
-  await sleep(1500)
-  const composerAfter = JSON.parse(await cdp.evalJs(`JSON.stringify({
-    v: (document.querySelector('textarea.mention-input-field')||{}).value || ''
-  })`))
-  add('T2_composer_cleared', ok(composerAfter.v.length === 0), 'len=' + composerAfter.v.length)
+  })()`
+  // 输入后先等 Vue 完成「input watch 展开 composer」再点击（移除该节奏曾致发送竞态失败）。
+  await sleep(900)
+  // 发送重试：以 composer 清空为准，最多 3 击（展开动画/渲染竞态偶发不受理）。
+  let lastSend = ''
+  let composerLen = -1
+  for (let i = 0; i < 3; i++) {
+    lastSend = await cdp.evalJs(clickSend)
+    await sleep(1800)
+    composerLen = JSON.parse(await cdp.evalJs(`JSON.stringify({
+      v: (document.querySelector('textarea.mention-input-field')||{}).value || ''
+    })`)).v.length
+    if (composerLen === 0) break
+    await sleep(800)
+  }
+  add('T2_composer_cleared', ok(composerLen === 0), `len=${composerLen} lastSend=${lastSend}`)
 
   // 等确认卡（approval=prompt ⇒ mcp 调用前必弹）
   const card = JSON.parse(await waitFor(cdp, `(() => {
@@ -324,24 +354,36 @@ async function runConversation(cdp, cfg, token) {
   await shot(cdp, cfg, 'confirm-card.png')
 
   // 点「确认执行（推荐）」→ 提交
+  // 注意：单题单选卡 pick 即自动提交（AskUserCard.pick 直 emit submit），.ask-nav-submit
+  // 仅多题卡存在——提交成功的判据 = 提交按钮点中 或 卡离开 pending（消失/翻终态）。
   await cdp.evalJs(`(() => {
     const chip = [...document.querySelectorAll('.ask-chip')].find((c) => /确认执行/.test(c.innerText || ''));
     if (chip) chip.click();
     return chip ? 'PICKED' : 'NO_CHIP';
   })()`)
-  await sleep(600)
-  const submitted = await cdp.evalJs(`(() => {
+  const submittedRaw = await waitFor(cdp, `(() => {
     const b = document.querySelector('.ask-nav-submit');
-    if (!b) return 'NO_SUBMIT';
-    b.click(); return 'SUBMITTED';
-  })()`)
-  add('T4_approved', ok(submitted === 'SUBMITTED'), submitted)
+    if (b) { b.click(); return JSON.stringify({ v: 'SUBMITTED' }); }
+    return JSON.stringify({ v: document.querySelector('.ask-user-card') ? 'PENDING' : 'AUTO_SUBMITTED' });
+  })()`, 12000)
+  let submitted = 'NO_SUBMIT'
+  try { submitted = JSON.parse(submittedRaw).v } catch {}
+  add('T4_approved', ok(submitted === 'SUBMITTED' || submitted === 'AUTO_SUBMITTED'), submitted)
 
-  // 等终态（新 assistant 消息）
+  // 等终态（新 assistant 消息）。轮询中顺带批准后续确认卡：多步工具链（先查允许目录
+  // 再列目录）每步 prompt 决策各弹一张卡，探针必须逐张批准——否则 120s 超时 denied
+  // （2026-11-30 PC 轮实证：list_allowed_directories 第二张卡无人批 ⇒ denied）。
   let finalNew = []
   const t0 = Date.now()
   while (Date.now() - t0 < cfg.pollLimitMs) {
     await sleep(4000)
+    const approveNew = await cdp.evalJs(`(() => {
+      const chip = [...document.querySelectorAll('.ask-chip')]
+        .find((c) => /确认执行/.test(c.innerText || '') && c.getBoundingClientRect().width > 0);
+      if (chip) { chip.click(); return 'APPROVED'; }
+      return 'NONE';
+    })()`)
+    if (approveNew === 'APPROVED') await sleep(800)
     const cur = asList(await listMsgs()) || []
     finalNew = cur.filter((x) => !beforeIds.has(x.id))
     if (finalNew.some((x) => x.role === 'assistant' && String(x.content || '').trim().length > 0)) break
@@ -404,17 +446,34 @@ async function runMode(cfg) {
     await shot(cdp, cfg, '01-page-loaded.png')
     const opened = await openConnectorSheet(cdp, cfg)
     if (opened.fail) { add('U1_sheet_open', 'FAIL', opened.fail); return { checks, cdp } }
-    const snap1 = await sheetSnapshot(cdp)
+    // 行渲染等待：store.load 是异步的，API 响应回来前 sheet 会先出 empty 态——
+    // empty 是「加载中」的中间态而非终态，不能提前返回（修 U2/U3/U5/X1 加载态误判）。
+    let snap1 = await sheetSnapshot(cdp)
+    for (let i = 0; i < 20 && snap1.present && snap1.rows.length === 0 && !snap1.hasError; i++) {
+      await sleep(500)
+      snap1 = await sheetSnapshot(cdp)
+    }
     const row = snap1.rows.find((r) => /filesystem/i.test(r.actionTestId) || /Filesystem/i.test(r.label))
+    // 起点状态复位：上轮 FATAL 可能留下未 revoke 的 grant（行显示「停用」）——
+    // 探针判据假设初始 available，先点 revoke 回到「启用」再走标准流程。
+    if (row && row.action === '停用') {
+      await cdp.evalJs(`document.querySelector('[data-testid="revoke-filesystem-demo"]')?.click()`)
+      await waitFor(cdp, `(() => {
+        const b = document.querySelector('[data-testid="grant-filesystem-demo"]');
+        return b && /启用/.test(b.innerText) ? 'true' : 'false';
+      })()`, 15000)
+      snap1 = await sheetSnapshot(cdp)
+    }
+    const fsRow = snap1.rows.find((r) => /filesystem/i.test(r.actionTestId) || /Filesystem/i.test(r.label)) || row
     add('U1_sheet_open', ok(snap1.present && snap1.inViewport), `w=${snap1.rect.w} h=${snap1.rect.h} inVp=${snap1.inViewport} pos=${JSON.stringify(snap1.rect)}`)
-    add('U2_row_content', ok(row && /Filesystem/.test(row.label) && row.desc.length > 0), row ? `label=${row.label} desc=${row.desc}` : 'no row')
-    add('U3_grant_state', ok(row?.actionTestId === 'grant-filesystem-demo' && row?.action === '启用'), row ? `action=${row.action}` : 'no row')
+    add('U2_row_content', ok(fsRow && /Filesystem/.test(fsRow.label) && fsRow.desc.length > 0), fsRow ? `label=${fsRow.label} desc=${fsRow.desc}` : 'no row')
+    add('U3_grant_state', ok(fsRow?.actionTestId === 'grant-filesystem-demo' && fsRow?.action === '启用'), fsRow ? `action=${fsRow.action}` : 'no row')
     add('U4_sheet_close_btn', ok(snap1.closeBtn), 'closeBtn=' + snap1.closeBtn)
     add('U5_no_error_onload', ok(!snap1.hasError && !snap1.hasEmpty), `err=${snap1.hasError} empty=${snap1.hasEmpty}`)
     await shot(cdp, cfg, '02-connector-sheet-available.png')
 
     // ⑥a UX：令牌取色（启用按钮非透明、标题实色、尺寸可点）
-    add('X1_token_accent_bg', ok(row && row.actionBg && !/rgba\(0, 0, 0, 0\)/.test(row.actionBg) && !/rgb\(255, 255, 255\)/.test(row.actionBg)), row?.actionBg ?? '-')
+    add('X1_token_accent_bg', ok(fsRow && fsRow.actionBg && !/rgba\(0, 0, 0, 0\)/.test(fsRow.actionBg) && !/rgb\(255, 255, 255\)/.test(fsRow.actionBg)), fsRow?.actionBg ?? '-')
     add('X2_title_solid_color', ok(snap1.titleColor && !/rgba/.test(snap1.titleColor)), snap1.titleColor)
     add('X3_title_font', ok(parseFloat(snap1.titleSize) >= 13), 'fontSize=' + snap1.titleSize)
 
@@ -452,9 +511,15 @@ async function runMode(cfg) {
     checks.push(...conv)
     await shot(cdp, cfg, '04-final-reply.png')
 
-    // ⑤ 审计取证
+    // ⑤ 审计取证（判据：有 approved+succeeded 的真实执行，且无 denied/timeout——
+    // denied/timeout 意味着确认卡未出现或无人批准 = 批准链路断裂；approved+rejected
+    // 是路径守卫的设计行为，不算失败）
     const audits = await auditEvidence(cfg)
-    const auditsOk = /AUDITS /.test(audits) && /"status":"succeeded"/.test(audits) && /"decision":"approved"/.test(audits)
+    const auditsOk =
+      /AUDITS /.test(audits) &&
+      /"status":"succeeded"/.test(audits) &&
+      /"decision":"approved"/.test(audits) &&
+      !/"decision":"(denied|timeout)"/.test(audits)
     add('A1_audit_succeeded', ok(auditsOk), audits.replace('AUDITS ', '').slice(0, 200))
 
     // ⑦ revoke（UI 停用 → 回流 available）

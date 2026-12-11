@@ -24,19 +24,22 @@ export const useConnectorStore = defineStore('connectors', () => {
     return Array.isArray(data) ? data : []
   }
 
-  async function load() {
-    const res = await api.get<unknown>('/connectors')
+  async function load(sessionId?: string) {
+    // 2026-11-30 生产实证（#1046）：grant/revoke 是 (user, session, connector) 三元组，
+    // 状态查询必须带 sessionId 会话级过滤——不带时服务端回退用户级聚合，其它会话的
+    // 陈旧 grant 会让本会话面板误显「停用」且 grant 按钮不渲染 ⇒ 新会话无法启用连接器。
+    const res = await api.get<unknown>(sessionId ? `/connectors?sessionId=${encodeURIComponent(sessionId)}` : '/connectors')
     items.value = unwrapList(res.data)
   }
 
   async function grant(id: string, sessionId: string) {
     await api.post(`/connectors/${id}/grant`, { sessionId })
-    await load()
+    await load(sessionId)
   }
 
   async function revoke(id: string, sessionId: string) {
     await api.delete(`/connectors/${id}/grant`, { data: { sessionId } })
-    await load()
+    await load(sessionId)
   }
 
   return { items, load, grant, revoke }
