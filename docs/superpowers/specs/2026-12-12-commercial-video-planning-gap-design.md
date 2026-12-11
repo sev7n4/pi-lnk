@@ -130,3 +130,47 @@ ls packages/shared/src/canvas/recipes/
 - **P0（题材边界）已落地**（#1112 → `05359e31`）：广告/UGC 明确不走短剧工序链 —— **它创造了本缺口（G3 悬空路由）**，本立项是它的补全，不是重复。
 - **P1-b（分镜表展示）已落地**：`beats[]` 的展示层（≥2 表 / =1 段 / 0 不渲染）**已就位** ⇒ 本立项产出的 `beats[]` 有现成的展示与收据投影，**零新增展示区**。
 - **A4b 执行器**已上线：策划产物一旦落成合法 `deliveryPlan`，即可走「一次确认 → 逐镜生成 → 收据」闭环，**零新执行通道**。
+
+---
+
+## 8. 实施与取证结果（2026-12-12，闭环）
+
+### 8.1 §6 顺序的三步已全部走完
+
+| 步 | 状态 | 落点 |
+|---|---|---|
+| ① 接线最小实现（只落 skill，零平台代码） | ✅ 已落地 | PR #1113 → `02437dd4`（已合并部署） |
+| ② 同批对齐「模型可见 schema ↔ `validateDeliveryPlan`」 | ✅ 同批落地 | `canvas-write.ts` 显式声明 `beats` 为 `string[]` + 骨架示例带 beats + 回归锁 + 变异自检 |
+| ③ 真机多轮触发率取证 | ✅ 已完成 | 见 §8.2 |
+
+### 8.2 G1（触发面窄）已闭环 —— 真机触发率
+
+**上线验证**（部署前 → 部署后）：`GET /skills` 12→**13**（含 `commercial-video-planning`）；`pi_runtime_skills_loaded` 12→13；`pi_runtime_prompt_skills_tokens` 2160→**2418**；`healthz.version` `05359e31`→`02437dd4`。
+
+**触发率真机取证**（生产真实 UI 路径，服务端事实判据，每样本一个全新会话）：
+
+| arm | 目标 skill | n | 指标通道 | 事件通道 | invalid |
+|---|---|---|---|---|---|
+| target（抖音带货视频需求） | `commercial-video-planning` | 4 | **4/4** | **4/4** | 0 |
+| control（短剧镜头需求） | `drama-motion-video` | 4 | **4/4** | **4/4** | 0 |
+
+- **对照组建在**：短剧需求稳定命中 `drama-motion-video`，且 `commercial-video-planning` 计数全程未增 ⇒ **题材互斥划界生效**，不是「什么请求都往新 skill 上引」。
+- **无 `unknown` 分量** ⇒ 模型没有猜错 skill 名。
+- ⭐ **n=4 是方向信号，不是概率结论**（n<12 纪律）；能下的结论是「**新 skill 的 description 已能稳定把商业/带货类真实用户请求路由到 `load_skill`**」。
+- 取证工具自身在该轮暴露了**测量窗口错位假阴性**（计数判新回复 + one-at-a-time 排队），已单独出缺陷单并修复：`2026-12-12-skill-trigger-probe-window-alignment-defect.md`（PR #1115）。
+
+### 8.3 G2/G3/G4 均已在真机链路上闭合
+
+真机事件链（服务端 `events.jsonl`）显示模型**按 skill 的规定顺序**执行：
+
+`load_skill{commercial-video-planning}`（本轮第一个工具调用）→ `list_generation_scenes{modality:"video"}`（**G4 的投放位真值**）→ `ask_user`（**USP 单一句式**，一次确认硬门）→ `create_nodes_batch`（**G3 的 5 镜分镜表落成画布节点**）→ `set_node_generation_params{guide_scene_id:"ecom_douyin", video_aspect:"9:16"}`（**投放位场景包真值**）→ `set_node_text`（**商品身份锁逐字复制 + `[0-5s]` 时间分段**）→ `propose_generation{delivery_plan.clips[].beats:[...]}`（**结构化交付计划**）。
+
+- ⭐ **`beats` 是字符串数组** ⇒ 第②步的 schema 对齐真实生效，**整链未落入 `needs_repair`**。
+- ⭐ **G2（挂错载体）已消解**：策划框架不再依赖 `commercial_storyboard` 那个「只在 Studio 可达」的 promptMode —— 新 skill 自带方法论判据 + 引用既有真值，**对话路径直接可用**。
+- 画布实证（真机截图）：策略节点写明「USP 单卖点『12小时保温』/ 受众通勤上班族 / 节奏模型 AIDA（≈30s，4-6 镜）/ 战役阶段 / 抖音 9:16」，并建 5 个 AIDA 镜节点（钩子→演示→场景→信任→CTA）⇒ **方法论完整落地**，不只是「加载了 skill」。
+
+### 8.4 后续（未做，等决策）
+
+- §4 的 ①–⑤ 已于 2026-12-12 拍板：①1 个 skill ②skill 内引用规则、零代码接线 ③**不做** canvas/recipes 模板 ④模型直出结构化 plan + `validateDeliveryPlan` 硬兜 ⑤必须真机取证（§8.2 已完成）。
+- 剩余可选项：样本量提升到 n≥12（仅当需要概率结论时）；扩到 `canvas/recipes` 模板（**当前无实证需求**，不做）。
+
