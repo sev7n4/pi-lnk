@@ -47,10 +47,26 @@ function parseCanvas(raw: string | null | undefined): CanvasLike {
 	}
 }
 
-function isRunningExecution(raw: unknown): raw is DeliveryExecution {
+/**
+ * ⭐ 活跃集合**成员资格**谓词：`running` 或 `needs_repair` 都算活跃。
+ *
+ * ⚠️ 为什么 `needs_repair` 也要留在集合里（缺陷单 2026-12-12 §11.2 缺口①）：
+ * 事务进入 `needs_repair` 后，若被移出活跃集合，就只能靠 `RECOVER_EVERY_TICKS=12`
+ * （12×5s = 60s）的周期扫描侥幸捞回 ⇒ 60s 内用户重试成功则恢复判定**根本不发生**。
+ * ⇒ `needs_repair` 事务常驻集合，由 5s tick 持续观察画布事实；
+ * 一旦用户重试成功（clip 转 completed），下一次 tick 即触发恢复判定。
+ *
+ * ⚠️ 这里只管「**是否被访问**」，**不管「是否可推进」**：
+ * 可推进资格仍只认 `running`（见 `decideRunnerStep`）⇒ 不放松任何执行语义。
+ */
+function isActiveExecution(raw: unknown): raw is DeliveryExecution {
 	if (!raw || typeof raw !== 'object') return false
 	const exec = raw as DeliveryExecution
-	return exec.state === 'running' && typeof exec.id === 'string' && Array.isArray(exec.steps)
+	return (
+		(exec.state === 'running' || exec.state === 'needs_repair') &&
+		typeof exec.id === 'string' &&
+		Array.isArray(exec.steps)
+	)
 }
 
 @Injectable()
@@ -58,7 +74,7 @@ export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
 	private timer: ReturnType<typeof setInterval> | undefined
 	private running = false
 	private tickCount = 0
-	/** sessionId → 该会话上处于 running 事务的锚节点 id 集合。 */
+	/** sessionId → 该会话上**活跃事务**（running 或 needs_repair）的锚节点 id 集合。 */
 	private readonly active = new Map<string, Set<string>>()
 
 	constructor(
@@ -102,7 +118,7 @@ export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
 		}
 	}
 
-	/** 有界恢复扫描：最近 2h 内更新的会话里找 running 事务并登记。 */
+	/** 有界恢复扫描：最近 2h 内更新的会话里找活跃事务（running / needs_repair）并登记。 */
 	async recover(now = new Date()): Promise<number> {
 		const cutoff = new Date(now.getTime() - RECOVER_LOOKBACK_MS)
 		const sessions = await this.prisma.session.findMany({
@@ -113,7 +129,7 @@ export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
 		for (const session of sessions) {
 			const canvas = parseCanvas(session.canvasData)
 			for (const node of canvas.nodes) {
-				if (isRunningExecution(node.data?.[DELIVERY_EXECUTION_KEY])) {
+				if (isActiveExecution(node.data?.[DELIVERY_EXECUTION_KEY])) {
 					this.register(session.id, node.id)
 					found++
 				}
@@ -149,14 +165,15 @@ export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
 					} catch (err) {
 						console.warn(`[delivery-runner] tick failed ${sessionId}/${nodeId}`, err)
 					}
-					// tick 后事务若已离开 running ⇒ 移出活跃集合（不永久占用）
+					// tick 后事务若已**终态**（completed）⇒ 移出活跃集合（不永久占用）
+				// ⚠️ `needs_repair` **不**移出（缺口①）：它需要被持续观察以触发恢复判定。
 					const current = await this.prisma.session.findUnique({
 						where: { id: sessionId },
 						select: { canvasData: true },
 					})
 					const canvas = parseCanvas(current?.canvasData)
 					const node = canvas.nodes.find((n) => n.id === nodeId)
-					if (node && !isRunningExecution(node.data?.[DELIVERY_EXECUTION_KEY])) {
+					if (node && !isActiveExecution(node.data?.[DELIVERY_EXECUTION_KEY])) {
 						this.unregister(sessionId, nodeId)
 					}
 				}

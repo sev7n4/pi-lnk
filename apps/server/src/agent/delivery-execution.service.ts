@@ -6,6 +6,7 @@ import {
 	deliveryExecutionPlanMatches,
 	deliveryPlanDigest,
 	failDeliveryExecution,
+	resumeDeliveryExecution,
 	startDeliveryExecution,
 	validateDeliveryPlan,
 	type DeliveryExecution,
@@ -236,5 +237,52 @@ export class DeliveryExecutionService {
 			{ onStaged: 'conflict' },
 		)
 		return result.outcome === 'applied'
+	}
+
+	/**
+	 * 恢复事务（`needs_repair` ⇒ `running`）。
+	 *
+	 * ⭐ 这是**唯一**把事务拉回 running 的写入口（`advance()` 不做这件事）。
+	 * 判定（能不能恢复）在 shared 纯函数 `decideRunnerResume`；
+	 * 本方法只负责「按判定执行 + 落盘 + 投影」。
+	 *
+	 * ⭐ **计划指纹守卫**（与 `advance()` 同源）：计划已被改写 ⇒ 不得恢复
+	 * （关键字段变更必须重新确认，FR-B3）⇒ 直接置 `needs_repair` 并返回失败。
+	 */
+	async resume(input: {
+		sessionId: string
+		userId: string
+		nodeId: string
+		key: DeliveryExecutionStepKey
+	}): Promise<{ ok: boolean; execution: DeliveryExecution | null; error?: string }> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const execution = this.readExecution(node)
+		if (!execution) return { ok: false, execution: null, error: 'no_execution' }
+		if (execution.state !== 'needs_repair') {
+			return { ok: false, execution, error: 'not_repairable' }
+		}
+
+		const plan = this.readPlan(node)
+		const digest = plan ? deliveryPlanDigest(plan) : null
+		if (!digest || !deliveryExecutionPlanMatches(execution, digest)) {
+			const failed = failDeliveryExecution(execution, input.key, '计划已变更，需重新确认', new Date().toISOString())
+			await this.writeExecution(input.sessionId, input.nodeId, failed)
+			this.emitProgress(input.sessionId, input.nodeId, failed)
+			return { ok: false, execution: failed, error: 'plan_changed' }
+		}
+
+		const resumed = resumeDeliveryExecution(execution, input.key, new Date().toISOString())
+		// ⭐ 未真正恢复（守卫拒绝）⇒ 不写盘、不投影（幂等）
+		if (resumed === execution) return { ok: false, execution, error: 'resume_rejected' }
+
+		const written = await this.writeExecution(input.sessionId, input.nodeId, resumed)
+		if (!written) return { ok: false, execution: null, error: 'canvas_write_failed' }
+
+		this.emitProgress(input.sessionId, input.nodeId, resumed)
+		return { ok: true, execution: resumed }
 	}
 }

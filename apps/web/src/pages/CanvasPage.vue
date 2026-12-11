@@ -234,6 +234,7 @@ import { useSelectedNodeEditor, type EditableFlowNode, EDITABLE_NODE_TYPES } fro
 import type { CanvasEdgeLike } from '@/composables/useUpstreamNodeContext'
 import { buildPollingFailurePatch, getRecordFailureMessage } from '@/utils/generationDiagnostic'
 import { resolveDismissFailurePatch, resolveHistoricalFailurePatch } from '@/utils/historicalFailure'
+import { resolveRetryIntent } from '@/utils/agentRetryIntent'
 
 const route = useRoute()
 const router = useRouter()
@@ -4819,6 +4820,15 @@ async function handleAgentGenerateNode(nodeId: string) {
     }
     const fresh = editorNode.value
     if (fresh) await generateForNode(fresh)
+    return
+  }
+  // ⚠️ 失败态「重试生成」（缺陷单 2026-12-12 · D2）：
+  // 此分支**原本不存在** ⇒ 失败态（按钮唯一该出现的场景）落进无分支的静默返回
+  // ⇒ 按钮 100% 无效且无任何提示（生产实证：连点 3 次无任何请求）。
+  // ⇒ 走**既有** `retryNodeGeneration`（与瓦片 / 检查器 / 历史面板同一条通路），
+  //    ⛔ 不新建重试通路（既有纪律：复用优先）。
+  if (resolveRetryIntent(data) === 'retry') {
+    retryNodeGeneration(nodeId)
     return
   }
 }

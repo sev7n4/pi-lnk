@@ -107,15 +107,19 @@ describe('register 加速通道', () => {
 })
 
 describe('recover 恢复扫描（进程重启自愈）', () => {
-	it('找到 running 事务并登记；completed/needs_repair 不登记', async () => {
+	it('找到 running 与 needs_repair 事务并登记；completed 不登记', async () => {
 		const { driver } = fakeDeps([
 			sessionWith('s1', 'v1', 'running'),
 			sessionWith('s2', 'v2', 'completed'),
 			sessionWith('s3', 'v3', 'needs_repair'),
 		])
 		const found = await driver.recover()
-		expect(found).toBe(1)
-		expect(driver.activeEntries()).toEqual([{ sessionId: 's1', nodeIds: ['v1'] }])
+		// ⭐ needs_repair 也登记（缺陷单缺口①）：否则恢复判定永远不会被访问
+		expect(found).toBe(2)
+		expect(driver.activeEntries()).toEqual([
+			{ sessionId: 's1', nodeIds: ['v1'] },
+			{ sessionId: 's3', nodeIds: ['v3'] },
+		])
 	})
 
 	it('有界扫描：截止时间之外的会话不进入集合', async () => {
@@ -132,7 +136,7 @@ describe('recover 恢复扫描（进程重启自愈）', () => {
 })
 
 describe('tickOnce 收敛与单飞', () => {
-	it('事务离开 running ⇒ 自动移出活跃集合', async () => {
+	it('事务完成（completed）⇒ 自动移出活跃集合', async () => {
 		const s = sessionWith('s1', 'v1', 'running')
 		const { driver, sessionStore } = fakeDeps([s])
 		driver.register('s1', 'v1')
@@ -141,6 +145,28 @@ describe('tickOnce 收敛与单飞', () => {
 		sessionStore.set('s1', completed)
 		await driver.tickOnce()
 		expect(driver.activeEntries()).toEqual([])
+	})
+
+	it('⚠️ AC-12：needs_repair 事务**不得**在 tick 后被移出活跃集合（缺口①）', async () => {
+		// ⭐ 这是缺陷单评审发现的阻断级缺口：
+		// 若 tick 后把 needs_repair 事务踢出活跃集合 ⇒ 它只能靠 12×5s=60s 的周期扫描
+		// 侥幸捞回 ⇒ 60s 内用户重试成功则续跑**根本不发生**。
+		const s = sessionWith('s1', 'v1', 'needs_repair')
+		const { driver, ticks } = fakeDeps([s])
+		driver.register('s1', 'v1')
+		await driver.tickOnce()
+		expect(driver.activeEntries()).toEqual([{ sessionId: 's1', nodeIds: ['v1'] }])
+		// 且下一轮 tick 仍会访问它（持续观察画布事实）
+		await driver.tickOnce()
+		expect(ticks.filter((t) => t.nodeId === 'v1')).toHaveLength(2)
+	})
+
+	it('needs_repair 事务在 tick 后仍被访问（恢复判定的输入来源）', async () => {
+		const s = sessionWith('s1', 'v1', 'needs_repair')
+		const { driver, ticks } = fakeDeps([s])
+		driver.register('s1', 'v1')
+		await driver.tickOnce()
+		expect(ticks).toContainEqual({ sessionId: 's1', userId: 'u1', nodeId: 'v1' })
 	})
 
 	it('单飞：并发 tickOnce 不重叠（第二个直接返回）', async () => {
