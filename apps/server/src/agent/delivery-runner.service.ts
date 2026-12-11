@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import {
+	decideRunnerResume,
 	decideRunnerStep,
 	deliveryPlanDigest,
 	exportWritebackOps,
@@ -228,13 +229,19 @@ export class DeliveryRunnerService {
 		}
 	}
 
-	/** 一个 tick：读 SSOT → 决策 → 执行/推进。 */
+	/**
+	 * 一个 tick：读 SSOT → 决策 → 执行/推进。
+	 *
+	 * ⭐ 恢复判定在 `state !== 'running'` 短路**之前**（缺陷单 2026-12-12 §6.2）：
+	 * `needs_repair` 事务必须先尝试恢复（失败原因已被外部消除 ⇒ 复活），
+	 * 否则它永远不会被推进（短路点 ①②③）。
+	 */
 	async tick(input: { sessionId: string; userId: string; nodeId: string }): Promise<RunnerTickResult> {
 		const canvas = await this.ownedCanvas(input.sessionId, input.userId)
 		const anchor = canvas.nodes.find((n) => n.id === input.nodeId)
 		if (!anchor) throw new NotFoundException('节点不存在')
 		const exec = this.readExecution(anchor)
-		if (!exec || exec.state !== 'running') return { ok: true, decision: { kind: 'noop' } }
+		if (!exec) return { ok: true, decision: { kind: 'noop' } }
 
 		const plan = this.readPlan(anchor)
 		if (!plan) return { ok: false, decision: { kind: 'noop' }, error: 'missing_delivery_plan' }
@@ -246,6 +253,54 @@ export class DeliveryRunnerService {
 
 		const nodeStatuses: Record<string, string> = {}
 		for (const node of canvas.nodes) nodeStatuses[node.id] = String(node.data?.status ?? '')
+
+		// ⭐ 恢复判定（needs_repair ⇒ running）。判定是纯函数，恢复不派发任何生成。
+		if (exec.state === 'needs_repair') {
+			const resumeDecision = decideRunnerResume({
+				plan,
+				execution: exec,
+				nodeStatuses,
+				currentPlanDigest: deliveryPlanDigest(plan),
+			})
+			if (resumeDecision.kind !== 'resume') {
+				return { ok: true, decision: { kind: 'noop' } }
+			}
+			const resumed = await this.execution.resume({ ...input, key: 'generate' })
+			if (!resumed.ok || !resumed.execution) {
+				return { ok: false, decision: { kind: 'noop' }, error: resumed.error ?? 'resume_failed' }
+			}
+			// 恢复成功 ⇒ 用恢复后的事务继续本轮推进（generate 步会判定 done ⇒ 继续 timeline）
+			const decision = decideRunnerStep({
+				plan,
+				execution: resumed.execution,
+				nodeStatuses,
+				draft: await this.readDraftView(input, resumed.execution.draftNodeId),
+				authorizedNodeIds: deliveryPlanScope(plan),
+			})
+			if (decision.kind === 'advance') {
+				await this.execution.advance({
+					...input,
+					key: decision.step,
+					status: decision.status,
+					detail: decision.detail,
+				})
+			} else if (decision.kind === 'dispatch') {
+				try {
+					await this.dispatch(input, plan, resumed.execution, decision)
+				} catch (err) {
+					await this.execution.advance({
+						...input,
+						key: decision.step,
+						status: 'failed',
+						detail: `派发异常:${(err as Error).message}`,
+					})
+					return { ok: false, decision, error: (err as Error).message }
+				}
+			}
+			return { ok: true, decision }
+		}
+
+		if (exec.state !== 'running') return { ok: true, decision: { kind: 'noop' } }
 
 		const decision = decideRunnerStep({
 			plan,

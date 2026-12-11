@@ -143,6 +143,10 @@ export function completeDeliveryExecution(exec: DeliveryExecution, now?: string)
  * 任一步失败 ⇒ `needs_repair`。
  *
  * ⚠️ **不重试、不降级**（归交付物 3）。此处只置态并记事实。
+ *
+ * ⚠️ **恢复计数必须留存**：再次失败时 `detail` 会被新原因覆盖，
+ * 若连同 `resume#N` 一起抹掉 ⇒ 恢复次数上界（R5）失效 ⇒ 可能无限恢复循环。
+ * ⇒ 这里把上一轮的 `resume#N` 标记**合并**进新 detail（不动失败原因本身）。
  */
 export function failDeliveryExecution(
 	exec: DeliveryExecution,
@@ -153,8 +157,14 @@ export function failDeliveryExecution(
 	const idx = exec.steps.findIndex((s) => s.key === key)
 	const steps = exec.steps.slice()
 	if (idx >= 0) {
+		const previous = exec.steps[idx].detail ?? ''
+		const marker = /resume#\d+/.exec(previous)
+		const merged =
+			marker && !(detail ?? '').includes(marker[0])
+				? `${detail ?? ''} ${marker[0]}`.trim()
+				: detail
 		const next: DeliveryExecutionStep = { key, status: 'failed' }
-		if (detail !== undefined) next.detail = detail
+		if (merged !== undefined) next.detail = merged
 		steps[idx] = next
 	}
 	return { ...exec, state: 'needs_repair', steps, updatedAt: now ?? exec.updatedAt }
@@ -167,4 +177,52 @@ export function failDeliveryExecution(
  */
 export function deliveryExecutionPlanMatches(exec: DeliveryExecution, currentDigest: string): boolean {
 	return exec.planDigest === currentDigest
+}
+
+/**
+ * ⭐⭐ **恢复转移：本模块唯一打破步骤单调性的入口**（缺陷单 2026-12-12 §6.2 / A1）。
+ *
+ * ⚠️⚠️ 为什么它必须存在：
+ * `advanceDeliveryExecution` 的单调性（`pending → running → done|failed`）是**正确性基石**
+ * ——它保证「已完成的步骤不会被回退」「失败不会被静默抹平」。
+ * 但 `needs_repair` 事务在**失败原因已被外部消除**（用户重试成功）后需要复活，
+ * 而 `advance()` 无法把 `failed` 步改回 ⇒ 必须有一个**显式**的例外入口。
+ *
+ * ⭐ 这个例外的**唯一**守卫（全部在此函数内，不散落）：
+ * 1. 事务必须处于 `needs_repair`（⇒ 幂等：已 running 的事务不再恢复）；
+ * 2. 目标步必须存在且当前为 `failed`（⇒ 已 done/pending 的步拒绝）；
+ * 3. 恢复次数必须未达上界（⇒ 防无限恢复循环，由调用方的判定层保证）。
+ *
+ * ⭐ 恢复后该步被重置为 **`pending`**（不是 `running`）：
+ * `decideRunnerStep` 会取第一个 `pending`/`running` 的步 ⇒ 置 pending 后由**既有逻辑**
+ * 重新判定该步（此时全部 clip 已 completed ⇒ 直接判 done，**不派发生成**）。
+ * 若置为 `running` ⇒ 一旦判定条件有偏差就可能派发出新的付费生成（越界）。
+ *
+ * ⚠️ **零新字段**：恢复事实写在**既有** `DeliveryExecutionStep.detail` 字段里
+ * （`resume#N` 固定前缀）⇒ 不新增字段、不做 migration。
+ */
+export function resumeDeliveryExecution(
+	exec: DeliveryExecution,
+	key: DeliveryExecutionStepKey,
+	now?: string,
+): DeliveryExecution {
+	// 守卫 1：只恢复 needs_repair 事务
+	if (exec.state !== 'needs_repair') return exec
+	const idx = exec.steps.findIndex((s) => s.key === key)
+	// 守卫 2：目标步必须存在且为 failed（已 done/pending 的步拒绝 ⇒ 不打回已完成）
+	if (idx < 0) return exec
+	const current = exec.steps[idx]
+	if (current.status !== 'failed') return exec
+
+	const stamp = now ?? exec.updatedAt
+	const steps = exec.steps.slice()
+	const priorDetail = current.detail ?? ''
+	// 恢复次数：写在既有 detail 字段（格式固定，禁自由文本猜测）
+	const prevMatch = /resume#(\d+)/.exec(priorDetail)
+	const count = (prevMatch ? Number.parseInt(prevMatch[1], 10) : 0) + 1
+	const reason = priorDetail.includes('resume#')
+		? priorDetail.replace(/resume#\d+/, `resume#${count}`)
+		: `${priorDetail ? `${priorDetail} ` : ''}resume#${count}`
+	steps[idx] = { key, status: 'pending', detail: reason }
+	return { ...exec, state: 'running', steps, updatedAt: stamp }
 }
