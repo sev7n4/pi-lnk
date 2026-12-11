@@ -53,6 +53,12 @@ export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
   'assetId',
   'pinnedVersion',
   'derivedFrom',
+  // 交付执行事务与交付计划由服务端单一写者持有（A4b delivery-execution.service /
+  // agent-canvas-tools 写侧校验）。前端不认识 deliveryExecution，回拉/PATCH 循环的
+  // 「有→无⇒null」会抹掉服务端 running 事务 ⇒ 一次确认自动成片链断裂（2026-12-11
+  // 生产真机复现）。二者一律客户端禁写（与服务端名单 ratchet）。
+  'deliveryExecution',
+  'deliveryPlan',
 ])
 
 interface DiffNode {

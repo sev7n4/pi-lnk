@@ -45,6 +45,12 @@ export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
   'assetId',
   'pinnedVersion',
   'derivedFrom',
+  // A4b 交付执行事务 / 交付计划：服务端单一写者（delivery-execution.service 与
+  // agent-canvas-tools 写侧校验后落库）。客户端回拉/PATCH 的「有→无⇒null」会把
+  // running 事务抹成 null，执行器从此读不到事务 ⇒ 一次确认自动成片链断裂
+  // （2026-12-11 生产真机复现）。与 apps/web/src/utils/canvasDiff.ts 逐字一致。
+  'deliveryExecution',
+  'deliveryPlan',
 ])
 
 /** plain object 判定（侧车 op 载荷校验用；null/数组/标量均非）。 */
