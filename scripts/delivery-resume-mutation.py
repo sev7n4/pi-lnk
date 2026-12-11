@@ -27,8 +27,8 @@ MUTATIONS = [
         "M1",
         "R2「全部 clip completed」改成「任一 completed」⇒ AC-3 必须转红（可变量传导锁）",
         RUNNER,
-        "return ids.every((id) => nodeStatuses[id] === GENERATE_TERMINAL_SUCCESS)",
-        "return ids.some((id) => nodeStatuses[id] === GENERATE_TERMINAL_SUCCESS)",
+        "return ids.every((id) => nodeStatuses[id as string] === GENERATE_TERMINAL_SUCCESS)",
+        "return ids.some((id) => nodeStatuses[id as string] === GENERATE_TERMINAL_SUCCESS)",
         "AC-3",
     ),
     (
@@ -67,8 +67,8 @@ MUTATIONS = [
         "M6",
         "恢复次数解析恒为 0（计数失效）⇒ 恢复次数留存用例必须转红",
         RUNNER,
-        "const n = Number.parseInt(raw, 10)\n\t\tif (Number.isInteger(n) && n >= 0) return n",
-        "const n = 0\n\t\tif (Number.isInteger(n) && n >= 0) return n",
+        "const n = Number.parseInt(raw, 10)",
+        "const n = 0",
         "恢复次数",
     ),
     (
