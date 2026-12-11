@@ -122,7 +122,7 @@ pi-lnk/
 │   └── pi-runtime/      # @pi-lnk/pi-runtime —— agent 运行时（fastify，承载 vendored pi）
 ├── charts/pi-lnk-runtime/   # Helm chart（K3s 部署：deployment/service/ingress/hpa/netpol/pvc）
 ├── vendor/earendil-works/pi/ # pi 只读镜像（纪律见其 VENDORED.md，禁止业务 patch）
-├── skills/              # 业务 skill 资产（drama-* 7 个 + ecommerce-product-photo）
+├── skills/              # 业务 skill 资产（共 13 个：drama-* 7 + ecommerce-product-photo + commercial-video-planning + 通用工具类 4）
 ├── prompt-registry/     # 提示词规则资产（rules/*.md + MANIFEST.yaml），进 api 镜像
 ├── deploy/              # 部署脚本（cvm-recover.sh / deploy-remote-build.sh 等）
 ├── docs/                # 见下方 docs 子目录
@@ -144,7 +144,7 @@ pi-lnk/
 > 2026-10-03 清理：删除 `mockups/`、`diagnostics/`、`archive/`（代码引用均为 0，内容为
 > 已完成的阶段性产物）；**`adr/` 当天删除、同日恢复**并补录 8 份 ADR —— 详见 `docs/README.md`。
 
-**`skills/` 现有清单**：`drama-audio-design`、`drama-character-design`、`drama-motion-video`、`drama-qc-review`、`drama-scene-worldview`、`drama-script-writing`、`drama-storyboard`、`ecommerce-product-photo`
+**`skills/` 现有清单**（共 13 个）：`commercial-video-planning`、`drama-audio-design`、`drama-character-design`、`drama-motion-video`、`drama-qc-review`、`drama-scene-worldview`、`drama-script-writing`、`drama-storyboard`、`ecommerce-product-photo`、`html-craft`、`research-delegate`、`task-decomposition`、`video-timeline-editing`
 —— 新增 skill 时同步更新此清单，并注意 `prompt-lint.ts` 会对 skill 做格式门禁。
 
 > ⚠️ **包名不统一，但影响面很小**：多数是 `@lnkpi/*`，而 `services/pi-runtime` 与 `packages/pi-poc` 是 `@pi-lnk/*`。

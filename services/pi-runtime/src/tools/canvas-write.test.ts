@@ -1979,6 +1979,30 @@ describe("canvas-write: propose_generation 交付计划透传（A4a）", () => {
 		assert.match(desc, /不推导|不新建/);
 	});
 
+	it("schema：delivery_plan 描述必须写清 clips[].beats 是字符串数组（模型写对象数组会被整链 needs_repair）", () => {
+		const { client } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		const tool = findTool(tools, "propose_generation");
+		const props = (tool.parameters as { properties: Record<string, { description?: string }> }).properties;
+		const desc = props.delivery_plan?.description ?? "";
+		// ① 描述里必须显式声明 beats 的元素类型——此前只写 "beats?"，模型看不到类型，
+		//    会写成 [{start,end,...}] 对象数组 ⇒ 服务端 validateDeliveryPlan 判 bad_beats ⇒ 整链 needs_repair。
+		assert.match(desc, /beats\?\(beat 分段文本数组 string\[\]/);
+		assert.match(desc, /每项必须是一个字符串/);
+		// ② 最小骨架里的 beats 必须逐项是字符串（照抄即可被校验器接受）。
+		const skeletonMatch = desc.match(/最小合法骨架（照抄再改值）：(\{.*\})。/s);
+		assert.ok(skeletonMatch, "描述里应能提取最小合法骨架 JSON");
+		const skeleton = JSON.parse(skeletonMatch![1]);
+		for (const clip of skeleton.clips) {
+			if (clip.beats === undefined) continue;
+			assert.ok(Array.isArray(clip.beats), `骨架 clip.beats 必须是数组，实际=${JSON.stringify(clip.beats)}`);
+			assert.ok(
+				clip.beats.every((b: unknown) => typeof b === "string"),
+				`骨架 clip.beats 每项必须是字符串，实际=${JSON.stringify(clip.beats)}`,
+			);
+		}
+	});
+
 	it("schema：delivery_plan 最小骨架的每个 clip 都带 nodeId（照抄即可被执行器消费）", () => {
 		const { client } = makeClient();
 		const tools = createCanvasWriteTools(client);
