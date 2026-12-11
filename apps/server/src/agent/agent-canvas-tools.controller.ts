@@ -1,4 +1,4 @@
-import { Body, Controller, Inject, Post, UseGuards } from '@nestjs/common'
+import { Body, Controller, Inject, Optional, Post, UseGuards } from '@nestjs/common'
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Length, Min, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
 import { TEXT_NODE_FORMATS, type VideoPromptPresetData } from '@lnkpi/shared'
@@ -10,6 +10,7 @@ import { CompositionService, type PreviewCompositionInput } from './composition.
 import { WorkflowRecipeService } from './workflow-recipe.service'
 import { AgentMemoryService, type AgentMemoryScope, type AgentMemoryScopeFilter } from './agent-memory.service'
 import { DeliveryExecutionService } from './delivery-execution.service'
+import { DeliveryRunnerDriver } from './delivery-runner.driver'
 
 // 被删历史（2026-10-17 prompt 节点下线，PR feat/prompt-node-decommission）：
 // UpsertPromptNodeDto（sessionId/userId/nodeId/prompt/content/position/stage）与
@@ -1360,6 +1361,12 @@ export class AgentCanvasToolsController {
     @Inject(AgentMemoryService) private readonly memory: AgentMemoryService,
     @Inject(CanvasService) private readonly canvasService: CanvasService,
     @Inject(DeliveryExecutionService) private readonly deliveryExecution: DeliveryExecutionService,
+    /**
+     * A4b-2：start 成功后登记活跃事务（加速通道）。
+     * ⚠️ 可选注入：driver 默认关闭（DELIVERY_RUNNER_ENABLED）⇒ 缺失时降级为
+     * 「只靠恢复扫描发现事务」，不影响 start 本身（权威通道仍在 driver 内）。
+     */
+    @Optional() @Inject(DeliveryRunnerDriver) private readonly deliveryRunner?: DeliveryRunnerDriver,
   ) {}
 
   // ── A4b：交付执行事务（服务端以计划驱动）──────────────────────────────
@@ -1369,6 +1376,14 @@ export class AgentCanvasToolsController {
   @Post('delivery-execution/start')
   async startDeliveryExecution(@Body() dto: DeliveryExecutionDto) {
     const data = await this.deliveryExecution.start(dto)
+    // 登记活跃事务（加速通道；失败不影响 start —— 恢复扫描是权威兜底）
+    if (data.ok && this.deliveryRunner) {
+      try {
+        this.deliveryRunner.register(dto.sessionId, dto.nodeId)
+      } catch {
+        /* 登记失败不炸 start */
+      }
+    }
     return { code: 0, message: 'ok', data }
   }
 

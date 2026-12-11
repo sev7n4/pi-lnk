@@ -1,7 +1,7 @@
 # A4b-2 交付执行器 · 实施计划
 
 日期：2026-12-11
-状态：计划（待用户评审；**阻塞于规格 §2.5 批量授权方案拍板**）
+状态：**已实施（2026-12-11）** —— R0 已拍板 X；R1–R7 已落地，R8/R9（测试/PR）见规格 §7
 规格：[交付执行器规格](../specs/2026-12-11-delivery-execution-runner-design.md)
 上游计划：[交付物 2 实施计划](./2026-12-10-one-confirm-video-chain.md) §2 阶段 A / A4
 
@@ -198,11 +198,12 @@ async tick(input: { sessionId: string; userId: string; nodeId: string }): Promis
 
 | 项 | 说明 |
 |---|---|
-| ⛔ **阻塞** | 规格 §2.5 批量授权方案未拍板 ⇒ R1 之后全部停摆 |
+| ✅ **R0 已拍板** | 方案 X（计划锚点授权）；Y 违背一次确认、Z 违反红线 |
 | ✅ **已排除** | 「gate 口径下沉 shared / 改 pi-runtime 依赖 / 改其 Dockerfile」⇒ **不需要**（§1.1 已核实否决：执行器不走 runtime gate） |
-| ⚠️ `trimOps` 形状 | 未核实 ⇒ R3 前必须回代码确认 `TimelineOp` 定义 |
-| ⚠️ 恢复扫描成本 | `canvasData` 是 JSON blob ⇒ 有界扫描仍需实测；必要时改为「按 `updatedAt` 倒序 + 数量上限」 |
-| ⚠️ 授权范围越界 | `planScope` 必须**有界**（FR-B11）⇒ 范围外节点仍须自己 `pending_confirm` |
-| ⚠️ 真机验证 | 执行器涉及**真实扣费与渲染** ⇒ 生产取证需单独授权，且必须先在预发验证 |
+| ✅ `trimOps` 形状 | 已核实：`TimelineOp.trim` 是 snake_case ⇒ `timelineTrimOps()` 显式映射（禁自造） |
+| ⚠️ 恢复扫描成本 | 已用 `updatedAt >= now-2h` 有界扫描 + 内存注册表；生产规模仍建议实测 |
+| ✅ 授权范围越界 | `planScope` 有界（FR-B11）⇒ 三层防御 + R1(A1)/R2(B14) 变异检出 |
+| ⚠️ 真机验证 | **driver 默认关闭**（`DELIVERY_RUNNER_ENABLED` opt-in）⇒ 不授权就不扣费；取证用 `tickOnce()` 显式驱动 |
 | ⚠️ A5 预检 | 未接 ⇒ 执行前无预检闸门 |
 | ⚠️ A4c | 未接 ⇒ `needs_repair` 无用户可选修复项 |
+| ⚠️ P2 余额前置 | 未接（不在 R1–R9；估价口径 `pricing.quote` 需单独设计，`plan.budget` 模型自报禁信） |

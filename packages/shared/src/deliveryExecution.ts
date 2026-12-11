@@ -41,6 +41,13 @@ export interface DeliveryExecution {
 	planDigest: string
 	state: DeliveryExecutionState
 	steps: DeliveryExecutionStep[]
+	/**
+	 * A4b-2：`timeline` 步产出的草稿节点 id（后续 trim/render 步的锚点）。
+	 *
+	 * ⚠️ 草稿 id 是 `VideoTimelineService.create` 在运行时生成的 `vt_<uuid>`
+	 * ⇒ 计划里不可能预置 ⇒ 只能在事务里记事实（禁造数）。
+	 */
+	draftNodeId?: string
 	createdAt: string
 	updatedAt: string
 }

@@ -1,7 +1,7 @@
 # A4b-2 交付执行器（计划驱动的自动推进）· 规格
 
 日期：2026-12-11
-状态：设计（待用户评审）
+状态：**已实施（2026-12-11，方案 X 已拍板）** —— 见 §7 实施落地记录
 上游：[A4b 执行事务规格](./2026-12-11-delivery-execution-transaction-design.md) §2.7 / §2.8
 父计划：[交付物 2 实施计划](../plans/2026-12-10-one-confirm-video-chain.md) §2 阶段 A / A4
 已落地：A4a（计划产出方）· A4b-1（事务状态机 + 进度投影，惰性）
@@ -315,13 +315,43 @@ tick 时「已有 queued/generating 的 render 记录 ⇒ 不重复调用 render
 
 ## 6. 未闭环项
 
-- ⚠️ **§2.5 批量授权方案需用户拍板**（X / Y / Z）⇒ 阻塞 §2.1 之后的实现。
-  （⭐ 2026-12-11 补核：X 的成本已从「跨包重构 + 改 pi-runtime Dockerfile」降级为
-  「Nest 侧显式判定 + 测试向量对齐」—— 见 §1.7。）
-- ⚠️ **「授权判定」与 runtime gate 的语义对齐**需用**同一组测试向量**钉住
-  （`pending_confirm` / `proposalKind` 词表两侧各一份；不消除漂移风险，但不新增漂移面）。
-- ⚠️ **`trimOps` 的形状**未核实 ⇒ 实施前必须回代码确认 `packages/shared/src/canvas/videoTimeline.ts`
-  的 `TimelineOp` 定义（禁自造 op 结构）。
+- ✅ **§2.5 批量授权方案 = X（已拍板并实施）** —— 2026-12-11 用户授权「继续推进 A4b-2」，
+  按 X（计划锚点授权）落地；Y 违背「一次确认」、Z 违反安全红线。
+- ⚠️ **「授权判定」与 runtime gate 的语义对齐**：已用同一组词表向量
+  （`pending_confirm` / `video_timeline_render`）钉住（`delivery-authorization.test.ts`）；
+  不消除漂移风险，但不新增漂移面（执行器不碰 runtime gate，见 §1.7）。
+- ✅ **`trimOps` 形状已核实并落地**：`TimelineOp.trim` = `{op:'trim', node_id, source_in_sec, source_out_sec}`；
+  计划里的 `trims` 是 camelCase ⇒ 经 `timelineTrimOps()` 显式映射（禁自造）。
 - ⚠️ **A5 预检未接** ⇒ 执行前无预检闸门（`preflight` 恒空）。
 - ⚠️ **A4c 未接** ⇒ `needs_repair` 无用户可选修复项。
-- ⚠️ **真机验证未做** ⇒ 执行器涉及真实扣费与渲染 ⇒ 必须生产取证（需单独授权）。
+- ⚠️ **P2 余额前置校验未接**（本轮**新增登记**）：计划提到的「启动前一次性校验余额 ≥ 计划总额」
+  不在既定 R1–R9 实施面内；且 `plan.budget.estimatedCost` 是**模型自报**（禁信），
+  权威估价须走 `pricing.quote({capability:'video',…})`——口径需单独设计+拍板，**本轮不硬塞**。
+- ⚠️ **真机验证未做**（**保护性设计**）：周期驱动默认关闭
+  （`DELIVERY_RUNNER_ENABLED === 'true'` 才起 timer）⇒ 合并/部署后不会未经授权真实扣费。
+  授权取证时用 `tickOnce()` 显式驱动（不受 flag 限制）。
+
+---
+
+## 7. 实施落地记录（2026-12-11）
+
+| 步骤 | 落点 | 验证 |
+|---|---|---|
+| R1 显式授权判定 | `apps/server/src/agent/delivery-authorization.ts` | 15 条单测；变异 **6/6** 精确转红 |
+| R2 执行器纯逻辑 | `packages/shared/src/deliveryRunner.ts` | 28 条单测；变异 **8/8** 精确转红 |
+| R3 Nest 执行器 | `apps/server/src/agent/delivery-runner.service.ts` | 13 条单测；变异 **4/4** 精确转红 |
+| R4 事务加 `draftNodeId` | `packages/shared/src/deliveryExecution.ts` | 含在 R2 单测 |
+| R5 周期驱动 | `apps/server/src/agent/delivery-runner.driver.ts` | 10 条单测；变异 **4/4** 精确转红 |
+| R6 登记接线 | `agent-canvas-tools.controller.ts`（start 后 register，`@Optional`） | 含在 driver 单测 |
+| R7 模块注册 | `agent.module.ts`（provider，默认不开 timer） | 类型检查通过 |
+
+⭐ **变异自检总览 22/22 精确转红**。三条实录教训：
+1. **等价变异**：`sourceNodeIds` 与 `clips.nodeId` 完全相同 ⇒ 删掉并集一侧不红 ⇒
+   补「只在 sourceNodeIds 出现的节点」口径锁（A6）。
+2. **可变量传导**：「全齐 completed ⇒ done」改「任一」⇒ 必须配「另一节点未启动时仍派发」断言（B10）。
+3. **防御纵深**：「计划外节点不发起」有**三层**防御（plan.clips 结构有界 / R2 授权过滤 / R3 gate）
+   ⇒ 破两层仍不红是**正确的**；该判据已在 R1(A1) 与 R2(B14) 分别检出，
+   刻意不在 R3 再造一个「必须转红」的假变异（R3-A2 已移除并在脚本注释登记）。
+
+⭐ **安全默认**：driver 默认关闭（`DELIVERY_RUNNER_ENABLED` opt-in）；
+`onModuleDestroy` 清 timer；恢复扫描有界（2h）；tick 单飞（不重叠）。
