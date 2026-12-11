@@ -127,6 +127,92 @@ describe("session-resume-preflight：已终态 preparation 巨型行删减", () 
 		});
 	});
 
+	it("同一 delete 行含多个 preparation delete：目标 key 排第二也必须识别（生产 553MB 会话根因）", async () => {
+		// 生产实证：compaction 终态把同一次压缩的多个 preparation delete 写在同一事务数组里，
+		// 目标 set 的 delete 排在第二位（第一个 delete 是已删过的旧 key）。旧实现 prepRefOf
+		// 只返回每行**第一个**瞬态事务 ⇒ 只看到无关的旧 key delete ⇒ deleted 集合不含目标 key
+		// ⇒ 87MB preparation set 永远删不掉，resume 反复 413（生产 droFppable=0）。
+		await withTemp(async (dir) => {
+			const path = join(dir, "session.jsonl");
+			const big = "P".repeat(300_000);
+			const lines = [
+				'{"v":4,"kind":"header","id":"x","storageVersion":1}',
+				setLine(2, "op-stale", "S".repeat(100_000)),
+				setLine(3, "op-terminal", big),
+				JSON.stringify([
+					{ kind: "value", op: "delete", seq: 4, namespace: "pi.op.preparation", key: "op-stale" },
+					{ kind: "value", op: "delete", seq: 5, namespace: "pi.op.meta", key: "m1" },
+					{ kind: "value", op: "delete", seq: 6, namespace: "pi.op.preparation", key: "op-terminal" },
+				]),
+				normalLine(7),
+			];
+			await writeFile(path, lines.join("\n") + "\n", "utf8");
+			const result = await preflightCompactTranscript(path);
+			assert.equal(result.compacted, true, "应识别同一行内第二个 preparation delete 并删对应 set");
+			assert.equal(result.droppedSetLines, 2, "op-stale 与 op-terminal 两个 set 都有 delete，都应删");
+			const after = await readFile(path, "utf8");
+			assert.ok(!after.includes(big), "已终态的大 preparation set 应被删除");
+			assert.ok(!after.includes("S".repeat(100_000)), "同排第一的 stale set 也应被删除");
+			assert.ok(after.includes('"namespace":"pi.op.meta"'), "delete 行本身原样保留");
+		});
+	});
+
+	it("同一行内同时含瞬态 set 与非瞬态事务：瞬态 set 不因排序被漏判", async () => {
+		await withTemp(async (dir) => {
+			const path = join(dir, "session.jsonl");
+			const big = "Q".repeat(300_000);
+			const lines = [
+				'{"v":4,"kind":"header","id":"x","storageVersion":1}',
+				JSON.stringify([
+					{ kind: "value", op: "set", seq: 2, namespace: "pi.op.meta", key: "m1", value: { x: 1 } },
+					{ kind: "value", op: "set", seq: 3, namespace: "pi.op.preparation", key: "op1", value: { blob: big } },
+				]),
+				JSON.stringify([
+					{ kind: "value", op: "delete", seq: 4, namespace: "pi.op.state", key: "s1" },
+					{ kind: "value", op: "delete", seq: 5, namespace: "pi.op.preparation", key: "op1" },
+				]),
+				normalLine(6),
+			];
+			await writeFile(path, lines.join("\n") + "\n", "utf8");
+			const result = await preflightCompactTranscript(path);
+			assert.equal(result.compacted, true);
+			assert.equal(result.droppedSetLines, 1);
+			assert.ok(!(await readFile(path, "utf8")).includes(big), "行内第 2 个瞬态 set 也应被识别删除");
+		});
+	});
+
+	it("巨型 set 行内含 state/lane.state 事务：只删 preparation，其余事务必须保留（语义等价）", async () => {
+		// 生产 87.58MB 巨行的真实形态：
+		// [preparation set(28744), pi.op.state set(28745), pi.lane.state set(28746)]
+		// 整行删除会丢掉 state 与 lane.state，破坏回放终态；必须逐事务过滤。
+		await withTemp(async (dir) => {
+			const path = join(dir, "session.jsonl");
+			const big = "M".repeat(200_000);
+			const lines = [
+				'{"v":4,"kind":"header","id":"x","storageVersion":1}',
+				JSON.stringify([
+					{ kind: "value", op: "set", seq: 2, namespace: "pi.op.preparation", key: "op1", value: { blob: big } },
+					{ kind: "value", op: "set", seq: 3, namespace: "pi.op.state", key: "s1", value: { keep: "STATE" } },
+					{ kind: "value", op: "set", seq: 4, namespace: "pi.lane.state", key: "main", value: { keep: "LANE" } },
+				]),
+				JSON.stringify([{ kind: "value", op: "delete", seq: 5, namespace: "pi.op.preparation", key: "op1" }]),
+				normalLine(6),
+			];
+			await writeFile(path, lines.join("\n") + "\n", "utf8");
+			const result = await preflightCompactTranscript(path);
+			assert.equal(result.compacted, true);
+			assert.equal(result.droppedSetLines, 1, "只删 1 个 preparation 事务");
+			const after = await readFile(path, "utf8");
+			assert.ok(!after.includes(big), "巨型 preparation set 已删");
+			assert.ok(after.includes('"keep":"STATE"'), "同行 pi.op.state 必须保留");
+			assert.ok(after.includes('"keep":"LANE"'), "同行 pi.lane.state 必须保留");
+			// 重写后的行仍是合法 JSON 数组，含 2 个事务
+			const rewritten = after.split("\n").find((l) => l.includes('"keep":"STATE"'));
+			assert.ok(rewritten);
+			assert.equal(JSON.parse(rewritten!).length, 2, "重写后行剩 state + lane.state 两个事务");
+		});
+	});
+
 	it("损坏行 fail-soft：不抛错，原样保留", async () => {
 		await withTemp(async (dir) => {
 			const path = join(dir, "session.jsonl");

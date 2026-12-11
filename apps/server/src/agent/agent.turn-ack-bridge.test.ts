@@ -416,3 +416,55 @@ describe('隐式 409→steer 落库补齐（P3 G2/G4 / Review Focus 3）', () =>
     expect(ackData).not.toHaveProperty('messageId')
   }, 30_000)
 })
+
+/**
+ * 2026-12-11 生产 cmx78m7 根因：ack 模式（startConversationRun）下主 SSE 已返回，
+ * generator 深处的异常（session_too_large / 413）只在后台 drain 的 catch 里冒泡。
+ * 该 catch 此前只打日志 ⇒ 前端 runEventStream 收不到终态帧 ⇒ 「正在准备…」永久转圈。
+ * 修复：catch 内复用 prompt_failed 通道补投 turn_not_submitted（零新增事件类型）。
+ */
+describe('startConversationRun 后台 drain 异常 → turn_not_submitted 终态帧（2026-12-11）', () => {
+  it('generator 抛 session_too_large ⇒ eventBus 收到 emitTurnNotSubmitted{prompt_failed}，键为 threadId||sessionId', async () => {
+    const eventBus = makeEventBus()
+    const service = buildService(eventBus)
+    // stub streamConversation：返回一个 for-await 时抛错的 async generator
+    async function* throwingGen(): AsyncGenerator<AgentStreamEvent> {
+      throw new Error('session_too_large: transcript exceeds 180MB')
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      yield undefined as never
+    }
+    vi.spyOn(service, 'streamConversation').mockReturnValue(throwingGen())
+
+    const ack = await service.startConversationRun({
+      sessionId: 's1',
+      message: '继续',
+      userId: 'u1',
+      threadId: 's1:thread-a',
+    })
+    expect(ack.accepted).toBe(true)
+
+    // drain 是 void 异步自执行：给微任务队列一次机会让它跑到 catch
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(eventBus.emitTurnNotSubmitted).toHaveBeenCalledWith({
+      sessionId: 's1:thread-a',
+      reason: 'prompt_failed',
+    })
+  })
+
+  it('generator 正常结束 ⇒ 不误发终态拒绝帧', async () => {
+    const eventBus = makeEventBus()
+    const service = buildService(eventBus)
+    async function* emptyGen(): AsyncGenerator<AgentStreamEvent> {
+      return
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      yield undefined as never
+    }
+    vi.spyOn(service, 'streamConversation').mockReturnValue(emptyGen())
+
+    await service.startConversationRun({ sessionId: 's1', message: '继续', userId: 'u1' })
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(eventBus.emitTurnNotSubmitted).not.toHaveBeenCalled()
+  })
+})
