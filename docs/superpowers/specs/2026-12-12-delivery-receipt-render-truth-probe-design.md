@@ -88,6 +88,9 @@
 | 4 | 服务端**没有**任何画布广播机制 | `grep -rE 'canvas_updated\|canvas:update\|broadcastCanvas' apps/server/src` → **0 命中** |
 | 5 | 前端收据投影是 **fail-closed**：`d.deliveryPlan` 为 undefined ⇒ 不渲染收据区 | `useProposalNodeData.ts`（`if (d.deliveryPlan !== undefined && …) { validateDeliveryPlan … }`） |
 | 6 | `deliveryPlanReceipt` 内部第一行即复用 `validateDeliveryPlan` ⇒ 两套校验集实为一套 | `deliveryPlanReceipt.ts:86` |
+| 7 | runtime 的 `base.actions` **本身含** `deliveryPlan`；**阻塞分支**在 `canvas-write.ts:1012` 把它**替换**为 `liveActions`（或超时/拒绝分支干脆不带 `actions`）⇒ 提议时刻动作从未下发 | `canvas-write.ts:564` / `:676` / `:1012` / `:840-847` |
+| 8 | `ASK_USER_BLOCKING` 缺省 **true** ⇒ 生产走阻塞分支；阻塞 ⇒ `tool_execution_end` 延迟到用户确认/超时之后 | `runtime-config.ts:317-319` |
+| 9 | `onUpdate`（B-6）通道已在 `ask_user` 上用于「进等待前下发卡片载荷」，`extractCanvasActions` 的 update 分支读 `partialResult.details.actions` | `ask-user.ts:122` / `pi-events.ts:535-558` |
 
 ⇒ **缺陷定性（不是组件坏了）**：
 **服务端直写的 `deliveryPlan` 没有推送到前端 ⇒ 前端 store 永不含该字段 ⇒ 收据区按 fail-closed 正确地不渲染
@@ -97,6 +100,34 @@
 「简单成片类**在确认前**必须产出执行收据」+「执行收据必须是一张卡，不是散落在回答段落里的自然语言说明」
 ⇒ **用户无法在确认前审阅条数/时长/分镜表**，该产品意图在当前实现下落空。
 
+### 3.4 差异定位：为什么**阻塞**路径丢、**非阻塞**路径不丢（2026-12-12 代码级核实）
+
+runtime 的 `propose_generation` 工具在 `client.post("/agent/internal/propose-generation")`（`canvas-write.ts:564`）
+拿到的 `base` **本身就含**带 `deliveryPlan` 的动作：
+
+```
+base.actions = [{ type:'update_node', payload:{ id, data:{ status:'pending_confirm', proposalEpoch, deliveryPlan } } }]
+```
+
+（Nest 侧产出点：`agent-canvas-tools.service.ts:1815-1825`，`inlineDataPatch.deliveryPlan` 并入 `data` 后随 `actions` 返回。）
+
+但**三条分支对这个 `base.actions` 的处置完全不同**：
+
+| 分支 | 代码 | `details.actions` 内容 | `deliveryPlan` 是否随工具结果下发 |
+|---|---|---|---|
+| **非阻塞**（B-5 off / 无 registry） | `canvas-write.ts:676` `return withWriteSignal(base, 1)` | `extractActions(base)` = **提议时刻动作（含 `deliveryPlan`）** | ✅ **会** |
+| **阻塞·确认**（生产默认） | `canvas-write.ts:1012` `details: { ...baseWrapped.details, actions: liveActions }` | **被替换**为 `liveActions`（`start-*` 的 generating 快照） | ❌ **丢** |
+| **阻塞·超时/拒绝/批注** | `canvas-write.ts:840-847` | `details` **完全没有 `actions` 键** | ❌ **丢** |
+
+⇒ **判据（可证伪的差异预测）**：`ASK_USER_BLOCKING` 缺省 **true**（`runtime-config.ts:317-319` `parseBool(env.ASK_USER_BLOCKING, true)`），
+生产走**阻塞**分支 ⇒ 提议工具的 `tool_execution_end` **要等用户确认/超时才发生** ⇒
+即便 `base.actions` 里有 `deliveryPlan`，此刻前端也拿不到。
+本轮真机复现正是阻塞分支（模型卡在 `ask_user` ⇒ 阻塞开关为开）⇒ **与预测一致**。
+反向验证：把 `ASK_USER_BLOCKING` 置 off（非阻塞）时，`base.actions` 会随 `tool_execution_end` 下发 ⇒ 收据**应当**出现。
+
+⭐ **这解释了「为什么不是所有提议都缺收据」**：不是提议路径整体没产出，而是**阻塞分支把它替换掉了**。
+也解释了为什么上一轮没看出差别 —— 上一轮只验了「服务端有 plan」，没验「前端有没有收到那条动作」。
+
 ---
 
 ## 4. 修法候选（**建议，未实施** —— 本单不擅自改行为）
@@ -105,11 +136,22 @@
 
 | 方案 | 做法 | 评价 |
 |---|---|---|
-| **A（推荐）** | runtime 的 `propose_generation` 工具执行完、拿到 Nest 返回的 `actions`（含 `update_node.deliveryPlan`）后，**把它作为 canvas 事件发回** ⇒ 复用既有 `extractCanvasActions` → 前端 `@canvas-actions` 通道 | **零新增通道**（前端通道已存在），且 `applyCanvasActions` 的 `update_node` 是键级 merge ⇒ 幂等；落库侧已有「Nest 已直写 ⇒ skip re-apply」逻辑（`agent.service.ts:4845`）⇒ 不重复写库。⚠️ 实施前须核实 runtime 工具主体的事件发出点与 `finalizeTurn` 的落库跳过口径 |
+| **A（推荐，已按代码级核实修正）** | 在 runtime `propose_generation` 的**阻塞分支**，把 `base.actions`（含 `update_node.deliveryPlan`）经**既有 `onUpdate`（B-6）通道**在**进入阻塞等待之前**下发一次 | **零新增通道**：`onUpdate` ⇒ `tool_execution_update` ⇒ Nest `extractCanvasActions` 的 update 分支（`pi-events.ts:535-558`，读 `partialResult.details.actions`）⇒ 派生 `canvas_action` ⇒ 前端 `@canvas-actions` ⇒ `applyActionsToFlow` ⇒ `mergeNodeData` 键级 merge（幂等）。`ask_user` 已有同形先例（`ask-user.ts:122` 在 `waitForUser` 前 `onUpdate?.(uiResult(...))`）⇒ **复用既有范式，不新建机制**。落库侧已有「Nest 已直写 ⇒ skip re-apply」（`agent.service.ts:4845`）⇒ 不重复写库 |
+| A′（**已否决**） | 直接把 `base.actions` 塞进阻塞分支的**返回 `details.actions`** | ⛔ **会重犯已修的「胶囊残留」事故**：`canvas-write.ts:1007-1011` 明写「base 里的提议时刻 pending_confirm 动作绝不透传，否则已完成节点被重新打回待确认」（`b6bae69d` #656 的生产实证）。而 `mergeNodeData` 守卫 1 只丢 `status`、**其余字段照并** ⇒ `deliveryPlan` 会落进**已终态**节点，复活历史缺陷 ⇒ **否决** |
 | B | 前端提议卡出现时主动回拉该节点 | 新增 N 次读请求；且回拉时机与提议卡渲染时序耦合，脆弱 |
 | C | 服务端 propose 后广播画布更新 | 服务端当前**没有**画布广播机制 ⇒ 等于**新建**一条通道 ⇒ 违反「不重复造轮子」 |
 
-⛔ **本单只出规格与建议，实施需单独授权**（且 A 涉及 runtime 事件语义，须先补单测）。
+⚠️ **A 的实施要点（勿踩）**：
+1. 下发时机必须在 `registry.waitForUser(...)`（`canvas-write.ts:687`）**之前** ⇒ 此时节点尚未被用户确认，
+   `pending_confirm` 是**真实状态**而非陈旧回灌 ⇒ 不违反胶囊残留的禁令。
+2. 只下发 `base.actions`（提议时刻），**不得**改 `liveActions`（`start-*` 的 generating 快照）那一条既有语义。
+3. `onUpdate` 载荷会被 `events-journal` 持久化（`events-journal.ts:45-61` 含 `tool_execution_update`）⇒ 重连重放时
+   该动作会被再投一次 ⇒ 但 `mergeNodeData` 是键级 merge ⇒ **幂等**，且守卫 1/2 会挡住对终态的状态回写。
+4. `deliveryPlan` 已在 `CLIENT_FORBIDDEN_NODE_DATA_KEYS`（`apps/web/src/utils/canvasDiff.ts:40-64`）⇒
+   前端**回写 diff** 时不会把它带回去 ⇒ 与 #1111 的保护一致，无需额外处理。
+
+⛔ **本单只出规格与建议，实施需单独授权**（且 A 涉及 runtime 事件语义，须先补单测：
+至少覆盖「阻塞分支在 waitForUser 前已下发一次含 deliveryPlan 的 update」「非阻塞路径行为逐字节不变」）。
 
 ---
 
