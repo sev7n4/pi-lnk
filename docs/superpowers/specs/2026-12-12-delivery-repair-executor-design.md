@@ -1,0 +1,376 @@
+# 交付事务自愈执行器（服务端）设计规格
+
+> **状态**：待评审（2026-12-12 立��）
+> **上游规格**：`2026-12-12-delivery-repair-ladder-design.md`（交付物 3 · 自愈阶梯）§5 / §6 / §7 / §8 / §12
+> **本单**：A2-2（上游 §8 实施计划的第二阶段）⇒ **服务端执行器**
+> **不在本单**：A2-3（前端投影与修复项卡片）—— 但**跨端契约在本单定死**（见 §7）
+
+---
+
+## 1. 背景与范围
+
+A2-1 已落地**纯函数层**（`packages/shared/src/deliveryRepair.ts`）：判定「该不该自动修 / 修哪个动作 / 还能不能修 / 修不了怎么交回」。
+但它**不执行任何动作** ⇒ 生产上 `needs_repair` 事务仍然是**死路**：既不自动修，也不交回（交回需要 `awaiting_user` 迁移，而迁移只在纯函数里存在）。
+
+本单把纯函数接到服务端既有执行链上：
+
+```
+A2-1 判定（纯）  →  A2-2 执行（IO）  →  既有 A4b 执行器动作（generate/timeline/trim/render）
+```
+
+### 1.1 范围（做什么）
+
+| # | 内容 | 落点 |
+|---|---|---|
+| S1 | tick 内**自愈判定接线**（A1 resume 不适用时） | `apps/server/src/agent/delivery-runner.service.ts` |
+| S2 | **prepare 阶段**：重入前置的达成（草稿重置）+ 正向证据生产 | 同上 |
+| S3 | **动作适配器**：`RepairActionKind` → 既有 `RunnerAction` | 同上 |
+| S4 | **交回迁移落库**：`needs_repair → awaiting_user` | `apps/server/src/agent/delivery-execution.service.ts` |
+| S5 | **活跃集合**纳入 `awaiting_user`（并消除与 shared 的口径分叉） | `apps/server/src/agent/delivery-runner.driver.ts` |
+| S6 | **进度投影契约**（服务端产出新状态值） | `apps/server/src/agent/pi-runtime/pi-events.ts` |
+
+### 1.2 非目标（明确排除）
+
+- ❌ **付费自动重试**（`resubmit_generate`）—— 自动路径新增付费恒等 0（沿用上游 §9）。
+- ❌ **自动降级**（D-1 / D-2）—— 见 §2.3 的拍板覆盖。
+- ❌ **跨事务编排 / `abandoned` 终态 / 交回超时兜底**（沿用上游 §9）。
+- ❌ **新增 shared 的 `TimelineOp`**（不碰画布 op 词汇表 ⇒ 不影响前端浮层）。
+- ❌ **改 A1 的 `resumeDeliveryExecution` 行为**（保持原样、独立）。
+- ❌ **改 A2-1 的 `packages/shared/src/deliveryRepair.ts` 逻辑**（本单只调用它，不改它；理由见 §2.3）。
+
+---
+
+## 2. 落点与接线
+
+### 2.1 tick 的三段结构（现状）
+
+`delivery-runner.service.ts:239` 的 `tick()`：
+
+```
+① 读 SSOT（canvas → anchor → exec → plan → 指纹校验）
+② if (exec.state === 'needs_repair') → A1 resume 判定（decideRunnerResume）
+③ if (exec.state !== 'running') → noop        ← 非 running 一律短路
+④ decideRunnerStep → advance / dispatch
+```
+
+### 2.2 A2-2 的插入点（⭐ 与 A1 的优先级）
+
+⚠️ **② 已经捕获了全部 `needs_repair` 事务** ⇒ A2 的自愈判定**不能**另起分支，必须**接在 A1 resume 判定之后**：
+
+```ts
+if (exec.state === 'needs_repair') {
+    const resumeDecision = decideRunnerResume({ ... })          // ← A1：零动作续跑
+    if (resumeDecision.kind === 'resume') {
+        ...既有 A1 逻辑（A1 成功 ⇒ 本轮直接返回）...
+        return { ok: true, decision }
+    }
+    // ⭐ A2-2 新增：A1 不适用 ⇒ 走自愈判定
+    return this.repairTick(input, { plan, exec, nodeStatuses })
+}
+```
+
+**优先级：A1 resume 先、A2 repair 后。** 依据：
+
+| 维度 | A1 `resume` | A2 `repair` |
+|---|---|---|
+| 触发条件 | 失败步**必须**是 `generate` **且**全部 clip 已 `completed` | 任何失败步 |
+| 语义 | 「**外部**原因已消除」⇒ 复活事务 | 「**内部**主动修复」⇒ 再做一次动作 |
+| 付费 | 零动作零付费 | 自动路径零付费（付费动作被闸拦） |
+| 确定性 | 事实判定（画布 status） | 动作判定（幂等/前置/上界） |
+| 上界 | `RESUME_MAX_COUNT` | 次数 3 / 总时长 10min / 单次 3min |
+
+⇒ **A1 更便宜、更确定 ⇒ 先试**。两者**计数互不污染**（`resume#N` vs `repair#N` 前缀隔离，沿用上游 §5.7 / AC-C10）。
+
+⚠️ **重叠区分析**（两者同时可能命中的唯一场景）：失败步 = `generate` **且**全部 clip 已 `completed`。
+⇒ 此时 A1 命中（复活并继续推进，零动作）⇒ **A2 不会被调用** ⇒ 无歧义。
+其余场景（A1 的 R1「失败步必须是 generate」把它排除掉的所有情形）⇒ A2 独占。
+
+### 2.3 ⭐ 与上游规格的同步修订（必须做，否则判据自相矛盾）
+
+本轮拍板**覆盖**了上游 §5.8 / §10.1 的 D-e 结论：
+
+| 项 | 上游原结论（已拍板） | 本轮新结论 | 处置 |
+|---|---|---|---|
+| **D-e 降级分级** | 「D-1 规格降级**自动**执行；D-2 内容降级交回」 | 「**自动路径不做降级**；D-1 只作为交回卡片的显式选项」 | ⚠️ **覆盖** ⇒ 修订上游 §5.3 降级分级小节 + §5.8 + §10.1 的 D-e 行 |
+| **AC-C7** | 「降级可用时 ⇒ **产出降级产物**且带降级标注；不可用时 ⇒ 直接交回」 | 「自动路径**不产出**降级产物；降级只出现在交回选项里」 | ⚠️ **改判据**（否则判据与实现不一致 ⇒ 假绿） |
+| **AC-C19** | 「D-1 规格降级：自动执行，产物带降级标注，事务终态带降级标记」 | 「D-1 降级**仅交回**，无自动产物、无事务降级标记」 | ⚠️ **改判据** |
+
+⭐ **为什么不改 A2-1 的代码**（等价物检索结论）：`decideRepair` 第 8 步的降级分支（第 8 步 `degradableSpec` 存在 ⇒ 返回 `degrade`）**在执行层恒不触发** —— 只要 A2-2 **恒不传** `degradableSpec`，该分支自然不可达。
+
+⚠️ 而 `degrade_spec` 动作本来也**不在** `repairActionsForStep()` 的任何一步候选里（只含 `resubmit_generate` / `retry_timeline_create` / `retry_export_writeback` / `retry_trim` / `retry_render`）⇒ 它**当前不可达**（与本轮决策一致）。
+
+⇒ **零代码改动、零部署**；只改规格表述。若把 `degrade_spec.autoEligible` 改成 `false` 也**行为等价**（改不可达分支的标志位不改变任何输出）⇒ **不做**（零收益改动）。
+
+### 2.4 ⭐ `reset_draft_status` 的执行原语：**零新增能力**（等价物检索结论）
+
+上游 A2-1 把 `reset_draft_status` 定为 `retry_render` 的重入前置。但**服务端原本没有「重置草稿状态」的 API** ⇒ 初判需要新增能力。
+
+⚠️ **回代码核实后结论相反 —— 不需要新增**：
+
+| 事实 | 依据 |
+|---|---|
+| 渲染失败后草稿 status = **`'failed'`** | `video-timeline.worker.ts:230` 写 `{ status: 'failed', errorMessage }` |
+| 要重新 render，草稿必须回到 `status='pending_confirm'` **且** `proposalKind='video_timeline_render'` | `decideRunnerStep` 的 `case 'render'`（`packages/shared/src/deliveryRunner.ts:242-257`） |
+| `timelines.edit({ ops: [{ op: 'request_render' }] })` **正好**把草稿写成 `status:'pending_confirm' + proposalKind:'video_timeline_render' + proposalEpoch+1` | `apps/server/src/agent/video-timeline.service.ts:164-171` |
+
+⇒ **既有 A4b 的 `render_propose` 动作就是「重置草稿到可渲染态」的现成实现** ⇒ **零新增能力、零新增 op、零 shared 改动**。
+
+⭐⚠️ **但有一个必须讲清的红线**：`render_propose` 在产品语义上是「**请用户确认渲染**」的门。
+⇒ 自动路径**不能**停在 propose：必须**同一 tick 内连续** `edit(request_render)` → `timelines.render()`，把「提议→等确认」压缩成「重置→直接排队渲染」。
+
+⚠️ **为什么这不算「绕过用户确认」**（上游 §7 风险项「自动修复绕过用户确认（烧钱）」）：自动重渲染**不改变时间线内容**（同一 `timeline` 重试）⇒ 用户对该时间线的确认仍然有效 ⇒ 绕过的是「**确认门**」，不是「确认**意图**」。且渲染走 `editly`（自建渲染器）**不产生新增付费**（与 A2-1 动作表 `retry_render.addsPayment = false` 一致）⇒ 成本闸不受威胁。
+
+### 2.5 执行序：prepare → decide → dispatch（⭐ 循环依赖的解法）
+
+⚠️ **循环依赖**：`decideRepair` 第 7a 步要求 `reentryReady['reset_draft_status'] === true` 才允许 `retry_render`；而「重置」本身是一个动作。
+
+⇒ **解法：拆成两段**。
+
+```
+① prepare（幂等、零付费、无判定）
+     若失败步是 render 且草稿处于失败终态('failed')
+        ⇒ edit({ops:[{op:'request_render'}]})       // 重置草稿
+        ⇒ reentryReady.reset_draft_status = true      // 正向证据
+     失败 ⇒ 直接交回（不消耗重试计数）
+② decide（纯函数，A2-1）
+     decideRepair({ ..., reentryReady, renderQueued, draftNodeId, ... })
+③ dispatch（既有 A4b 动作）
+     repairDeliveryExecution(exec, key) → state=running，该步重置为 pending
+     ⇒ 下一 tick 由 decideRunnerStep 继续推进（既有链路，不新增推进逻辑）
+```
+
+⭐ **`prepare` 的幂等性**：`edit({request_render})` 重复执行 ⇒ `status`/`proposalKind` 幂等；`proposalEpoch` 递增（**这正是它的用途**：让陈旧提议失效）。
+
+⚠️ **重置与 render 必须同 tick 连续**（§2.4）⇒ prepare 成功后**本 tick 内**直接 `render()`，不等下一 tick ⇒ 否则草稿停在 `pending_confirm` ⇒ 用户会看到一个「待确认」卡片（语义错误：那不是待确认，是自动重试中）。
+
+---
+
+## 3. 动作适配器（`RepairActionKind` → `RunnerAction`）
+
+A2-1 的动作种类与 A4b 的既有派发动作**不同构**，需要一个**显式适配表**（禁隐式映射、禁新建链路）：
+
+| A2-1 动作 | 步 | → A4b `RunnerAction` | 备注 |
+|---|---|---|---|
+| `retry_render` | `render` | `{ type: 'render', nodeId }` | 前置：`edit(request_render)` 已重置草稿 |
+| `retry_export_writeback` | `timeline` | `{ type: 'export_writeback', nodeId, export }` | `export` = `plan.timeline.export` |
+| `retry_timeline_create` | `timeline` | `{ type: 'timeline_create' }` | 仅当 `!exec.draftNodeId` |
+| `retry_trim` | `trim` | `{ type: 'trim', nodeId, ops }` | `ops` = `timelineTrimOps(plan)`（既有导出） |
+| `resubmit_generate` | `generate` | `{ type: 'generate', nodeIds }` | ⛔ **付费 ⇒ 自动路径禁止**（A2-1 已用 `autoEligible: false` 拦） |
+| `degrade_spec` / `degrade_content` | — | **无对应** | 本轮决策：降级只交回（§2.3）⇒ 适配器**不实现**这两项 |
+
+⭐ **适配器落点**：既有 `dispatch()` 的 `switch (action.type)` **不动** ⇒ 新增一个**前置**转换函数，把 `RepairActionSpec` 转成 `RunnerAction` 后**复用同一个 `dispatch()`** ⇒ 零重复执行逻辑、零第二真相源。
+
+⚠️ **`retry_export_writeback` 的幂等键**是 `planDigest + 同参数 edit` ⇒ 适配器必须带上**当前计划的 export**（不是草稿里的旧值）⇒ 与 `decideRunnerStep` 的 `exportMatches` 判定同源。
+
+---
+
+## 4. 单飞锁（AC-C12）：**架构上天然满足**（论证 + 保留防线）
+
+AC-C12：「自动重试与用户**手动**重试**不得并发**作用于同一 step」。
+
+⭐ **回代码核实结论：当前架构下该冲突面为空**，理由：
+
+| 路径 | 作用对象 | 与自动路径是否重叠 |
+|---|---|---|
+| 用户手动重试（`retryNodeGeneration`） | **生成节点**（`generate` 步） | ❌ 自动路径**永不**对 `generate` 步派发动作（唯一候选 `resubmit_generate` 付费 ⇒ 被闸拦）⇒ **不重叠** |
+| 自动修复 | `timeline` / `trim` / `render` 步 | — |
+| 自动修复 vs 自动修复 | 同一步 | ✅ **已被事务 state 守卫挡住**：`repairDeliveryExecution` 把 state 置 `running` ⇒ 下一 tick `decideRepair` 第 1 步（`state !== 'needs_repair'`）⇒ noop ⇒ **不重复修复、不重复消耗计数** |
+
+⇒ **不需要新增锁**。
+
+⚠️ **但保留两条既有防线**（不新增，只复用）：
+1. **render 防重**（`renderQueued` 查 `GenerationRecord` 的 `queued|generating`）—— 跨进程有效，进程重启也不失效。
+2. **用户显式动作优先**：若用户在自动修复期间手动重试，其动作直接改节点状态 ⇒ 自动路径下一 tick 读到新事实（`decideRunnerStep` 判定）⇒ 自动路径让位。**不额外加锁**（锁反而可能把用户动作挡在外面）。
+
+⭐ **纪律**：本条要**写进判据**（AC-C12 的验证方式从「单测单飞锁」改为「单测证明自动路径永不碰 generate 步 + 单测证明 state 守卫阻止重复修复」），否则会出现「判据找不到对应实现 ⇒ 假绿」。
+
+---
+
+## 5. 交回迁移与活跃集合
+
+### 5.1 交回落库（S4）
+
+A2-1 已提供 `handoffDeliveryExecution(exec, key, detail?, now?)`（纯函数，`needs_repair → awaiting_user`）。
+服务端需要把它**落库**。
+
+⚠️ **禁复用 `advance`**：`advanceDeliveryExecution` 是**单调**的（`failed` 步不得改回）⇒ 交回与修复都必须走**新方法**。
+
+⇒ 在 `DeliveryExecutionService` 新增**两个**公开方法（与既有 `resume()` 同构，A1 已有先例）：
+
+| 方法 | 语义 | 守卫 |
+|---|---|---|
+| `repair(input)` | 落 `repairDeliveryExecution` 的结果（state → `running`，该步 → `pending`） | `state === 'needs_repair'` |
+| `handoff(input)` | 落 `handoffDeliveryExecution` 的结果（state → `awaiting_user`） | `state === 'needs_repair'` |
+
+⭐ **零新字段**：事务事实仍写在既有 `deliveryExecution`（`data.deliveryExecution`）与既有 `detail` 字段。
+
+### 5.2 活跃集合（S5）—— 并消除口径分叉
+
+⚠️ **现状分叉**（本单要消除的真实缺陷）：
+
+| 位置 | 谓词 | 含 `awaiting_user`？ |
+|---|---|---|
+| `apps/server/src/agent/delivery-runner.driver.ts:66` | `(state === 'running' \|\| state === 'needs_repair')` | ❌ **不含** |
+| `packages/shared/src/deliveryRepair.ts:196` `isActiveDeliveryExecution` | `running \|\| needs_repair \|\| awaiting_user` | ✅ 含 |
+
+⇒ 若只改 driver 而不改 shared，或只改 shared 而不改 driver ⇒ **交回后无人推进**（AC-C18 失效，症状是「用户点了没反应」）。
+
+⇒ **修法（消除重复实现，不是加第二份）**：`driver.ts` **改用 shared 的 `isActiveDeliveryExecution`** ⇒ 一处口径、零分叉。
+
+### 5.3 交回后的推进（AC-C18 / AC-C9）
+
+`awaiting_user` 事务在 tick 里：
+- `decideRepair` 第 1 步 ⇒ `state !== 'needs_repair'` ⇒ **noop**（不空转、不消耗 `repair#N` 计数）⇒ **AC-C17 由 A2-1 保证**；
+- 但因为它**在活跃集合**里 ⇒ 5s tick 持续访问它 ⇒ 用户选完后（前端提交答案 → 状态变化）⇒ **下一 tick 就能继续推进** ⇒ **AC-C18 / AC-C9 满足**。
+
+⚠️ **「用户选完」的落点**：上游 §5.6 定义了 A4c「用户可选修复项」契约，但**用户点选后如何回到 `running` 未在 A2-2 范围**。⇒ **A2-2 负责「交回 + 保持活跃」；用户点选后的状态转移属 A2-3（前端提交 → 服务端接收 → 转 `running`）**。
+⚠️ 风险：A2-3 未落地前，`awaiting_user` 事务会**永久停在活跃集合**⇒ 每 5s 被访问一次（空转但无副作用、无计数消耗）。⇒ 可接受（与上游 §9「交回件超时兜底」为非目标一致），但**必须在 A2-2 规格里登记为已知悬挂**。
+
+---
+
+## 6. 成本闸与时长上界
+
+### 6.1 成本闸（AC-C3 / AC-C6）
+
+- 自动路径**只**派发 §3 表中 `addsPayment === false` 的动作（4 个重试动作）⇒ 新增付费恒等 0。
+- `resubmit_generate`（`addsPayment: true`）由 A2-1 的 `autoEligible: false` + `decideRepair` 第 7 步的 `.filter(a => a.autoEligible)` **双重拦住** ⇒ 执行层根本拿不到它。
+- ⚠️ **执行层仍要独立设一道闸**（纵深防御）：适配器遇到 `addsPayment === true` 的动作 ⇒ **抛错并交回**，绝不派发。判据：AC-C6「任何新增付费动作 ⇒ 立即交回（不执行）」。
+
+### 6.2 ⭐ 时长上界的时间源（本单必须解决的具体缺口）
+
+A2-1 的 `decideRepair` 需要三个时间输入：`now` / `autoElapsedMs` / `singleActionStartedAt`。前两个**没有落库位置**。
+
+| 输入 | 来源（本单设计） |
+|---|---|
+| `now` | `new Date().toISOString()`（执行层现取） |
+| `singleActionStartedAt` | 执行层在**派发前**取的时间戳（同一 tick 内有效）⇒ 跨 tick 不需要落库 |
+| `autoElapsedMs` | ⭐ **追加在既有 `detail` 里**：`repairAt=<ISO>`（**只追加一次**，用正则判断是否已存在）⇒ `autoElapsedMs = now - 首个 repairAt` |
+
+⭐ **零新字段**：`detail` 本就是自由文本（A1 的 `resume#N` 已用它存计数）⇒ `repair#N` 与 `repairAt=` **并存**，互不覆盖。
+
+⚠️ **写入时机**：**只在真正执行自动修复时**写 `repairAt`（不是每次判定都写）⇒ 否则每 5s 一次写库。
+⚠️ **`failDeliveryExecution` 合并 detail**（A2-1 的 D-R3 修复）⇒ `repairAt=` 会在二次失败后**保留** ⇒ 累计时长不丢 ✔。
+
+### 6.3 次数上界的执行纪律（⭐ §12.7 的直接后果）
+
+⚠️ **上界是「调用纪律式」**：`repairDeliveryExecution` **不自守**次数上界（守卫在 `decideRepair`）。
+⇒ **本单必须把调用序写成接线断言**（而非仅靠代码评审）：
+
+```
+decideRepair(...) → 拿到 kind === 'repair' 的决策 → 才允许调 repairDeliveryExecution(...)
+```
+
+⇒ **接线断言**（本单必交）：**任何** `repairDeliveryExecution` 的调用点，其上游**必须**存在 `decideRepair` 的 `repair` 决策分支（用**结构断言**或**行为断言**：绕过判定层直接调 ⇒ 计数会突破 `REPAIR_MAX_COUNT` ⇒ 测试必须红）。
+
+⭐ 判据形态建议：行为断言「连续 5 次绕过判定层直接调 `repairDeliveryExecution` ⇒ 计数为 5 > `REPAIR_MAX_COUNT` ⇒ **红灯**」⇒ 证明「判定层是唯一合法入口」。
+
+---
+
+## 7. 进度投影契约（跨端，AC-C22 / AC-C23）
+
+### 7.1 现状问题（真实缺陷）
+
+`apps/server/src/agent/pi-runtime/pi-events.ts:687` 的 `deliveryExecutionTaskStatus`：
+
+```ts
+if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_user" : "failed";
+```
+
+⚠️ 前端 `TaskItemStatus` 词表（`apps/web/src/components/agent/agentTaskProgress.ts:7`）：
+`pending | running | done | failed | needs_user | skipped`，且 **`TERMINAL_STATUSES = ['done','failed','needs_user','skipped']`**。
+
+⇒ **两个问题**：
+
+1. **`needs_repair`（系统正在自动修）被映射成 `needs_user`（终态·等你处理）** ⇒ 前端 todo 面板会把「正在自动修复」当成「已结束，等你」⇒ **用户看不到进度、以为卡死或已结束** ⇒ AC-C22 不达标。
+2. **没有「自动修复中」这个状态值** ⇒ 要满足 AC-C23（区分「自动修复中」/「等你操作」）**必须新增一个非终态值**。
+
+### 7.2 本单定死的跨端契约
+
+| 执行事务状态 | 失败步 ⇒ 前端任务状态 | 语义 | 是否终态 |
+|---|---|---|---|
+| `needs_repair` | **`repairing`**（新增） | 系统正在自动修复 | ❌ **非终态** |
+| `awaiting_user` | `needs_user`（既有） | 已交回，等你操作 | ✅ 终态 |
+| 其它 | `failed`（既有） | 终态失败 | ✅ 终态 |
+
+⇒ **服务端**（本单 S6）：`deliveryExecutionTaskStatus` 增 `repairing`；`needs_repair` ⇒ `repairing`；`awaiting_user` ⇒ `needs_user`。
+⇒ **前端**（A2-3）：`TaskItemStatus` 词表加 `repairing`（**非** terminal）+ 各状态映射分支（`executionTraceReducer.ts` / `turnChecklistView.ts` / `taskProgressReconcile.ts` / `agentCanvasOutputs.ts` / `turnTimeline.ts`）。
+
+⚠️ **部署顺序硬约束**（用户已拍板「A2-2 与 A2-3 同一次部署」）：
+若 A2-2 先上而前端未加 `repairing` ⇒ 前端遇到**未知状态值** ⇒ todo 面板可能丢项或误判完成 ⇒ **不可接受**。
+⇒ **A2-2 与 A2-3 必须同一次部署**（两者的契约在本单定死，A2-3 只做消费）。
+
+⚠️ **本单不引入前端兼容层**（用户已拍板「同一次部署」）⇒ 避免「多一次改动 + 仍有窗口」。
+
+---
+
+## 8. 验收判据（A2-2 部分）
+
+| # | 判据 | 验证方式 | 对应上游 |
+|---|---|---|---|
+| AC-D1 | A1 resume 命中时**不**走自愈路径（零动作续跑优先） | 单测（构造 A1 可判定场景，断言无 repair 动作） | §2.2 |
+| AC-D2 | A1 不适用时才进入自愈判定 | 单测（失败步 = render ⇒ 触发 A2） | §2.2 |
+| AC-D3 | `prepare` 重置草稿后 `reentryReady.reset_draft_status === true`（正向证据） | 单测（断言重置调用发生 + 证据为 true） | §2.5 |
+| AC-D4 | **重置未完成 ⇒ 不派发 retry_render**（前置未达成 ⇒ 交回，**不**消耗重试计数） | 单测（重置失败 ⇒ 计数不增） | AC-C15 |
+| AC-D5 | `repairAt=` 只写一次；累计时长跨失败保留 | 单测（多轮后 detail 只含一个 `repairAt=`） | §6.2 |
+| AC-D6 | 次数上界：**绕过判定层**直接调 `repairDeliveryExecution` ⇒ 计数可突破上界 ⇒ **接线断言必须红** | 单测（反例断言） | AC-C4 / §6.3 |
+| AC-D7 | 适配器拒绝付费动作（抛错 ⇒ 交回，**不派发**） | 单测（隔离用例 + 变异自检） | AC-C3 / AC-C6 |
+| AC-D8 | 交回后事务 `awaiting_user` **在活跃集合**（driver 与 shared 口径一致） | 单测 + **接线断言**（driver 不得自建谓词） | AC-C18 |
+| AC-D9 | `awaiting_user` 态 tick **不派发任何动作**、**不**消耗 `repair#N` | 单测（计数不增 + 无 dispatch） | AC-C17 |
+| AC-D10 | 进度投影：`needs_repair` ⇒ `repairing`（**非** terminal）、`awaiting_user` ⇒ `needs_user` | 单测（逐值断言） | AC-C23 |
+| AC-D11 | 交回件 `repairOptions` 非空且每项带代价标注（**沿用 A2-1**，本单只验「落库后仍在」） | 单测（结构断言） | AC-C8 |
+| AC-D12 | 自动路径**零新增付费**：积分余额前后相等、`GenerationRecord` 条数不增 | 单测 + 真机取证 | AC-C1 |
+
+> **变异自检最低集合**（本单新增，沿用上游纪律「变异必须按预期转红」）：
+> 1. 去掉适配器的付费闸 ⇒ AC-D7 必须转红；
+> 2. 去掉 `prepare` 的重置 ⇒ AC-D3 必须转红；
+> 3. 让 `prepare` 在重置失败后仍放行 ⇒ AC-D4 必须转红；
+> 4. 去掉 `repairAt` 的「只写一次」⇒ AC-D5 必须转红；
+> 5. 去掉活跃集合里的 `awaiting_user` ⇒ AC-D8 必须转红；
+> 6. 把 `needs_repair` 投影回 `needs_user` ⇒ AC-D10 必须转红。
+
+---
+
+## 9. 风险与回归面
+
+| 风险 | 对策 |
+|---|---|
+| **R-1 自动修复撞上用户确认门**（草稿停在 `pending_confirm` ⇒ 用户看到「待确认」但实际是自动重试） | 重置与 `render()` **同 tick 连续**（§2.4） |
+| **R-2 绕过判定层调 `repairDeliveryExecution`** ⇒ 上界失效 ⇒ 无限自愈 | 接线断言 AC-D6（§6.3） |
+| **R-3 prepare 每 tick 重置草稿** ⇒ epoch 无限增长 / 状态抖动 | prepare **只在失败步是 render 且草稿处于失败终态**时触发；草稿已是 `pending_confirm` ⇒ 不重置 |
+| **R-4 交回后永久悬挂**（A2-3 未落地时 `awaiting_user` 常驻活跃集合，每 5s 被访问） | 已知悬挂，**登记在案**（§5.3）；空转但零副作用、零计数消耗 |
+| **R-5 前端不认识 `repairing`** ⇒ todo 面板丢项 | A2-2 与 A2-3 **同一次部署**（§7.2） |
+| **R-6 自动路径误触 generate 步** ⇒ 烧钱 | 适配器付费闸 + A2-1 的 `autoEligible` 双重拦截（AC-D7 / AC-C3） |
+| **R-7 两处活跃集合口径继续分叉** | driver **改用** shared 的 `isActiveDeliveryExecution`（§5.2） |
+| **回归面** | 触碰 `delivery-runner.service.ts` / `delivery-runner.driver.ts` / `delivery-execution.service.ts` / `pi-events.ts`；**不改** `packages/shared/src/deliveryRepair.ts` / `deliveryRunner.ts` / `deliveryExecution.ts` / `deliveryPlan.ts`（零新字段、零 shared 改动） |
+| **部署路径** | 本单改 `apps/server/**` ⇒ **命中 `deploy.yml` paths** ⇒ 触发一次冷构建部署；**不改 `package.json`**（避免额外触发） |
+
+---
+
+## 10. 实施计划（本单内部分步）
+
+| 步 | 内容 | 门禁 |
+|---|---|---|
+| **A2-2-1** | 执行层接线：`prepare` + `decideRepair` + 适配器 + `repair()` 落库 | server 单测（AC-D1~D7） |
+| **A2-2-2** | 交回迁移 + 活跃集合统一 | server 单测（AC-D8~D9） |
+| **A2-2-3** | 进度投影契约（服务端侧） | server 单测（AC-D10） |
+| **A2-2-4** | 全量回归 + 变异自检（6 项） | 全量 server 测试通过 + 变异按预期转红 |
+| **A2-2-5** | 与 A2-3 **同一次部署**（前端加 `repairing` 词表 + 渲染） | 全量 web 测试通过 + 生产取证 |
+
+⚠️ **A2-2-5 的前置**：A2-3 的前端工作必须与本单**同分支或同 PR**（否则无法同一次部署）⇒ 建议**同 PR**。
+
+---
+
+## 11. 拍板结果（2026-12-12，本轮）
+
+| # | 问题 | 结论 | 状态 |
+|---|---|---|---|
+| 1 | D-1 规格降级的「可降什么」由谁决定？ | **自动路径不做降级**；D-1 只作为交回卡片的显式选项 | ✅ 已拍板（**覆盖上游 D-e**） |
+| 2 | 「重置草稿状态」的服务端原语怎么补？ | 用户初选「新增服务端重置能力」⇒ ⚠️ **回代码核实后修正为「零新增，复用既有 `render_propose`」**（§2.4） | ✅ 修正后确认（更优：零新增、零 shared 改动） |
+| 3 | AC-C22/C23 怎么排？ | **A2-2 与 A2-3 同一次部署**（跨端契约本单定死） | ✅ 已拍板 |
+| 4 | A1 resume vs A2 repair 优先级 | **A1 先、A2 后**（§2.2，本单论证） | ✅ 待确认 |
+
+---
+
+## 12. 实施记录
+
+> 待 A2-2 实施后追加。
