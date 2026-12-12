@@ -5,13 +5,17 @@ import {
 	deliveryExecutionId,
 	deliveryExecutionPlanMatches,
 	deliveryPlanDigest,
+	ensureRepairAt,
 	failDeliveryExecution,
+	handoffDeliveryExecution,
+	repairDeliveryExecution,
 	resumeDeliveryExecution,
 	startDeliveryExecution,
 	validateDeliveryPlan,
 	type DeliveryExecution,
 	type DeliveryExecutionStepKey,
 	type DeliveryPlan,
+	type RepairHandoff,
 } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
@@ -284,5 +288,122 @@ export class DeliveryExecutionService {
 
 		this.emitProgress(input.sessionId, input.nodeId, resumed)
 		return { ok: true, execution: resumed }
+	}
+
+	/**
+	 * ⭐⭐ **自动修复入口（A2-2）**：把失败步重置为**可执行态**（`pending`）+ 事务回 `running`。
+	 *
+	 * ⚠️⚠️ **为什么只需「重置步」而无需派发动作**：
+	 * A2-1 的四个修复动作（`retry_render` / `retry_export_writeback` /
+	 * `retry_timeline_create` / `retry_trim`）**已被既有 `decideRunnerStep` 全覆盖**
+	 * —— 草稿就绪 ⇒ 派发 `render`；草稿存在且 export 不匹配 ⇒ 派发 `export_writeback`；
+	 * 草稿不存在 ⇒ 派发 `timeline_create`；trim 步 ⇒ 派发 `trim`。
+	 * ⇒ 本方法只把步放回 `pending`，**下一 tick 由既有 `decideRunnerStep` 正常推进**
+	 * ⇒ 零适配器、零新动作、零第二套推进逻辑。
+	 *
+	 * ⭐ **`repairAt=` 时间戳（本单新增，写在既有 `detail` 里 ⇒ 零新字段）**：
+	 * 累计自动修复时长（`autoElapsedMs`）需要「首次开始自动修复」的起点。
+	 * ⚠️ **只写一次**（幂等）：每次都写 ⇒ 起点被不断刷新 ⇒ 总时长上界永不触发。
+	 * ⚠️ `repairDeliveryExecution` 只**替换** `repair#N`、**保留** detail 全文
+	 * ⇒ `repairAt=` 不会被覆盖（与 D-R3 的合并逻辑同源）。
+	 */
+	async repair(input: {
+		sessionId: string
+		userId: string
+		nodeId: string
+		key: DeliveryExecutionStepKey
+	}): Promise<{ ok: boolean; execution: DeliveryExecution | null; error?: string }> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const execution = this.readExecution(node)
+		if (!execution) return { ok: false, execution: null, error: 'no_execution' }
+		if (execution.state !== 'needs_repair') {
+			return { ok: false, execution, error: 'not_repairable' }
+		}
+
+		const plan = this.readPlan(node)
+		const digest = plan ? deliveryPlanDigest(plan) : null
+		if (!digest || !deliveryExecutionPlanMatches(execution, digest)) {
+			const failed = failDeliveryExecution(execution, input.key, '计划已变更，需重新确认', new Date().toISOString())
+			await this.writeExecution(input.sessionId, input.nodeId, failed)
+			this.emitProgress(input.sessionId, input.nodeId, failed)
+			return { ok: false, execution: failed, error: 'plan_changed' }
+		}
+
+		const now = new Date().toISOString()
+		const stamped = ensureRepairAt(execution, input.key, now)
+		const next = repairDeliveryExecution(stamped, input.key, now)
+		// ⭐ 未真正转移（守卫拒绝：步不是 failed）⇒ 不写盘、不投影（幂等）
+		if (next === stamped || next === execution) {
+			return { ok: false, execution, error: 'repair_rejected' }
+		}
+
+		const written = await this.writeExecution(input.sessionId, input.nodeId, next)
+		if (!written) return { ok: false, execution: null, error: 'canvas_write_failed' }
+
+		this.emitProgress(input.sessionId, input.nodeId, next)
+		return { ok: true, execution: next }
+	}
+
+	/**
+	 * ⭐⭐ **交回入口（A2-2）**：`needs_repair ⇒ awaiting_user`（交回用户，由用户点选修复方式）。
+	 *
+	 * ⚠️ **禁复用 `advance`**：`advanceDeliveryExecution` 是**单调**的（`failed` 步不得改回）
+	 * ⇒ 交回与修复都必须走**显式**的新方法（与既有 `resume()` 同构，A1 已有先例）。
+	 *
+	 * ⭐ **为什么交回后必须离开 `needs_repair`**：留在 `needs_repair` ⇒ tick 每 5 秒把它当
+	 * 「待自动修复」再跑一轮 ⇒ 空转 + 白耗重试计数 + 提前触上界 ⇒ 交回形同虚设。
+	 */
+	async handoff(input: {
+		sessionId: string
+		userId: string
+		nodeId: string
+		key: DeliveryExecutionStepKey
+		detail?: string
+		/**
+		 * ⭐⭐ **结构化交回件**（AC-D11 / 上游 §5.5 三段式交回契约）：
+		 * `repairOptions`（可选修复项 + 代价标注）、`autoTried`（已自动尝试的事实）等。
+		 *
+		 * ⚠️ **必须落库**（不是只在内存里传给前端）：前端（A2-3）从**画布 SSOT** 读
+		 * `node.data.deliveryExecution.handoff` ⇒ 不落库 ⇒ 刷新页面后修复卡片消失
+		 * ⇒ 「用户选完没人推进」（AC-C18 失效）。
+		 */
+		handoff?: RepairHandoff
+	}): Promise<{ ok: boolean; execution: DeliveryExecution | null; error?: string }> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const execution = this.readExecution(node)
+		if (!execution) return { ok: false, execution: null, error: 'no_execution' }
+		if (execution.state !== 'needs_repair') {
+			return { ok: false, execution, error: 'not_handoffable' }
+		}
+
+		const plan = this.readPlan(node)
+		const digest = plan ? deliveryPlanDigest(plan) : null
+		if (!digest || !deliveryExecutionPlanMatches(execution, digest)) {
+			const failed = failDeliveryExecution(execution, input.key, '计划已变更，需重新确认', new Date().toISOString())
+			await this.writeExecution(input.sessionId, input.nodeId, failed)
+			this.emitProgress(input.sessionId, input.nodeId, failed)
+			return { ok: false, execution: failed, error: 'plan_changed' }
+		}
+
+		// ⭐ 交回件挂在事务上（`handoff` 字段）⇒ 与 `state` 同生命周期 ⇒ 前端单一读取点
+		const withHandoff: DeliveryExecution = input.handoff
+			? { ...execution, handoff: input.handoff }
+			: execution
+		const next = handoffDeliveryExecution(withHandoff, input.key, input.detail, new Date().toISOString())
+		if (next === withHandoff) return { ok: false, execution, error: 'handoff_rejected' }
+
+		const written = await this.writeExecution(input.sessionId, input.nodeId, next)
+		if (!written) return { ok: false, execution: null, error: 'canvas_write_failed' }
+
+		this.emitProgress(input.sessionId, input.nodeId, next)
+		return { ok: true, execution: next }
 	}
 }

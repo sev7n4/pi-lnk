@@ -681,16 +681,29 @@ const DELIVERY_EXECUTION_ACTIVE_FORMS: Record<string, string> = {
  * - `pending` → `pending`
  * - `running` → `running`
  * - `done` → `done`
- * - `failed` → 事务处于 `needs_repair` ⇒ `needs_user`（用户要选修复方式），
- *   否则 `failed`（终态失败，用户只需知情）。
+ * - `failed` → 按事务状态分三路：
+ *   - `needs_repair` ⇒ **`retrying`**（系统正在自动修复，**非终态**）
+ *   - `awaiting_user` ⇒ `needs_user`（已交回，等你操作，**终态**）
+ *   - 其它 ⇒ `failed`（终态失败，用户只需知情）
+ *
+ * ⭐⭐ **A2-2 修订（2026-12-12）**：原实现把 `needs_repair` 映射成 `needs_user`
+ * ⇒ 前端把「正在自动修复」当成「已结束，等你」⇒ 用户看不到进度、以为卡死。
+ * `retrying` 是前端**既有**词表值（`agentTaskProgress.ts` 的 `TaskItemStatus` /
+ * `KNOWN_ITEM_STATUSES` 均已含它，且**不在** `TERMINAL_STATUSES` 里 ⇒ 非终态），
+ * 且此前**全链路无任何产出方** ⇒ 本函数即它的唯一生产者。
+ * ⚠️ **禁止**新增前端不认识的词表值（会让未知值按 `pending` 渲染）。
  */
 export function deliveryExecutionTaskStatus(
 	stepStatus: string,
 	executionState: string,
-): "pending" | "running" | "done" | "failed" | "needs_user" {
+): "pending" | "running" | "retrying" | "done" | "failed" | "needs_user" {
 	if (stepStatus === "done") return "done";
 	if (stepStatus === "running") return "running";
-	if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_user" : "failed";
+	if (stepStatus === "failed") {
+		if (executionState === "needs_repair") return "retrying";
+		if (executionState === "awaiting_user") return "needs_user";
+		return "failed";
+	}
 	return "pending";
 }
 

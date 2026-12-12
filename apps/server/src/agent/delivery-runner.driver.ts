@@ -1,5 +1,8 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import type { DeliveryExecution } from '@lnkpi/shared'
+// ⭐⭐ **活跃集合的状态谓词只有 shared 这一处实现**（A2-2）。
+// 禁止在本文件另写一份状态字面量比较（那是「第二份口径」的经典坑）。
+import { isActiveDeliveryExecution } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
 import { DELIVERY_EXECUTION_KEY } from './delivery-execution.service'
@@ -48,7 +51,7 @@ function parseCanvas(raw: string | null | undefined): CanvasLike {
 }
 
 /**
- * ⭐ 活跃集合**成员资格**谓词：`running` 或 `needs_repair` 都算活跃。
+ * ⭐ 活跃集合**成员资格**谓词：`running` / `needs_repair` / `awaiting_user` 都算活跃。
  *
  * ⚠️ 为什么 `needs_repair` 也要留在集合里（缺陷单 2026-12-12 §11.2 缺口①）：
  * 事务进入 `needs_repair` 后，若被移出活跃集合，就只能靠 `RECOVER_EVERY_TICKS=12`
@@ -56,14 +59,22 @@ function parseCanvas(raw: string | null | undefined): CanvasLike {
  * ⇒ `needs_repair` 事务常驻集合，由 5s tick 持续观察画布事实；
  * 一旦用户重试成功（clip 转 completed），下一次 tick 即触发恢复判定。
  *
- * ⚠️ 这里只管「**是否被访问**」，**不管「是否可推进」**：
+ * ⚠️ 为什么 `awaiting_user` 也要留在集合里（A2-2 规格 §5.2）：
+ * 交回后事务若被摘除 ⇒ **用户选完没人推进** ⇒ 交回形同虚设（AC-C18）。
+ *
+ * ⚠️ 这里只管「**是否被访问**」，**不管「是否可推进**」：
  * 可推进资格仍只认 `running`（见 `decideRunnerStep`）⇒ 不放松任何执行语义。
  */
 function isActiveExecution(raw: unknown): raw is DeliveryExecution {
 	if (!raw || typeof raw !== 'object') return false
 	const exec = raw as DeliveryExecution
 	return (
-		(exec.state === 'running' || exec.state === 'needs_repair') &&
+		// ⭐⭐ **状态谓词只有这一处**：直接用 shared 的 `isActiveDeliveryExecution`
+		// （它已含 `awaiting_user`）⇒ 消除 driver 与 shared 的**口径分叉**。
+		// ⛔ **禁止**在本文件另写一份状态字面量比较（那是「第二份口径」的经典坑）。
+		// ⚠️ **结构校验原样保留**（`typeof exec.id === 'string' && Array.isArray(exec.steps)`）
+		// ⇒ 脏数据不会被登记进活跃集合（规格 S-2 的修订）。
+		isActiveDeliveryExecution(exec) &&
 		typeof exec.id === 'string' &&
 		Array.isArray(exec.steps)
 	)

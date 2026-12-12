@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { DeliveryRunnerDriver } from './delivery-runner.driver'
-import type { DeliveryExecution } from '@lnkpi/shared'
+import { isActiveDeliveryExecution, type DeliveryExecution } from '@lnkpi/shared'
 import { DELIVERY_EXECUTION_KEY } from './delivery-execution.service'
 
 /**
@@ -11,9 +13,14 @@ import { DELIVERY_EXECUTION_KEY } from './delivery-execution.service'
  * - 生命周期：onModuleDestroy 清 timer（不留悬挂定时器）；
  * - 恢复扫描：从 canvasData 找 running 事务并登记（进程重启自愈）；
  * - 活跃集合收敛：事务离开 running ⇒ 自动移出；单飞防重叠。
+ *
+ * ⭐⭐ A2-2 追加（AC-D8）：交回态 `awaiting_user` **必须留在活跃集合**
+ * ⇒ 否则「用户选完没人推进」（症状：点了没反应，极难排查）。
  */
 
-const exec = (state: 'running' | 'completed' | 'needs_repair' = 'running'): DeliveryExecution => ({
+type ExecState = 'running' | 'completed' | 'needs_repair' | 'awaiting_user'
+
+const exec = (state: ExecState = 'running'): DeliveryExecution => ({
 	id: 'dexec:s1:abc',
 	planDigest: 'abc',
 	state,
@@ -42,7 +49,7 @@ function fakeDeps(sessions: Array<{ id: string; userId: string; canvasData: stri
 	return { driver, ticks, sessionStore, prisma }
 }
 
-const sessionWith = (id: string, nodeId: string, state: 'running' | 'completed' | 'needs_repair', updatedAt = new Date()) => ({
+const sessionWith = (id: string, nodeId: string, state: ExecState, updatedAt = new Date()) => ({
 	id,
 	userId: 'u1',
 	updatedAt,
@@ -181,5 +188,57 @@ describe('tickOnce 收敛与单飞', () => {
 		driver.register('ghost', 'v1')
 		await driver.tickOnce()
 		expect(driver.activeEntries()).toEqual([])
+	})
+})
+
+/**
+ * ⭐⭐ A2-2 · 活跃集合口径统一（AC-D8）。
+ *
+ * 规格：2026-12-12-delivery-repair-executor-design.md §5.2。
+ *
+ * ⭐ 锁两件事：
+ * 1. **行为**：`awaiting_user` 事务**在活跃集合**里（交回后用户选完没人推进 ⇒ AC-C18 失效）；
+ * 2. **接线（静态断言）**：driver 源码里**不得**出现第二份状态谓词字面量
+ *    ⇒ 口径分叉 ⇒ driver 与 shared 各判各的 ⇒ 交回后被摘出活跃集合。
+ *
+ * ⚠️ 静态断言必须**排除注释**：注释里的 `state === 'running'` 是**说明**而非**口径**
+ * ⇒ 不过滤注释 ⇒ 会逼着人删注释 ⇒ 注释被抹掉反而更危险。
+ */
+const driverPath = fileURLToPath(new URL('./delivery-runner.driver.ts', import.meta.url))
+
+/** 去掉块注释与行注释，只留**可执行代码**。 */
+function stripComments(src: string): string {
+	return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
+describe('A2-2 · 活跃集合口径统一（AC-D8）', () => {
+	it('shared 的 `isActiveDeliveryExecution` 含 awaiting_user（交回态仍受管辖）', () => {
+		expect(isActiveDeliveryExecution(exec('awaiting_user'))).toBe(true)
+		expect(isActiveDeliveryExecution(exec('needs_repair'))).toBe(true)
+		expect(isActiveDeliveryExecution(exec('running'))).toBe(true)
+		expect(isActiveDeliveryExecution(exec('completed'))).toBe(false)
+	})
+
+	it('AC-D8 ⭐ 交回态事务被登记进活跃集合（用户选完有人推进）', async () => {
+		const { driver, ticks } = fakeDeps([sessionWith('s1', 'v1', 'awaiting_user')])
+		driver.register('s1', 'v1')
+		await driver.tickOnce()
+		expect(driver.activeEntries()).toEqual([{ sessionId: 's1', nodeIds: ['v1'] }])
+		expect(ticks).toContainEqual({ sessionId: 's1', userId: 'u1', nodeId: 'v1' })
+	})
+
+	it('AC-D8 ⭐ 接线断言：driver 源码**不得**出现第二份状态谓词字面量', () => {
+		const code = stripComments(readFileSync(driverPath, 'utf8'))
+		// ⛔ 任何「比较 state 与某个字面量」的写法都是第二份口径
+		expect(code).not.toMatch(/\.state\s*===/)
+		expect(code).not.toMatch(/\.state\s*!==/)
+		// ✅ 必须复用 shared 的唯一实现
+		expect(code).toContain('isActiveDeliveryExecution(')
+	})
+
+	it('AC-D8 ⭐ 接线断言：driver 的结构校验原样保留（脏数据不得进活跃集合）', () => {
+		const code = stripComments(readFileSync(driverPath, 'utf8'))
+		expect(code).toContain("typeof exec.id === 'string'")
+		expect(code).toContain('Array.isArray(exec.steps)')
 	})
 })

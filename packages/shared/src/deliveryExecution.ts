@@ -17,6 +17,8 @@
  *   （父计划 §5：本交付物只负责产出结构化失败事实，不私写重试逻辑）。
  */
 import type { DeliveryPlan } from './deliveryPlan'
+// ⭐ 类型-only 循环导入（`deliveryRepair.ts` 也 import 本文件的类型）⇒ 运行期无环，TS 正常。
+import type { RepairHandoff } from './deliveryRepair'
 
 /** 事务状态：执行中 / 已完成 / 需修复。 */
 /**
@@ -56,6 +58,18 @@ export interface DeliveryExecution {
 	 * ⇒ 计划里不可能预置 ⇒ 只能在事务里记事实（禁造数）。
 	 */
 	draftNodeId?: string
+	/**
+	 * ⭐⭐ **A2-2：结构化交回件**（交回用户时落库，供前端渲染「修复项卡片」）。
+	 *
+	 * ⚠️ 为什么挂在事务上而不是新建节点字段：
+	 * - 交回件是**事务状态的一部分**（「现在等用户决定什么」）⇒ 与 `state` 同生命周期；
+	 * - 画布数据是 JSON ⇒ **零 migration**、零新表、零新接口；
+	 * - 前端（A2-3）只需读 `node.data.deliveryExecution.handoff` ⇒ **单一读取点**。
+	 *
+	 * ⚠️ **生命周期**：只在 `awaiting_user` 态存在 ⇒ 事务被重新修复（回 `running`）时必须清除
+	 * ⇒ 否则前端会同时看到「正在自动修复」和一张过期的修复卡片（**两个真相源**）。
+	 */
+	handoff?: RepairHandoff
 	createdAt: string
 	updatedAt: string
 }
@@ -169,7 +183,11 @@ export function failDeliveryExecution(
 		// ⚠️ 计数标记必须**合并**而非覆盖：
 		// 恢复计数 `resume#N`（A1）与自愈计数 `repair#N`（A2）都写在这一字段里，
 		// 若失败时被新 detail 覆盖 ⇒ 计数归零 ⇒ 上界失效 ⇒ 可能无限恢复/自愈循环。
-		const markers = previous.match(/(?:resume|repair)#\d+/g) ?? []
+		// ⚠️⚠️ **时间戳标记 `repairAt=` 同样必须保留**（D-R4，2026-12-12）：
+		// 它是「累计自动修复时长」的起点（`autoElapsedMs = now - 首个 repairAt`）
+		// ⇒ 被覆盖 ⇒ 起点重置 ⇒ `autoElapsedMs` 恒为 0 ⇒ **总时长上界永不触发**
+		// ⇒ 与「计数归零」是同一类失效（防线被静默抹平）。
+		const markers = previous.match(/(?:resume|repair)#\d+|repairAt=\S+/g) ?? []
 		const incoming = detail ?? ''
 		const kept = markers.filter((m) => !incoming.includes(m))
 		const merged = kept.length > 0 ? [incoming, ...kept].join(' ').trim() : detail

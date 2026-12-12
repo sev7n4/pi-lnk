@@ -9,13 +9,15 @@
  *   `pending` 渲染 ⇒ 进度**静默不推进**（FR-4 失效但没人报错）⇒ 必须锁死口径；
  * - **事务整体只出一条 `task_list`**（items = 各步骤）⇒ 用户侧是**同一张**执行中卡片，
  *   而不是多张独立卡片（FR-4）；
- * - **失败态区分**：事务 `needs_repair` ⇒ `needs_user`（用户要选修复方式）；
+ * - **失败态区分**（A2-2 修订，规格 2026-12-12-delivery-repair-executor-design.md §7）：
+ *   事务 `needs_repair` ⇒ **`retrying`**（系统正在自动修复，**非终态**）；
+ *   事务 `awaiting_user` ⇒ `needs_user`（已交回，等你操作，**终态**）；
  *   否则 `failed`（终态失败，用户只需知情）。
  *
  * 变异自检要点：
  * - 状态映射产出词表外的值 ⇒ 「全部落在前端词表内」用例红；
  * - 改成每步一条 task_list ⇒ 「只出一条」用例红；
- * - 去掉 needs_repair ⇒ needs_user 的特例 ⇒ 「失败态区分」用例红。
+ * - 把 `needs_repair` 映射回 `needs_user` ⇒ 「失败态区分」用例红。
  */
 import { describe, expect, it } from "vitest";
 import { deliveryExecutionTaskEvents, deliveryExecutionTaskStatus } from "./pi-events";
@@ -49,8 +51,18 @@ describe("deliveryExecutionTaskStatus · 状态映射", () => {
 		expect(deliveryExecutionTaskStatus("failed", "running")).toBe("failed");
 	});
 
-	it("failed + 事务 needs_repair ⇒ needs_user（要用户选修复方式）", () => {
-		expect(deliveryExecutionTaskStatus("failed", "needs_repair")).toBe("needs_user");
+	it("failed + 事务 needs_repair ⇒ retrying（系统正在自动修复，**非终态**）", () => {
+		expect(deliveryExecutionTaskStatus("failed", "needs_repair")).toBe("retrying");
+	});
+
+	it("⛔ failed + 事务 needs_repair **不得**映射成 needs_user（否则用户以为已结束）", () => {
+		// ⭐ 回归锁：原实现把 needs_repair ⇒ needs_user（终态）⇒ 前端把「正在自动修复」
+		// 当成「已结束，等你」⇒ 用户看不到进度、以为卡死（AC-C22 / AC-C23 不达标）。
+		expect(deliveryExecutionTaskStatus("failed", "needs_repair")).not.toBe("needs_user");
+	});
+
+	it("failed + 事务 awaiting_user ⇒ needs_user（已交回，等用户操作，终态）", () => {
+		expect(deliveryExecutionTaskStatus("failed", "awaiting_user")).toBe("needs_user");
 	});
 
 	it("done / running 不受事务终态影响（已完成仍是 done）", () => {
@@ -79,7 +91,7 @@ describe("deliveryExecutionTaskEvents · task_list 投影", () => {
 	});
 
 	it("全部状态落在前端词表内（越界值前端会按 pending 渲染 ⇒ 静默失效）", () => {
-		const states = ["running", "completed", "needs_repair"];
+		const states = ["running", "completed", "needs_repair", "awaiting_user"];
 		const statuses = ["pending", "running", "done", "failed"];
 		for (const state of states) {
 			for (const status of statuses) {
