@@ -224,3 +224,104 @@ node scripts/prod-delivery-receipt-probe.mjs
 - 修法候选见 §4，**推荐 A（零新增通道）**，⛔ 实施需单独授权。
 - 探针 5 个取证工具缺陷已修（§5），修法可复用。
 - 未覆盖分支见 §6，如实登记。
+
+---
+
+## 10. 实施记录（方案 A，2026-12-12）
+
+> 授权：用户批准按 §4 方案 A 实施（先补单测）。本节记录落点、通道核验与验收判据。
+
+### 10.1 落点与范围
+
+| 项 | 内容 |
+|---|---|
+| 修改 | `services/pi-runtime/src/tools/canvas-write.ts`：`propose_generation` **阻塞分支**在 `registry.waitForUser(...)` **之前**经既有 `onUpdate`（B-6）通道下发一次 `base.actions`（提议时刻快照，含 `deliveryPlan`） |
+| 修改 | `services/pi-runtime/src/tools/canvas-write.test.ts`：新增 4 条用例（前置下发 / 非阻塞逐字节不变 / 门禁短路不下发 / `onUpdate` 抛错不炸主链路） |
+
+**严格只改 `services/pi-runtime`**：Nest 侧（propose 产出点 / `extractCanvasActions`）与前端投影
+（`useProposalNodeData` / `deliveryPlanReceipt`）**零改动** ⇒ 沿用既有链路的既有语义，不新建任何机制。
+
+### 10.2 实施内容
+
+```ts
+// 进阻塞等待之前：把提议时刻动作（含 deliveryPlan）经既有 B-6 onUpdate 通道下发一次
+const proposeActions = extractActions(base);
+if (proposeActions.length > 0) {
+    try {
+        onUpdate?.({
+            content: [{ type: "text", text: JSON.stringify({ status: "proposed", nodeId: p.node_id }) }],
+            details: { ok: true, actions: proposeActions },
+        });
+    } catch {
+        /* 进度上报绝不在工具主链路上炸（progress-ticker 同纪律） */
+    }
+}
+```
+
+§4 的 4 条实施要点逐条落地：
+
+| # | 要点 | 落地方式 |
+|---|---|---|
+| 1 | 时机在 `waitForUser` **之前** | 落点即 `registry.waitForUser(...)` 调用前一行；单测用「下发瞬间 `reg.hasPending("s1") === false`」把「前置」锁死（不是靠代码位置自证） |
+| 2 | 只下发 `base.actions`，不动 `liveActions` | 只读 `base`；`liveActions` 的既有下发点（start 成功后）与既有语义**逐字节不变** |
+| 3 | 重放幂等 | 载荷进 `events-journal` ⇒ 重连重放会再投一次；`mergeNodeData` 是键级 merge ⇒ 幂等；守卫 1/2 挡住对终态节点的状态回写 |
+| 4 | `deliveryPlan` 回写保护 | 已在 `CLIENT_FORBIDDEN_NODE_DATA_KEYS` ⇒ 前端回写 diff 不会把它带回去，无需额外处理 |
+
+### 10.3 端到端通道核验（逐跳代码出处，非推断）
+
+| # | 跳 | 出处 |
+|---|---|---|
+| 1 | Nest propose 产出的动作**含** `deliveryPlan` | `apps/server/src/agent/agent-canvas-tools.service.ts`：`inlineDataPatch.deliveryPlan = normalizedPlan` ⇒ `actions[0].payload.data = { status:'pending_confirm', proposalEpoch, ...inlineDataPatch }` |
+| 2 | runtime 取到该动作 | `canvas-write.ts`：`base = await client.post("/agent/internal/propose-generation", …)` ⇒ `extractActions(base)` |
+| 3 | `onUpdate` 载荷进入事件 | vendor `pi-agent-core`：`publishUpdate(partial)` ⇒ `tool_update` 事件**整包携带** `partialResult`（含 `details`） |
+| 4 | 事件名归一 | `services/pi-runtime/src/session-manager.ts` 的 `EVENT_MAP`：`tool_update` → `tool_execution_update` |
+| 5 | Nest 提取并派生 `canvas_action` | `apps/server/src/agent/pi-runtime/pi-events.ts` 的 `extractCanvasActions` update 分支读 `event.data.partialResult.details.actions`；`CanvasActionSchema.payload.data` 是 `z.record(z.unknown())` ⇒ `deliveryPlan` **不会被 zod 丢弃** |
+| 6 | 前端落地 | `apps/web/src/composables/useCanvasActions.ts` 的 `applyActionsToFlow` ⇒ `@lnkpi/shared` 的 `applyCanvasActions` ⇒ `mergeNodeData`（键级 merge） |
+| 7 | 收据渲染 | `apps/web/src/composables/useProposalNodeData.ts`：`d.deliveryPlan !== undefined` ⇒ `validateDeliveryPlan` ⇒ `deliveryPlanReceipt` ⇒ 提议卡 `<div v-if="proposalReceipt(part.nodeId)" data-test="delivery-receipt">` |
+
+⇒ **零新增通道**：与 `ask-user.ts` 的「进等待前下发卡片载荷」先例、以及本工具自己的 start 快照先例完全同构。
+
+### 10.4 单测（4 条；TDD：先红后绿）
+
+| 用例 | 判据 |
+|---|---|
+| 阻塞分支在**进入等待之前**已下发含 `deliveryPlan` 的 `update_node` | `updates[0].details.actions` 逐字节等于提议时刻动作；且下发瞬间 `reg.hasPending("s1") === false`；且后续 live 快照不夹带 `pending_confirm`/`deliveryPlan` |
+| 非阻塞路径（B-5 off）行为逐字节不变 | 零 `onUpdate`；`details.actions` 仍等于提议时刻动作 |
+| 门禁短路（`confirmed=false`）不下发 | 零 `onUpdate` |
+| `onUpdate` 抛错不炸主链路 | 工具仍正常 resolve（`confirmed=true`） |
+
+**红阶段实测**：改代码前第 1 条用例失败，且失败原因正是缺陷本身 —— `updates[0]` 拿到的是
+`{status:'generating'}` 的 live 快照（当时**唯一**会发的 onUpdate），而非含 `deliveryPlan` 的提议时刻动作。
+
+门禁：`services/pi-runtime` 全量 **2283/2283 通过**；`tsc --noEmit` 通过；
+`verify:details` / `verify-tool-contract` / `verify-tool-tiering` 全通过。
+
+### 10.5 行为变化（生产复测须盯的两点）
+
+1. ⭐ **提议节点的 `status:'pending_confirm'` 现在会实时到画布**（此前阻塞分支下前端从未收到该状态，
+   节点一直显示 draft）。这是**事实对齐**（节点此刻确实待确认），但属**可观测行为变化**，复测时须确认
+   节点状态显示与确认卡不打架。
+2. 收据渲染**仍受两个既有闸门约束**：提议卡未折叠（`proposalFolded(nodeId)` 为假）+ `deliveryPlan`
+   通过 `validateDeliveryPlan`。§7.2 的「Auto 授权下一闪即逝」**第二重问题不在本单范围**。
+
+### 10.6 部署提醒（⛔ 不随 api 部署自动上线）
+
+`services/pi-runtime/**` **不在 `deploy.yml` 的 paths include 里** ⇒ 合并本单**不会**自动部署 pi-runtime。
+上线须另走 `runtime-deploy.yml`（`workflow_dispatch`，tag = 合并后的 commit sha）；
+真版本核验：`curl http://127.0.0.1:30100/healthz`（CVM 侧）。
+
+### 10.7 生产复测判据
+
+```bash
+LNKPI_BASE_URL=http://119.29.173.89:8888 LNKPI_JWT_SUB=<探针账号 userId> \
+LNKPI_SHOT_DIR=/tmp/lnkpi-receipt-probe node scripts/prod-delivery-receipt-probe.mjs
+```
+
+| 判据 | 期望（修复后） |
+|---|---|
+| `verdict.receiptRendered` | `true`（修复前 `false`） |
+| `verdict.verified` | `true`（收据渲染 + plan 落库 + beats 全为 string 三条件同时成立） |
+| **`reloadCompare.before.receiptFound`** | **`true`**（⭐ 决定性：reload **之前**就有收据 ⇒ 前端 store 已含 `deliveryPlan`；修复前为 `false`） |
+| `reloadCompare.after.receiptFound` | `true`（reload 后仍可见，与修复前一致） |
+
+反向交叉验证（可选）：`ASK_USER_BLOCKING=off` 时收据**本就**应出现（§3.4 的差异预测）⇒ 两条路径一致即闭环。

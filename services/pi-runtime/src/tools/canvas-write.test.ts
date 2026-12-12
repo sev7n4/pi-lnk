@@ -2021,3 +2021,166 @@ describe("canvas-write: propose_generation 交付计划透传（A4a）", () => {
 		}
 	});
 });
+
+// ── 提议时刻动作前置下发（执行收据渲染修复）────────────────────────────
+// 规格：docs/superpowers/specs/2026-12-12-delivery-receipt-render-truth-probe-design.md §4 方案 A
+//
+// 缺陷（2026-12-12 真机坐实）：Nest 直写 DB 的 deliveryPlan **不经 runtime 事件流**
+//   ⇒ 前端只认 agent 事件流的 canvas-actions ⇒ store 永不含 deliveryPlan
+//   ⇒ 提议卡上的「执行收据」按 fail-closed **正确地**不渲染
+//   ⇒ 用户在确认前看不到条数/时长/分镜表（one-confirm-video-chain FR-2 落空）。
+//   差异定位：阻塞分支（生产默认 ASK_USER_BLOCKING=true）在返回时把 base.actions
+//   替换成 liveActions（canvas-write.ts 的 details.actions 覆盖）⇒ 提议时刻动作从未下发；
+//   非阻塞分支不丢 ⇒ 收据「刷新页面后可见、正常路径不可见」。
+//
+// 修法（零新增通道）：进阻塞等待**之前**经既有 B-6 onUpdate 通道下发一次 base.actions
+//   ⇒ tool_execution_update ⇒ Nest extractCanvasActions 的 update 分支读 partialResult.details.actions
+//   ⇒ 派生 canvas_action ⇒ 前端 @canvas-actions ⇒ mergeNodeData 键级 merge（幂等）。
+//   时机要点：此刻节点尚未被用户确认，pending_confirm 是**真实状态**而非陈旧回灌
+//   ⇒ 不违反「提议时刻动作绝不透传」的胶囊残留禁令（该禁令针对的是对终态节点的回灌）。
+describe("propose_generation 提议时刻动作前置下发（执行收据渲染修复 §4-A）", () => {
+	/** Nest propose-generation 返回的提议时刻动作（含 deliveryPlan）。 */
+	const PROPOSE_ACTION = {
+		type: "update_node",
+		payload: {
+			id: "n1",
+			data: {
+				status: "pending_confirm",
+				proposalEpoch: 1,
+				deliveryPlan: {
+					version: 1,
+					kind: "simple",
+					confirmKind: "execution",
+					clips: [{ nodeId: "n1", beats: ["镜头一"] }],
+				},
+			},
+		},
+	};
+
+	/** 轮询式等待（registry 挂载），超时即抛错防用例假绿。 */
+	async function waitFor(cond: () => boolean, timeoutMs = 1000): Promise<void> {
+		const start = Date.now();
+		while (!cond()) {
+			if (Date.now() - start > timeoutMs) throw new Error("waitFor timeout");
+			await new Promise((r) => setTimeout(r, 2));
+		}
+	}
+
+	it("阻塞分支在**进入等待之前**已下发一次含 deliveryPlan 的 update_node 动作（前端据此渲染执行收据）", async () => {
+		const reg = new PendingToolRegistry();
+		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
+			proposeResult: { ok: true, actions: [PROPOSE_ACTION] },
+		});
+		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
+			(t) => t.name === "propose_generation",
+		);
+		const updates: Array<{ details?: { actions?: unknown[] } }> = [];
+		// 每次下发瞬间的「是否已挂 pending」——用来锁「前置」而非「等待中/等待后」。
+		const pendingAtEmit: boolean[] = [];
+		const pending = propose.execute(
+			"tc1",
+			{ node_id: "n1" } as never,
+			(partial: unknown) => {
+				updates.push(partial as { details?: { actions?: unknown[] } });
+				pendingAtEmit.push(reg.hasPending("s1"));
+			},
+			CTX,
+			{} as never,
+			undefined as never,
+		);
+		await waitFor(() => reg.hasPending("s1"));
+		reg.answer("s1", "tc1", {});
+		await pending;
+
+		// ① 必须发过一次带 actions 的快照，且内容就是提议时刻那一条（含 deliveryPlan）。
+		assert.ok(updates.length > 0, "阻塞分支未下发任何 onUpdate 快照");
+		assert.deepEqual(updates[0].details?.actions, [PROPOSE_ACTION]);
+		// ② 时机：下发瞬间**尚未**挂 pending ⇒ 一定发生在 waitForUser 之前。
+		assert.equal(pendingAtEmit[0], false, "提议动作快照必须在 waitForUser 之前下发");
+		// ③ 后续 live 快照（generating）不得夹带提议时刻的 pending_confirm/deliveryPlan
+		//    （那是胶囊残留禁令的语义边界：live 通道只带 start 时刻的新鲜快照）。
+		for (const u of updates.slice(1)) {
+			for (const a of (u.details?.actions ?? []) as Array<{ payload?: { data?: Record<string, unknown> } }>) {
+				assert.notEqual(a.payload?.data?.status, "pending_confirm", "live 快照不得重放 pending_confirm");
+				assert.equal(a.payload?.data?.deliveryPlan, undefined, "live 快照不得夹带 deliveryPlan");
+			}
+		}
+	});
+
+	it("非阻塞路径（B-5 off）行为逐字节不变：不额外下发 onUpdate 快照，actions 仍走工具结果 details.actions", async () => {
+		const prev = process.env.ASK_USER_BLOCKING;
+		process.env.ASK_USER_BLOCKING = "off";
+		try {
+			const reg = new PendingToolRegistry();
+			const client = fakeNestClient(["pending_confirm"], {
+				nodeType: "image",
+				proposeResult: { ok: true, actions: [PROPOSE_ACTION] },
+			});
+			const [propose] = createCanvasWriteTools(client, { registry: reg }).filter(
+				(t) => t.name === "propose_generation",
+			);
+			const updates: unknown[] = [];
+			const result = await propose.execute(
+				"tc1",
+				{ node_id: "n1" } as never,
+				(partial: unknown) => updates.push(partial),
+				CTX,
+				{} as never,
+				undefined as never,
+			);
+			assert.equal(updates.length, 0, "非阻塞路径不得额外下发快照");
+			assert.deepEqual((result.details as { actions?: unknown[] }).actions, [PROPOSE_ACTION]);
+		} finally {
+			if (prev === undefined) delete process.env.ASK_USER_BLOCKING;
+			else process.env.ASK_USER_BLOCKING = prev;
+		}
+	});
+
+	it("门禁短路（confirmed=false）不下发提议动作快照（没有真实提议，无可下发之物）", async () => {
+		const reg = new PendingToolRegistry();
+		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
+			proposeResult: { ok: false, confirmed: false, reason: "missing_refs", actions: [PROPOSE_ACTION] },
+		});
+		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
+			(t) => t.name === "propose_generation",
+		);
+		const updates: unknown[] = [];
+		const result = await propose.execute(
+			"tc1",
+			{ node_id: "n1" } as never,
+			(partial: unknown) => updates.push(partial),
+			CTX,
+			{} as never,
+			undefined as never,
+		);
+		assert.equal(updates.length, 0, "门禁短路不得下发提议动作快照");
+		assert.equal((result.details as { confirmed?: boolean }).confirmed, false);
+	});
+
+	it("onUpdate 抛错不得炸掉工具主链路（进度上报纪律，同 start 快照先例）", async () => {
+		const reg = new PendingToolRegistry();
+		const client = fakeNestClient(["pending_confirm"], {
+			nodeType: "image",
+			proposeResult: { ok: true, actions: [PROPOSE_ACTION] },
+		});
+		const [propose] = createCanvasWriteTools(client, { registry: reg, pollMs: 5 }).filter(
+			(t) => t.name === "propose_generation",
+		);
+		const pending = propose.execute(
+			"tc1",
+			{ node_id: "n1" } as never,
+			() => {
+				throw new Error("update sink boom");
+			},
+			CTX,
+			{} as never,
+			undefined as never,
+		);
+		await waitFor(() => reg.hasPending("s1"));
+		reg.answer("s1", "tc1", {});
+		const result = await pending; // 不得 reject
+		assert.equal((result.details as { confirmed?: boolean }).confirmed, true);
+	});
+});

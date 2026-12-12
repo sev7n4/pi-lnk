@@ -684,6 +684,29 @@ export function createCanvasWriteTools(
 			// ⚠️ answered 必须映射成 confirmed，不能再落到 timeout 分支（修 2026-10-06 生产事故：
 			//    用户点画布生成 → 前端 /answers 已 resolve，却被回「未在时限内确认」）。
 			//    它是**唯一不依赖 SSOT 时序**的确认路径；轮询退化为兜底（画布侧直接生成、无 /answers 时）。
+			// ⭐ 提议时刻动作前置下发（spec 2026-12-12-delivery-receipt-render-truth-probe-design
+			// §4 方案 A）：阻塞分支的最终 details.actions 会被 liveActions 覆盖（见下方 stale 免疫段）
+			// ⇒ 提议时刻那条带 deliveryPlan 的 update_node **从未下发** ⇒ 前端 store 永不含 deliveryPlan
+			// ⇒ 提议卡上的「执行收据」按 fail-closed **正确地**不渲染 ⇒ 用户在确认前看不到条数/时长/分镜表
+			//   （one-confirm-video-chain FR-2 落空；生产实证：手动刷新页面后收据才出现）。
+			// 修法（零新增通道）：进阻塞等待**之前**经既有 B-6 onUpdate 通道下发一次 base.actions
+			//   ⇒ tool_execution_update ⇒ Nest extractCanvasActions 的 update 分支读 partialResult.details.actions
+			//   ⇒ 派生 canvas_action ⇒ 前端 @canvas-actions ⇒ mergeNodeData 键级 merge（幂等）。
+			// 时机要点：此刻节点尚未被用户确认，pending_confirm 是**真实状态**而非陈旧回灌
+			//   ⇒ 不违反下方 stale 免疫段「提议时刻 pending_confirm 动作绝不透传」的胶囊残留禁令
+			//   （该禁令针对的是对**已终态节点**的回灌，由 mergeNodeData 守卫 1/2 兜底）。
+			// 只下发 base.actions（提议时刻快照）；liveActions（start 时刻 generating 快照）语义不动。
+			const proposeActions = extractActions(base);
+			if (proposeActions.length > 0) {
+				try {
+					onUpdate?.({
+						content: [{ type: "text", text: JSON.stringify({ status: "proposed", nodeId: p.node_id }) }],
+						details: { ok: true, actions: proposeActions },
+					});
+				} catch {
+					/* 进度上报绝不在工具主链路上炸（progress-ticker 同纪律） */
+				}
+			}
 			const wait = registry.waitForUser(tc.sessionId, id, "propose_generation", askUserTimeoutMs(), {
 				nodeId: p.node_id,
 			});
