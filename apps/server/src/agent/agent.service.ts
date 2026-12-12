@@ -1695,6 +1695,30 @@ export class AgentService implements OnModuleInit {
         notify?.()
       })
     }
+    // ── S-17 补桥：交付执行事务状态 → task_list 帧（**回合外也必须能到**）──
+    // ⚠️⚠️ **为什么不能只靠 streamFromPiRuntime 里那份桥**（2026-12-13 生产 CDP 取证）：
+    // 那份桥的订阅**生命周期绑定在 agent 回合执行期间**（streamFromPiRuntime 的局部订阅），
+    // 而交付自愈由 5s tick 推进、**交回（awaiting_user）发生在回合之外**
+    // ⇒ 回合外交回时**没有任何订阅者** ⇒ `delivery_execution` 事件被丢弃
+    // ⇒ 前端拿不到任何「需你处理」信号 ⇒ **用户必须手动刷新页面才能看到修复卡片**。
+    // ⭐ 本通道是**前端 SSE 长连接的入口**（`/agent/runs/events`）⇒ 订阅放在这里，
+    // 交回信号在**任何时刻**（回合内/回合外/旁听端）都能到达前端。
+    // ⚠️ 前端零改动：帧形态沿用既有 `deliveryExecutionTaskEvents`（task_list + dexec: 前缀 id）
+    // ⇒ AgentSideRail 的 `shouldNotifyDeliveryExecutionChanged` 直接生效。
+    // ⚠️ 路由键一致性：订阅键 = sessionKey（threadId||sessionId），emit 键 = sessionId；
+    //   主路径 threadId===sessionId ⇒ 一致（与 turn_settled 补桥同款既有约束，不在此单修）。
+    let deliveryExecutionUnsub: (() => void) | undefined
+    if (typeof this.eventBus?.subscribeSessionDeliveryExecution === 'function') {
+      deliveryExecutionUnsub = this.eventBus.subscribeSessionDeliveryExecution(sessionKey, (ev) => {
+        const { sessionId: _routeKey, ...rest } = ev
+        for (const task of deliveryExecutionTaskEvents(rest)) {
+          queue.push(task as unknown as AgentStreamEvent)
+        }
+        // ⚠️ **必须唤醒**：主循环阻塞在 `await new Promise(resolve => notify = resolve)`，
+        //   不唤醒则帧要等下一次自然事件才被 drain（实测：交回后 10s 内零帧到达）。
+        notify?.()
+      })
+    }
     // turn_settled 补桥：streamConversation 结算块在 drain 模式下 emit（见
     // streamOpts.bridgeSettledToBus），本通道订阅注入。剥掉路由用 sessionId 再下发
     // （键不出现纪律：与重放通道的 executionEvents data 契约一致）。
@@ -1807,6 +1831,7 @@ export class AgentService implements OnModuleInit {
       settledUnsub?.()
       turnAckUnsub?.()
       utteranceUnsub?.()
+      deliveryExecutionUnsub?.()
     }
   }
 
