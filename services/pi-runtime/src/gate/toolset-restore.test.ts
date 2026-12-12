@@ -31,6 +31,13 @@ import {
 } from "./plan-gate.js";
 import { computeRestored } from "./toolset-overlay.js";
 
+// ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md）：本文件专测**窄化行为**
+// （L0 记账/还原）⇒ 在**窄化回滚态**（PI_RUNTIME_PLAN_TOOLSET_NARROW=on）下运行，
+// 保持旧行为判据逐条有效（回滚出口必须始终可用 ⇒ 它的行为必须有护栏）。
+// L1 默认态（不窄化 ⇒ 声明集恒定）的判据在 gate/gate-before-tool-only.test.ts。
+// 注：node:test 每个测试文件独立进程 ⇒ 文件级 env 不污染其它文件。
+process.env.PI_RUNTIME_PLAN_TOOLSET_NARROW = "true";
+
 const TIERS = new Map<string, string | undefined>([
 	["write_a", "write_light"], // gated 写工具
 	["gen_a", "gen"], // gated 写工具

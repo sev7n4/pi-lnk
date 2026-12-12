@@ -48,7 +48,17 @@ export function planStateDisclosureEnabled(
 }
 
 /**
- * 构造状态披露消息。仅 pending && narrowed 且开关开时产出；其余一律 undefined。
+ * 构造状态披露消息。
+ *
+ * ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md §4.2）：
+ * 条件从「`pending && narrowed`」改为「**`pending`**」——
+ * L1 下工具**不再被物理摘除**（声明集恒定），`narrowed` 恒 false ⇒ 若仍要求 `narrowed`，
+ * 模型将**完全收不到**「为何被拒」的说明 ⇒ 认知反而更差（门禁阻断却无解释）。
+ *
+ * 措辞按 `narrowed` 分支（**不硬编码单一措辞**）：
+ * - `narrowed=false`（L1 常态）：工具**仍在列表**，只是被门禁**挡住**；
+ * - `narrowed=true`（窄化回滚态）：工具**确实**被移除 ⇒ 旧措辞（说「已移除」才是事实）。
+ *
  * 纯函数：同输入同输出，不读任何全局可变状态（env 显式参数化供测试）。
  */
 export function buildPlanDisclosure(
@@ -56,30 +66,50 @@ export function buildPlanDisclosure(
 	env: Record<string, string | undefined> = process.env,
 ): string | undefined {
 	if (!planStateDisclosureEnabled(env)) return undefined;
-	if (!input.pending || !input.narrowed) return undefined;
+	if (!input.pending) return undefined;
 
-	const removed = input.removed?.length
-		? `\n当前被临时移除的工具：${input.removed.map((n) => `\`${n}\``).join("、")}。`
-		: "";
-
-	return (
-		`${DISCLOSURE_MARKER}当前方案待确认（待用户确认），写画布与生成类工具临时不可用——已被**临时**从你的可用工具列表移除` +
-		`（不是平台没有这些工具，恢复确认后会重新出现）。${removed}\n` +
-		`这些工具是常驻工具，` +
-		`tool_search 只搜索延迟工具目录、找不到它们——不要反复搜索。\n` +
+	const recovery =
 		`恢复路径：等待用户在确认卡点「开始执行」，或重新 propose_plan 提交方案征求确认；` +
-		`在确认前请勿写画布、勿调生成类工具。`
+		`在确认前请勿写画布、勿调生成类工具。`;
+
+	if (input.narrowed) {
+		// 窄化回滚态：工具真的不在列表里 ⇒ 说「已移除」是事实。
+		const removed = input.removed?.length
+			? `\n当前被临时移除的工具：${input.removed.map((n) => `\`${n}\``).join("、")}。`
+			: "";
+		return (
+			`${DISCLOSURE_MARKER}当前方案待确认（待用户确认），写画布与生成类工具临时不可用——已被**临时**从你的可用工具列表移除` +
+			`（不是平台没有这些工具，恢复确认后会重新出现）。${removed}\n` +
+			`这些工具是常驻工具，` +
+			`tool_search 只搜索延迟工具目录、找不到它们——不要反复搜索。\n` +
+			recovery
+		);
+	}
+
+	// L1 常态：工具**仍在**模型可见列表，只是调用被门禁拒绝。
+	return (
+		`${DISCLOSURE_MARKER}当前方案待确认（待用户确认），写画布与生成类工具当前**被门禁挡住**——` +
+		`工具**仍在你的可用工具列表里**，只是此刻调用会被拒绝（不是平台没有这些工具）。\n` +
+		`这些工具是常驻工具，tool_search 只搜索延迟工具目录、找不到它们——` +
+		`它们本来就在你的列表里，**不需要搜索**，不要反复搜索。\n` +
+		recovery
 	);
 }
 
 /**
- * L2：构造**解锁态**披露（「已恢复」）。
+ * L2/L1：构造**解锁态**披露。
  *
- * 对称性义务（spec §3-L2）：进入待确认时告知「工具被临时隐藏 + 如何合规恢复」，
- * 解锁时**必须**对称告知「工具已回来 + 调用路径」——否则模型会守着已经失效的
+ * 对称性义务（spec §3-L2）：进入待确认时告知「被门禁挡住 + 如何合规恢复」，
+ * 解锁时**必须**对称告知「现在可以直接调用」——否则模型会守着已经失效的
  * 「工具不可用」认知继续绕路（上游 plan-mode extension 的 EXECUTING PLAN 披露同款义务）。
  *
- * 措辞纪律（禁造数）：只说「已恢复」这一**事实**与实际恢复的工具名，
+ * ⭐ L1 分支（spec 2026-12-13 §4.2）：按「是否真发生过物理摘除」分两种措辞——
+ * - **无 `restoredTools`**（L1 常态：工具从未被移除）⇒ 说「**门禁已解除**、现在可以直接调用」，
+ *   **不得**说「恢复到你的可用工具列表」（工具本就在列表）、**不得**列「已恢复的工具」（不存在这回事）。
+ * - **有 `restoredTools`**（窄化回滚态：工具真被摘过又加回）⇒ 旧措辞 + **真实**的恢复清单
+ *   （清单是事实，不是编造）。
+ *
+ * 措辞纪律（禁造数）：只说「已解除/已恢复」这一**事实**，
  * **不得**编造「本轮发生过 N 次无效搜索」之类的计数。
  */
 export function buildRestoreDisclosure(
@@ -87,12 +117,18 @@ export function buildRestoreDisclosure(
 	env: Record<string, string | undefined> = process.env,
 ): string | undefined {
 	if (!planStateDisclosureEnabled(env)) return undefined;
-	const restored = input.restoredTools?.length
-		? `\n已恢复的工具：${input.restoredTools.map((n) => `\`${n}\``).join("、")}。`
-		: "";
+	if (input.restoredTools?.length) {
+		// 窄化回滚态：工具真的被摘过又加回 ⇒ 旧措辞 + 真实清单。
+		const restored = `\n已恢复的工具：${input.restoredTools.map((n) => `\`${n}\``).join("、")}。`;
+		return (
+			`${RESTORE_MARKER}方案已确认，写画布与生成类工具**已恢复**到你的可用工具列表，可以直接调用。${restored}\n` +
+			`这些是常驻工具，tool_search 只搜索延迟工具目录——无需再搜索它们，直接调用即可。`
+		);
+	}
+	// L1 常态：工具从未被移除 ⇒ 只讲「门禁解除」。
 	return (
-		`${RESTORE_MARKER}方案已确认，写画布与生成类工具**已恢复**到你的可用工具列表，可以直接调用。${restored}\n` +
-		`这些是常驻工具，tool_search 只搜索延迟工具目录——无需再搜索它们，直接调用即可。`
+		`${RESTORE_MARKER}方案已确认，**门禁已解除**，写画布与生成类工具现在可以直接调用。\n` +
+		`这些工具本就在你的可用列表里，无需再搜索，直接调用即可。`
 	);
 }
 

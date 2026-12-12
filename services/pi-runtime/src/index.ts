@@ -16,12 +16,14 @@ import { setToolVisibility } from "./tools/tiering.js";
 import { GenerationGateStore, checkGenerationGate, GATE_REJECT_ERROR_CODES } from "./gate/generation-gate.js";
 import {
 	clearPlanRunFlag,
-	consumeRestoreSignal,
 	getToolsetNarrow,
 	isPlanPending,
 } from "./gate/plan-gate.js";
 import { registerPlanGateHooks } from "./gate/plan-gate-wiring.js";
-import { registerPlanDisclosureHook } from "./gate/plan-disclosure-wiring.js";
+import {
+	derivePlanDisclosureState,
+	registerPlanDisclosureHook,
+} from "./gate/plan-disclosure-wiring.js";
 import { registerRunEndHooks } from "./gate/subagent-barrier.js";
 import { registerProposeGateHooks } from "./gate/propose-gate.js";
 import { registerToolRejectionFlag } from "./tool-rejection-flag.js";
@@ -106,8 +108,13 @@ const { tools, client: nestClient } = resolveToolsWithClient(metrics, {
 // P1-1（spec 2026-12-07-plan-gate-state-disclosure-design.md）：先注册 plan-pending 态查询。
 // setToolVisibility 为合并语义——下方 connectors 块再叠加 grants 钩子时不会吞掉本钩子。
 // 状态从既有 isPlanPending 派生（sessionId 键域 = canvasSessionId ?? pi 键，与 plan-gate 同公式）。
+// ⭐ L1（spec 2026-12-13 §4.2）：同时给出 `narrowed`（工具是否真被物理摘除）——
+// miss 文案按它分支：L1 常态下常驻工具从未被移除，说「临时隐藏」就是错的。
 setToolVisibility({
-	getGateState: (sessionId) => ({ pending: isPlanPending(sessionId) }),
+	getGateState: (sessionId) => ({
+		pending: isPlanPending(sessionId),
+		narrowed: getToolsetNarrow(sessionId).narrowed,
+	}),
 });
 
 // 连接器装配（CONNECTORS_ENABLED=true 且 Nest client 存在才生效；纯文本模式零工具/零网络）。
@@ -334,19 +341,9 @@ const manager = new SessionManager(
 				// 注册在 transform_context 既有 sanitizer/trust-boundary handler 之后（链式共存）。
 			registerPlanDisclosureHook(harness, {
 				planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
-				stateOf: (key) => {
-					const { narrowed, removed } = getToolsetNarrow(key);
-					// L2 对称披露：解锁态的「已恢复」是**一次性信号**（消费即清）——
-					// 每轮重复注入会膨胀上下文，且上游 EXECUTING PLAN 披露同款一次性语义。
-					const restore = consumeRestoreSignal(key);
-					return {
-						pending: isPlanPending(key),
-						narrowed,
-						removed,
-						restored: restore !== undefined,
-						restoredTools: restore?.tools ?? [],
-					};
-				},
+				// ⭐ L1：状态派生**下沉**到 derivePlanDisclosureState（接线层）——
+				// 生产接线与单测共用同一实现 ⇒ 杜绝「替身重写生产逻辑 ⇒ 判据假绿」。
+				stateOf: (key) => derivePlanDisclosureState(key),
 			});
 			}
 			// P1（spec 2026-11-15）：唯一 before_run_end handler——合成 plan-gate 续跑 + 后台子任务结果回注。

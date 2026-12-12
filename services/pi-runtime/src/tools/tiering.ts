@@ -225,8 +225,13 @@ export interface ToolVisibility {
 	 * 仅用于 miss 文案的诚实披露——告诉模型「常驻工具因方案待确认被门禁临时隐藏，
 	 * tool_search 搜不到它们」。宿主从既有 isPlanPending(sessionId) 派生（禁造数）。
 	 * 默认缺失 ⇒ 老行为逐字节不变。只影响文案，不碰打分/阈值/激活语义。
+	 *
+	 * ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md §4.2）：新增 `narrowed`
+	 * ——「工具是否真被物理摘除」。L1 常态下常驻工具**从未被移除**（只是被门禁挡住），
+	 * 此时说「临时隐藏/搜不到」就是**错的** ⇒ miss 文案必须按 `narrowed` 分支。
+	 * 回滚态（窄化 on）下工具确实被摘 ⇒ 旧措辞才是事实。
 	 */
-	getGateState?: (sessionId: string) => { pending: boolean };
+	getGateState?: (sessionId: string) => { pending: boolean; narrowed?: boolean };
 }
 
 let defaultVisibility: ToolVisibility = {};
@@ -404,13 +409,21 @@ export function createLoadToolsTool(
 			//      被门禁临时从工具列表移除、tool_search 无法找回」，消除「平台没有此工具」
 			//      的错误推断（本次事故 18 次无效搜索 + 输出「工具不可用」的直接来源）。
 			if (matches.length === 0) {
-				const gateState = visibility.getGateState?.(sessionId);
-				onSearch?.("miss", 0, gateState?.pending);
-				const gateHint = gateState?.pending
+			const gateState = visibility.getGateState?.(sessionId);
+			onSearch?.("miss", 0, gateState?.pending);
+			// ⭐ L1：文案按「工具是否真被物理摘除」分支——L1 常态下常驻工具**仍在列表**
+			// （只是被门禁挡住），说「临时隐藏/搜不到」就是错的（会让模型去找一个它
+			// 其实调得到、或误判平台没有的工具）。窄化回滚态下工具确实被摘 ⇒ 旧措辞。
+			const gateHint = gateState?.pending
+				? gateState.narrowed
 					? `\n注意：当前处于方案待确认态，写画布与生成类常驻工具（如 \`upsert_media_node\`、\`set_node_text\`）` +
 						`已被门禁**临时从工具列表移除**——它们是常驻工具，tool_search 只搜延迟工具目录，` +
 						`无法找回它们。请等待确认卡点「开始执行」或重新 propose_plan，不要反复搜索。`
-					: "";
+					: `\n注意：当前处于方案待确认态，写画布与生成类常驻工具（如 \`upsert_media_node\`、\`set_node_text\`）` +
+						`**本来就在你的可用工具列表里**，不需要用 tool_search 搜索——` +
+						`但它们当前被门禁**挡住**，调用会被拒绝。` +
+						`请等待确认卡点「开始执行」或重新 propose_plan，不要反复搜索。`
+				: "";
 				return {
 					content: [
 						{
