@@ -220,6 +220,62 @@ if (!res.ok) {
 
 ---
 
+### 2.6 ⭐⭐ `RepairContext` 字段产出表（**实施可行性**，S-9）
+
+⚠️ **S-9 的缺陷**：A2-1 的 `decideRepair(ctx)` 需要一个 **16 字段**的 `RepairContext`，而本单初稿**只提到了 3 个**（`reentryReady` / `renderQueued` / `draftNodeId`）⇒ **没有任何一个字段写明产出方**。
+
+⇒ **实施者会被卡住**：他必须自己猜 `stepInFlight` / `fallbackMaterialAvailable` / `errorCode` / `autoTried` 从哪来 ⇒ 极可能**自造口径** ⇒ 判据失效。
+
+⚠️ **最危险的是 `stepInFlight`**：它是 §4「单飞锁」的**唯一输入** ⇒ 若实施者拿不到可靠来源而**恒传 false** ⇒ 单飞锁的判定层防线**形同虚设**（虽然还有 state 守卫兜底，见下）。
+
+⇒ **修法：逐字段写死产出方**（下表即实施契约）：
+
+| 字段 | 产出方 | 取值口径 | 性质 |
+|---|---|---|---|
+| `exec` | `node.data.deliveryExecution` | 既有读法（`readExecution`） | 既有 |
+| `plan` | `node.data.deliveryPlan` | 既有读法（`readPlan`） | 既有 |
+| `policy` | `plan.repairPolicy ?? 'auto_then_ask'` | 计划未声明 ⇒ 默认自动后问 | 既有 |
+| `currentPlanDigest` | `deliveryPlanDigest(plan)` | **既有纯函数**，不得自己实现 | 既有 |
+| `now` | `new Date().toISOString()` | 执行层现取 | 既有 |
+| `autoElapsedMs` | 该步 `detail` 的 **`repairAt=`** → `now - 首个 repairAt` | 无 `repairAt` ⇒ **0**（尚未开始修复） | 新增（服务端，S-8） |
+| `singleActionStartedAt` | **派发前**取的时间戳（同一 tick 内有效） | 跨 tick 不需要落库 | 执行层 |
+| **`stepInFlight`** | ⭐ **恒 `false`**（见下方论证） | — | **本单定死** |
+| `renderQueued` | `GenerationRecord` 中存在 `queued|generating` 记录 | 跨进程有效 | 既有 |
+| **`fallbackMaterialAvailable`** | ⭐ 画布上存在**其它** `completed` 生成节点（**不含**本事务涉及的 clip） | 见 S-10 | **本单定死** |
+| `degradableSpec` | ⭐ **恒 `undefined`**（本轮不做降级，§2.3） | — | 本单定死 |
+| `reentryReady` | `prepare` 阶段产出（§2.5 表） | 缺省 ⇒ 未就绪 | 新增（执行层） |
+| `draftNodeId` | `exec.draftNodeId` | 缺失 ⇒ 草稿不存在 | 既有 |
+| `failureReason` | 失败步的 `detail`（无则 `'步骤执行失败'`） | 与 `handoffDecision` 的兜底一致 | 既有 |
+| `errorCode` | 失败步 `detail` 若能解析出 `ErrorCode` 则用之，否则 `'unknown'` | `ErrorCode` 取值见 `generationDiagnostics.ts:3-15` | 既有类型 |
+| `autoTried` | 各步 `detail` 里的 `repair#N` 汇总成 `AutoTriedFact[]`（`{action, attempt, result}`） | 用户在交回前必须知情（§5.5） | 新增（执行层） |
+
+⭐ **`stepInFlight` 恒 `false` 的论证**（三重保险，缺一不可）：
+
+1. **进程级单飞已存在**：`driver.ts:142-144` 的 `tickOnce()` 有 `if (this.running) return` 守卫 ⇒ **同一进程内 tick 串行**；
+2. **当前是单容器单进程**（生产 `lnkpi-api` 单容器）⇒ 跨进程并发不成立；
+3. ⭐ **即使并发也不破上界**：两个 tick 若都读到旧 `exec`（`count=N`）⇒ 都算出 `count=N+1` ⇒ **计数不突破**（不是累加到 N+2）；且 `renderQueued` 防重会挡住重复排队；`repairDeliveryExecution` 把 `state` 置 `running` ⇒ 下一 tick `decideRepair` 第 1 步直接 `noop`（`state_not_needs_repair`）⇒ **不会重复修复**。
+
+⇒ ⇒ **`stepInFlight` 恒 false 是安全的**，且有三重独立保险。⚠️ **但这是「当前部署形态下」的结论** ⇒ 登记为风险 **R-10**（若将来多实例部署，第 1 条保险失效，但第 2/3 条仍成立）。
+
+⚠️ **反模式**：若实施者为了「看起来严谨」而自造一个 `stepInFlight` 口径（例如从 detail 解析）⇒ **那就是第二份口径** ⇒ 违反 §5.2 的同一纪律。
+
+### 2.7 ⚠️ S-10：`fallbackMaterialAvailable` 恒 `false` ⇒ **D-2 选项永不出现**
+
+⚠️ **拍板结论的落地缺口**：§2.3 拍板「D-2 内容降级**不自动**，进交回卡片由用户点选」⇒ 但 `buildRepairOptions` 里 `degrade_content` **仅在 `fallbackMaterialAvailable === true` 时才被加入交回选项**（`deliveryRepair.ts:287-292`）。
+
+⇒ **若该字段恒 `false` ⇒ D-2 选项永不出现 ⇒ 用户在交回卡片里选不到「用已有素材替代」⇒ 拍板落不了地（功能缺失，不是体验问题）**。
+
+⇒ **修法（产出方写死）**：`fallbackMaterialAvailable` = **画布上存在其它 `completed` 的生成节点，且不属于本事务涉及的 clip** ⇒ 语义直白（「有别的素材可用」），且与 D-2 的定义（「用已有素材替代」）一一对应。
+
+⚠️ **口径边界（必须写死，否则又是分叉）**：
+- 「其它」= **排除**本事务 `plan.clips[].nodeId` 覆盖的全部节点；
+- 「素材」= **生成类节点**且 `data.status === 'completed'`（与 A1 的 `allClipsCompleted` 同口径：读 `node.data.status`）；
+- ⛔ **不要求**素材的时长/内容是否匹配该镜头缺口（那是内容语义判断，本单不做）⇒ 交回卡片的选项**只承诺「有素材可选」**，具体选哪个由用户在 A2-3 的卡片里点。
+
+⇒ **落点零新增**：判定只需读画布节点（执行层本就持有画布快照）⇒ 无新 IO、无新字段。
+
+---
+
 ## 3. 动作适配器（`RepairActionKind` → `RunnerAction`）
 
 A2-1 的动作种类与 A4b 的既有派发动作**不同构**，需要一个**显式适配表**（禁隐式映射、禁新建链路）：
@@ -448,6 +504,8 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D12 | 自动路径**零新增付费**：积分余额前后相等、`GenerationRecord` 条数不增 | 单测 + 真机取证 | AC-C1 |
 | ⭐ **AC-D13** | **`prepare` 失败必须消耗一次重试计数**（S-6）：连续 N 次 `prepare` 失败 ⇒ `repair#N` 计数 = N；达 `REPAIR_MAX_COUNT` 后**必须停止重试并交回**（`repair_count_exhausted`）⇒ ⛔ **禁止无限循环** | 单测（连续 5 次 prepare 失败 ⇒ 计数为 3 且事务转 `awaiting_user`，**不得**出现第 4 次尝试） | 上游 AC-C4 / §6.3 |
 | ⭐ **AC-D14** | **计数绝不突破 `REPAIR_MAX_COUNT`**（S-7）：已达上界（`repair#3`）的事务 ⇒ tick 后计数**仍为 3**（不得变 4）、**零 prepare 调用**（草稿状态/epoch 不得变） | 单测（构造上界事务 → 跑 tick → 断言计数 == 3 且 prepare 调用数 == 0） | 上游 AC-C4 |
+| ⭐ **AC-D15** | **`RepairContext` 16 字段的产出方逐条落地**（S-9）：尤其 `stepInFlight` **恒 false**、`degradableSpec` **恒 undefined**、`policy` 缺省 `'auto_then_ask'`、`currentPlanDigest` 用**既有** `deliveryPlanDigest` | 单测（逐字段断言 ctx 取值）+ **静态断言**（执行层不得自建 `stepInFlight` 口径） | §2.6 |
+| ⭐ **AC-D16** | **D-2 选项在有素材时确实出现**（S-10）：画布存在**其它** `completed` 生成节点 ⇒ 交回件 `repairOptions` 含 `degrade_content`；无素材 ⇒ 不含 | 单测（两场景各一） | §2.7 / AC-C8 |
 
 > **变异自检最低集合**（本单新增，沿用上游纪律「变异必须按预期转红」）：
 > 1. 去掉适配器的付费闸 ⇒ AC-D7 必须转红；
@@ -457,7 +515,10 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 > 5. 去掉活跃集合里的 `awaiting_user` ⇒ AC-D8 必须转红；
 > 6. 把 `needs_repair` 投影回 `needs_user` ⇒ AC-D10 必须转红；
 > 7. ⭐ 去掉 `prepare` 失败时的「计数 +1」⇒ AC-D13 必须转红（断言「计数恒为 0 ⇒ 无限重试」）；
-> 8. ⭐ 去掉「预判」段（直接 prepare 后判定）⇒ AC-D14 必须转红（计数会变 4 ⇒ **上界被突破**）。
+> 8. ⭐ 去掉「预判」段（直接 prepare 后判定）⇒ AC-D14 必须转红（计数会变 4 ⇒ **上界被突破**）；
+> 9. ⭐ 把 `fallbackMaterialAvailable` 恒传 `false` ⇒ AC-D16 必须转红（**D-2 选项永不出现在交回卡片** ⇒ 拍板落不了地）。
+>
+> ⭐ **变异自检第 10 项**：把 `stepInFlight` 改成「从 detail 解析」等**自造口径** ⇒ AC-D15 的**静态断言**必须转红（执行层不得出现第二份单飞口径）。
 
 ---
 
@@ -474,6 +535,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **R-7 两处活跃集合口径继续分叉** | driver **改用** shared 的 `isActiveDeliveryExecution`（§5.2） |
 | ⭐⭐ **R-8 `prepare` 失败 ⇒ 无限重试 + 三重上界全部失效**（S-6 派生） | `prepare` **自控失败路径**：失败 ⇒ `repairDeliveryExecution`（计数 +1）→ `failDeliveryExecution`（步 failed / 保留计数）⇒ 至多 3 次 ⇒ 达上界交回。**禁止**落进既有 `dispatch` 的 `advance failed`（计数不增 ⇒ 无限循环）。判据 **AC-D13** + 变异自检第 7 项 |
 | ⭐ **R-9 计数突破上界**（S-7 派生）：prepare 在 decide 之前 ⇒ 计数已满时 prepare 仍跑一次 ⇒ 失败后计数变 4 | **两段 decide**：先「不带证据」预判 `decideRepair` ⇒ 上界类 reason 直接交回（**不执行 prepare**）⇒ 计数恒 ≤ 3。判据 **AC-D14** + 变异自检第 8 项 |
+| ⭐ **R-10 `stepInFlight` 恒 false 的前提是「单容器单进程」**（S-9） | 三重保险：①driver 进程级单飞（`driver.ts:142-144`）②当前单容器单进程 ③即使并发也**不破上界**（两 tick 同读旧 exec ⇒ 计数同为 N+1；`state='running'` ⇒ 下 tick `noop`；`renderQueued` 防重）。⚠️ 若将来**多实例部署** ⇒ 第 ① 条失效（但 ②③ 仍成立）⇒ 本单登记在案 |
 | **回归面** | 触碰 `delivery-runner.service.ts` / `delivery-runner.driver.ts` / `delivery-execution.service.ts` / `pi-events.ts`；**不改** `packages/shared/src/deliveryRepair.ts` / `deliveryRunner.ts` / `deliveryExecution.ts` / `deliveryPlan.ts`（零新字段、零 shared 改动） |
 | **部署路径** | 本单改 `apps/server/**` ⇒ **命中 `deploy.yml` paths** ⇒ 触发一次冷构建部署；**不改 `package.json`**（避免额外触发） |
 
@@ -483,7 +545,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 
 | 步 | 内容 | 门禁 |
 |---|---|---|
-| **A2-2-1** | 执行层接线：**三段执行序**（预判 `decideRepair` → `prepare` → 判定 `decideRepair`）+ 适配器 + `repair()` 落库 + `repairAt=` 写入（S-7 / S-8） | server 单测（AC-D1~D7 / D13 / D14） |
+| **A2-2-1** | 执行层接线：**三段执行序**（预判 `decideRepair` → `prepare` → 判定 `decideRepair`）+ 适配器 + `repair()` 落库 + `repairAt=` 写入 + **ctx 16 字段产出**（S-7 / S-8 / S-9 / S-10） | server 单测（AC-D1~D7 / D13~D16） |
 | **A2-2-2** | 交回迁移 + 活跃集合统一 | server 单测（AC-D8~D9） |
 | **A2-2-3** | 进度投影契约（服务端侧） | server 单测（AC-D10） |
 | **A2-2-4** | 全量回归 + 变异自检（**8 项**） | 全量 server 测试通过 + 变异按预期转红 |
@@ -506,9 +568,9 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 
 ## 12. 实施记录
 
-### 12.1 立项后的对抗性自审（抓到的 7 处规格自身缺陷，已修）
+### 12.1 立项后的对抗性自审（抓到的 9 处规格自身缺陷，已修）
 
-规格初稿写完后做了**三轮**对抗性自审（把自己当评审人），抓到 **7 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
+规格初稿写完后做了**四轮**对抗性自审（把自己当评审人），抓到 **9 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -520,6 +582,8 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | ⭐⭐ **S-6** | §2.5 写「prepare 重置失败 ⇒ **直接交回（不消耗重试计数）**」 | ⚠️⚠️ **会导致无限循环 + 三重上界全部失效**：既有 `dispatch` 的 `render_propose` 失败分支是 `advance({key:'render',status:'failed'})` ⇒ `failDeliveryExecution` 末尾 `state:'needs_repair'`（`deliveryExecution.ts:180`）⇒ 事务回 `needs_repair`，而 **`repair#N` 计数不增**（`repairDeliveryExecution` 从未被调用）⇒ 下一 tick 再次 prepare、再次失败 ⇒ **无限重试**；且 `repair_count_exhausted` 上界**永远不触发**（计数恒为 0）⇒ 与上游 §12.7 同源的**第 5 种形态**：实现没错、但**防线落在调用方** | 改为：**prepare 自己调 `timelines.edit`（同 service、同 ops，成功语义与既有 `render_propose` 一致）但失败处理自控** ⇒ 失败时 `repairDeliveryExecution`（计数 +1）→ `failDeliveryExecution`（步 failed / `state=needs_repair` / 保留计数）⇒ 至多 3 次 ⇒ 达上界后交回。**新增 AC-D13** + **变异自检第 7 项**；同时修订 **AC-D4**（旧措辞「不消耗计数」与上界语义冲突） |
 | ⭐⭐ **S-7** | §2.5 执行序写成「**prepare → decide**」两段 | ⚠️ **会让计数突破上界**：上界检查在 `decideRepair` **第 5 步**，而 prepare 在 decide **之前** ⇒ 计数已达 3 时 prepare **仍会执行一次** ⇒ 若再失败 ⇒ 计数变 **4 > 3** ⇒ **上界被突破**（AC-D13 断言「计数为 3」会红）。根因是**收口点太晚** | 改为**三段「预判 → prepare → 判定」**：预判用**不带证据**的 `decideRepair`，按 `handoff.reason` 分类 —— 上界类（`repair_count_exhausted` / `repair_time_exhausted` / `single_action_timeout`）与策略类（`policy_ask_only`）**直接交回、不执行 prepare**；只有 `no_auto_action_available`（唯一「缺证据」类）才进 prepare。⭐ **零第二份口径**（预判与判定都调同一个纯函数、读同一批常量）。新增 **AC-D14** + **变异自检第 8 项** + **风险 R-9** |
 | ⭐ **S-8** | §6.2 写「时长上界时间源 = `detail` 追加 `repairAt=<ISO>`」 | ⚠️ **判据测不到它声称要测的东西**：全仓 `grep -rn "repairAt" packages apps`（**含测试**）**零命中** ⇒ 该机制**根本不存在**；`autoElapsedMs` 只是 `decideRepair` 的 ctx 入参（`deliveryRepair.ts:321`），**无任何生产方** ⇒ 若实施者照判据写测试，AC-D5 会 **vacuously 通过**（断言「只含一个 `repairAt=`」在「一个都没有」时也成立） | 明确落点：**由 A2-2 服务端执行层写**（**不写 shared** ⇒ 维持「零 shared 改动」）⇒ 写入点 = 调 `repairDeliveryExecution` **之前**追加进该步 `detail`（`repairDeliveryExecution` 只替换 `repair#N`、保留全文 ⇒ `repairAt=` 不被覆盖）；**幂等**（已有则不重复写）；**只在 ③ 判定为 `repair` 时写**（预判不写）；AC-D5 补「存在性」断言（未执行修复时**不含**、执行过后**恰含 1 个**） |
+| ⭐⭐ **S-9** | 全文**未写明 `RepairContext` 任一字段的产出方**（初稿只提到 `reentryReady` / `renderQueued` / `draftNodeId` 三项，而 `RepairContext` 实有 **16 字段**） | ⚠️ **实施可行性缺口**：实施者必须自己猜 `stepInFlight` / `fallbackMaterialAvailable` / `errorCode` / `autoTried` 的来源 ⇒ 极可能**自造口径** ⇒ 判据失效。⚠️ 最危险是 `stepInFlight`（§4 单飞锁的**唯一输入**）⇒ 拿不到可靠来源就**恒传 false** ⇒ 防线形同虚设 | 新增 **§2.6 ctx 字段产出表**（16 字段逐条写死：产出方 / 取值口径 / 既有 or 新增）。其中 `stepInFlight` **恒 false**，并给出**三重保险**论证（driver 进程级单飞 `driver.ts:142-144` + 单容器单进程 + 即使并发也不破上界：两 tick 同读旧 exec ⇒ 计数同为 N+1；`state='running'` ⇒ 下 tick `noop`；`renderQueued` 防重）。⚠️ 同时**登记 R-10**（多实例部署时第 1 条保险失效，但 ②③ 仍成立）。新增 **AC-D15** |
+| ⭐⭐ **S-10** | §2.3 拍板「D-2 内容降级**不自动**，进交回卡片由用户点选」，但**没写 `fallbackMaterialAvailable` 怎么产出** | ⚠️ **拍板落不了地**：`buildRepairOptions` 里 `degrade_content` **仅在 `fallbackMaterialAvailable === true` 时才加入交回选项**（`deliveryRepair.ts:287-292`）⇒ 若恒 `false` ⇒ **D-2 选项永不出现** ⇒ 用户在交回卡片里**选不到**「用已有素材替代」⇒ **功能缺失**（不是体验问题） | 新增 **§2.7** 写死产出方：**画布上存在其它 `completed` 生成节点且不属于本事务涉及的 clip**（「其它」= 排除 `plan.clips[].nodeId` 全覆盖；「素材」= 生成类节点且 `data.status === 'completed'`，与 A1 `allClipsCompleted` 同口径）；⛔ **不**要求素材时长/内容是否匹配该缺口（内容语义本单不做）⇒ 卡片只承诺「有素材可选」，选哪个由用户在 A2-3 点。落点**零新增**（执行层本就持有画布快照）。新增 **AC-D16** + **变异自检第 9 项** |
 
 ⭐ **方法论**：规格自审要专门盯「判据是否真能测到它声称要测的东西」——
 S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不是接线）。
@@ -536,6 +600,10 @@ S-6 里 prepare 的**成功**语义与既有 `render_propose` 完全一致（可
 **要么把收口提前（预判），要么让消耗由判定层裁决（两段 decide）**。
 ⭐ **S-8**：**判据要断言「存在」，不只断言「不重复」** —— 「只含一个 X」在「一个都没有」时 **vacuously 通过**
 ⇒ 必须配一条「执行过后确实含 X」的**存在性**断言。
+⭐ **S-9**：**跨模块接口必须逐字段写死产出方** —— 只写「用了 `decideRepair(ctx)`」等于没写；
+实施者会自造口径 ⇒ 尤其**防线类字段**（`stepInFlight`）自造 ⇒ 防线形同虚设。
+⭐ **S-10**：**拍板结论要验「它真的能落地」** —— 「D-2 进交回卡片由用户点选」这条，
+若卡片选项受某个布尔闸控制而该闸恒 false ⇒ 拍板**等于没做** ⇒ 拍板后必须回查「选项的实际生成条件」。
 ⭐ **S-5 补一条**：**给既有行为贴「红线」之前，先确认那是不是既有行为** ——
 本轮差点把「A4b 的两 tick 推进」当成「A2 的语义错误」⇒ 差点改坏既有语义。
 
