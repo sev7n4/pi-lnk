@@ -10,7 +10,7 @@
  *     喂**真实帧形态**（`{type:'task_list', data:{items:[...]}}`），
  *     断言宿主 dep 回调被触发 ⇒ 咬得住「帧到了但没通知」这一层。
  *
- * ⚠️ **为什么不用静态断言**（「源码里含 onDeliveryHandoff」）：
+ * ⚠️ **为什么不用静态断言**（「源码里含 delivery_handoff」）：
  *   静态断言**证明不了**它在生产形态下会触发（`import≠调用` 同族缺陷）。
  *
  * ⚠️ **会话归属检查的既有约束**：`useAgentObserver` 的 onEvent 首行是
@@ -58,9 +58,9 @@ vi.mock('@/services/points-events', () => ({
 
 const { useAgentObserver } = await import('./useAgentObserver')
 
-/** deps 的最小形状（只需 `onDeliveryHandoff` 可断言）。 */
+/** deps 的最小形状（只需 `handleEvent` 可断言）。 */
 interface TestDeps extends Record<string, unknown> {
-	onDeliveryHandoff: ReturnType<typeof vi.fn>
+	handleEvent: ReturnType<typeof vi.fn>
 }
 
 /** 最小 deps 假实现：只提供被顶层触碰到的字段。 */
@@ -91,7 +91,6 @@ function makeDeps(over: Record<string, unknown> = {}): TestDeps {
 		emitTurnComplete: vi.fn(),
 		setPoints: vi.fn(),
 		reloadAuthoritativeHistory: vi.fn(),
-		onDeliveryHandoff: vi.fn(),
 		...over,
 	} as TestDeps
 }
@@ -119,7 +118,10 @@ describe('S-18 · useAgentObserver 交付执行交回信号通道', () => {
 			data: { items: [{ id: 'dexec:timeline', title: '时间线', status: 'needs_user' }] },
 		})
 
-		expect(deps.onDeliveryHandoff).toHaveBeenCalledTimes(1)
+		// ⭐ 合成事件（复用既有 handleEvent 键 ⇒ 不新增 agent rail 注入契约键）
+		expect(deps.handleEvent).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'delivery_handoff' }),
+		)
 	})
 
 	it('旁观模式：task_list 只有 retrying（自愈中）⇒ **不**触发（非终态不打扰）', () => {
@@ -131,7 +133,7 @@ describe('S-18 · useAgentObserver 交付执行交回信号通道', () => {
 			data: { items: [{ id: 'dexec:timeline', title: '时间线', status: 'retrying' }] },
 		})
 
-		expect(deps.onDeliveryHandoff).not.toHaveBeenCalled()
+		expect(deps.handleEvent).not.toHaveBeenCalled()
 	})
 
 	it('旁观模式：非 task_list 帧 ⇒ 不触发', () => {
@@ -141,7 +143,7 @@ describe('S-18 · useAgentObserver 交付执行交回信号通道', () => {
 		capturedOnEvent!({ type: 'text_delta', data: { text: 'x' } })
 		capturedOnEvent!({ type: 'heartbeat', data: {} })
 
-		expect(deps.onDeliveryHandoff).not.toHaveBeenCalled()
+		expect(deps.handleEvent).not.toHaveBeenCalled()
 	})
 
 	it('会话归属不匹配 ⇒ 不触发（既有归属检查不被绕过）', () => {
@@ -153,7 +155,7 @@ describe('S-18 · useAgentObserver 交付执行交回信号通道', () => {
 			data: { items: [{ id: 'dexec:timeline', title: '时间线', status: 'needs_user' }] },
 		})
 
-		expect(deps.onDeliveryHandoff).not.toHaveBeenCalled()
+		expect(deps.handleEvent).not.toHaveBeenCalled()
 	})
 
 	it('本端回合模式：同样触发（两种模式都覆盖，不因 ownTurn 分支重复或丢失）', () => {
@@ -166,6 +168,8 @@ describe('S-18 · useAgentObserver 交付执行交回信号通道', () => {
 			data: { items: [{ id: 'dexec:timeline', title: '时间线', status: 'needs_user' }] },
 		})
 
-		expect(deps.onDeliveryHandoff).toHaveBeenCalledTimes(1)
+		expect(deps.handleEvent).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'delivery_handoff' }),
+		)
 	})
 })

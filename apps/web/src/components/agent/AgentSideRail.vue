@@ -2341,12 +2341,6 @@ const observer = useAgentObserver({
   // （loadHistory 内置去重/覆盖）；是否在跑由 composable 守卫（agent.isStreaming /
   // observerTurnActive），此处不重复判。
   reloadAuthoritativeHistory: () => void loadHistory(),
-  // ⭐⭐ **S-18：交付执行交回信号 ⇒ 画布自动可见**。
-  // ⚠️ 这条通道**独立于 ownTurn / 旁观模式**：交回发生在回合之外（5s tick 驱动），
-  //   画布页恒为旁观模式 ⇒ 交回帧进不了 `handleEvent` 的 task_list 分支。
-  // ⭐ 保留 `handleEvent` 里那条 emit（响应体流路径需要）；两者都触发时，
-  //   画布侧 `refreshDeliveryExecutions` 是幂等 merge ⇒ 双发无害。
-  onDeliveryHandoff: () => emit('deliveryExecutionChanged'),
 })
 
 async function reconnectStream() {
@@ -2644,6 +2638,13 @@ function handleEvent(event: { type: string; data: unknown }) {
   // 任一「agent 已在这条补充上产出内容」的事件到达 → 气泡推进到「已接住」（不用等模型复述）
   if (QUEUE_APPLIED_EVENTS.has(event.type)) queue.markQueueApplied()
   switch (event.type) {
+    case 'delivery_handoff':
+      // ⭐⭐ **S-18：交付执行「交回」信号**（画布侧自动可见性的唯一触发点）。
+      // ⚠️ 这是 `useAgentObserver` 在**旁观模式**下合成的专用事件（排他分派会丢弃 `task_list`），
+      //   走既有 `handleEvent` 键 ⇒ **不新增 agent rail 注入契约键**（G3 棘轮是冻结上界）。
+      // ⭐ 零副作用：不碰 taskProgress / 不 scrollToBottom / 不触发任务列表轮询。
+      emit('deliveryExecutionChanged')
+      break
     case 'text_replace':
       agent.replaceAssistantText((event.data as { text: string }).text)
       scrollToBottom()

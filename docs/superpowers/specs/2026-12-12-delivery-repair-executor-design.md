@@ -862,18 +862,23 @@ timeline 步再失败时事务级计数仍为 2 ⇒ 否则**已完成步上的�
 **画布页恒为旁观模式** ⇒ 交回帧永远进不了 `handleEvent` ⇒
 `shouldNotifyDeliveryExecutionChanged` 永不执行 ⇒ 画布永不自动可见。
 
-**（3）修法**：给 `useAgentObserver` 增加**与 ownTurn / 旁观模式解耦**的独立交回信号通道
-（`onDeliveryHandoff` dep），判定**置于分支之前** ⇒ 两种模式都能触发；
+**（3）修法**：判定**置于 ownTurn / 旁观分支之前** ⇒ 两种模式都能触发；
 判定复用既有纯函数 `shouldNotifyDeliveryExecutionChanged`（**零第二份口径**）。
-`AgentSideRail` 侧传入 `() => emit('deliveryExecutionChanged')`。
-⭐ **保留** `handleEvent` 里那条 emit（**响应体流**路径需要）；两者都触发时画布侧
-`refreshDeliveryExecutions` 是幂等 merge ⇒ 双发无害。
+
+⭐⭐ **不新增注入契约键**（CI 实证的硬约束）：agent rail 的注入契约是**冻结**的
+（`scripts/verify-agent-rail-gates.py` G3 棘轮：总量 ≤ 84 **且**逐点不超 `INJECTION_BASELINE`）——
+第一版实现新增 `onDeliveryHandoff` 回调 ⇒ CI 红：`useAgentObserver` 14/13、`callback_keys` 21/20。
+⇒ 改用**合成事件**复用既有 `handleEvent` 键：`delivery_handoff` 类型在宿主 `handleEvent` 有专属分支
+⇒ **零副作用**（不碰 taskProgress / 不 scrollToBottom / 不触发任务列表轮询），
+且**会话归属检查不被绕过**（判定仍在 `useAgentObserver` 内）。
+⭐ **保留** `handleEvent` 里 `task_list` 分支原有的那条 emit（**响应体流**路径需要）；
+两者都触发时画布侧 `refreshDeliveryExecutions` 是幂等 merge ⇒ 双发无害。
 
 **（4）判据**：`apps/web/src/components/agent/useAgentObserver.deliveryHandoff.test.ts` **5 条**（**行为级**）——
 捕获 `createFollowUpTailListener` 收到的 `onEvent`，喂**真实帧形态**，
-断言宿主 dep 回调被触发 ⇒ 咬得住「帧到了但没通知」这一层；
-⛔ 不用静态断言（「源码里含 `onDeliveryHandoff`」**证明不了**生产形态会触发）。
-⇒ 变异自检 **3/3 按预期转红**（M1 删 `onDeliveryHandoff?.()` ⇒ 2 failed /
+断言宿主 `handleEvent` 收到 `delivery_handoff` **合成帧** ⇒ 咬得住「帧到了但没通知」这一层；
+⛔ 不用静态断言（「源码里含 `delivery_handoff`」**证明不了**生产形态会触发）。
+⇒ 变异自检 **3/3 按预期转红**（M1 删合成调用 ⇒ 2 failed /
 M2 退回原缺陷形态「只有本端回合才处理」⇒ 1 failed / M3 判定恒真 ⇒ 1 failed）。
 
 ⚠️ **等价变异留痕**：原拟 M3「去掉 `payload.type === 'task_list'` 检查」是**等价变异**——
