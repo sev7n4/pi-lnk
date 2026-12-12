@@ -813,8 +813,41 @@ timeline 步再失败时事务级计数仍为 2 ⇒ 否则**已完成步上的�
 
 | # | 事实 | 对 A2-3 的影响 |
 |---|---|---|
-| F-1 | 探针抓到的 SSE `task_list` 帧**确实到达浏览器**（89 次轮询里帧数单调 0→8）⇒ **交付执行进度通道是通的**（走 `subscribeSessionDeliveryExecution` → creditQueue → SSE，**不是** `runEventStream`） | 跨端契约 §7 的 `retrying` **有真实生产者且真实到达前端** ⇒ A2-3 的进度侧不必另造通道 |
+| F-1 | ⚠️ **已修正（2026-12-13）**：原写「探针抓到的 SSE `task_list` 帧**确实到达浏览器**（89 次轮询里帧数单调 0→8）」—— **这是假绿**：那 8 帧**全部是 heartbeat**，**没有一帧携带交付执行信息**（A2-3 上线后复测：`nonHeartbeatFramesSeen: []`、`frameTotal: 3` 全 heartbeat）。真实事实见 **S-17** | ~~A2-3 的进度侧不必另造通道~~ ⇒ **推翻了**：「task_list 帧在交付自愈路径上从来不会到达浏览器」 |
 | F-2 | 但 `checklist` **恒为 0** ⇒ 任务清单**没有渲染** ⇒ 任务清单是 **turn 绑定**（需有助手消息宿主），探针会话无对话轮次 ⇒ 无宿主 | ⇒ **修复项卡片不能挂在 turn 上**，必须挂在**画布节点**上（`node.data.deliveryExecution.handoff`）⇒ 与 S-14 的单一读取点一致 |
+
+#### (4) ⭐⭐⭐ S-17：**交回状态在回合外永不可见** ⇒ 用户必须手动刷新页面（P1，2026-12-13 A2-3 上线后 CDP 复测命中）
+
+**（1）现象**：A2-3 上线（PR #1128，master `dc2180f2`）后的生产 CDP 复测：
+交回态**一切就绪**（`afterReloadBanner: true`「1 个交付待处理节点」、`afterReloadBadges: 1`、
+点徽标 ⇒ 卡片出现且**只含 2 个可执行选项**（付费项 `resubmit_generate` 被正确过滤）、
+点选项 ⇒ 服务端 `awaiting_user → running` + `handoff` 清除 ⇒ **交互闭环成立**），
+**但** `autoVisibleBanner: false` / `autoVisibleBadges: 0` ⇒ **不刷新页面就完全不可见**。
+
+**（2）根因（代码事实 + 生产实测双向锁定）**：
+`delivery_execution` → `task_list` 帧的桥接**只存在于 `streamFromPiRuntime`**（`agent.service.ts` 的回合执行路径），
+其订阅生命周期**绑定在 agent 回合执行期间**；而交付自愈由 5s tick 推进、**交回（`awaiting_user`）发生在回合之外**
+⇒ 回合外交回时**没有任何订阅者** ⇒ `delivery_execution` 事件被丢弃 ⇒ 前端 `AgentSideRail` 的
+`shouldNotifyDeliveryExecutionChanged` **永不触发** ⇒ 画布侧永不自动可见。
+生产侧独立佐证：交回后 10 秒内浏览器 `frameTotal` 停在 3 且**全为 heartbeat**（`nonHeartbeatFramesSeen: []`）。
+
+**（3）修法**：把该桥接**提升到 `runEventStream`**（前端 SSE 长连接的**唯一**入口，`/api/agent/runs/events`）：
+新增 `deliveryExecutionUnsub` 补桥（与既有 `credit_tx` / `turn_ack` / `user_utterance` 补桥**同款范式**）：
+`queue.push(帧)` + **`notify?.()`**（⚠️ 必须唤醒：主循环阻塞在 `await new Promise(resolve => notify = resolve)`，
+不唤醒则帧要等下一次自然事件才被 drain ⇒ 实测「交回后 10s 内零帧到达」）+ `finally` 里退订。
+⭐ **前端零改动**：帧形态沿用既有 `deliveryExecutionTaskEvents`（`task_list` + `dexec:` 前缀 id）⇒ A2-3 的既有信号源直接生效。
+
+**（4）判据（打��真实缺陷路径）**：`apps/server/src/agent/agent.service.delivery-execution-bridge.test.ts` 4 条 ——
+刻意让 mock 的 pi 客户端**不产生任何帧** ⇒ **唯一可能出现的帧就是补桥推入的那一帧** ⇒ 断言不会假绿；
+⚠️ 反面：只断言「调用了 `subscribeSessionDeliveryExecution`」是假绿（**import≠调用**）⇒ 必须断言**帧真的到达消费者**。
+⇒ 变异自检 **3/3 按预期转红**（M1 删 `queue.push` ⇒ 3 failed / M2 删 `notify?.()` ⇒ 3 failed / M3 删退订 ⇒ 1 failed）。
+
+**（5）诚实边界**：
+- 本单只修「**可见性通道**」，**不改任何交付语义**（不碰阶梯、不碰上界、不碰选项集合）。
+- 路由键一致性（订阅键 `threadId||sessionId` vs emit 键 `sessionId`）沿用既有 `turn_settled` 补桥的同款约束，
+  **fork 线程的不对称不在本单修**（既有缺口，非本单引入）。
+- ⓘ 「回合内交回」时 `streamFromPiRuntime` 与 `runEventStream` **各有**一份桥，但前端**只消费 `/runs/events` 一条流**
+  （`useAgentObserver.ts`：「本端主流已并入 GET /runs/events 通道」）⇒ **不产生重复帧**（按 `dexec:` id 合并亦幂等）。
 
 ### 12.2 实施记录
 
