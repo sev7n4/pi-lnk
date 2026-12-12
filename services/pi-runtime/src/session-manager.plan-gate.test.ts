@@ -118,7 +118,12 @@ function makeManager(): SessionManager {
 	return new SessionManager(tools, "", modelFactory, undefined, {
 		onSessionCreated(sessionId, harness) {
 			// 与 index.ts 同一接线源：planKey = canvasSessionId ?? key，测试无画布映射 ⇒ 即 key。
-			registerPlanGateHooks(harness, { planKey: sessionId, tiers, metrics: metricsStub });
+			registerPlanGateHooks(harness, {
+				planKey: sessionId,
+				tiers,
+				metrics: metricsStub,
+				base: () => tools.map((t) => t.name),
+			});
 			registerRunEndForTest(sessionId, harness);
 		},
 	}, undefined, sharedConfig());
@@ -192,7 +197,12 @@ test("plan-gate 接线：keep（不确认）后写工具被拦", async () => {
 	const tiers = new Map(tools.map((t) => [t.name, t.tier]));
 	const sm = new SessionManager(tools, "", modelFactory, undefined, {
 		onSessionCreated(sessionId, harness) {
-			registerPlanGateHooks(harness, { planKey: sessionId, tiers, metrics: metricsStub });
+			registerPlanGateHooks(harness, {
+				planKey: sessionId,
+				tiers,
+				metrics: metricsStub,
+				base: () => tools.map((t) => t.name),
+			});
 			registerRunEndForTest(sessionId, harness);
 		},
 	}, undefined, sharedConfig());
@@ -231,7 +241,12 @@ async function runProposeAndReopen(
 	const tiers = new Map(tools.map((t) => [t.name, t.tier]));
 	const sm1 = new SessionManager(tools, "", modelFactory, undefined, {
 		onSessionCreated(sessionId, harness) {
-			registerPlanGateHooks(harness, { planKey: sessionId, tiers, metrics: metricsStub });
+			registerPlanGateHooks(harness, {
+				planKey: sessionId,
+				tiers,
+				metrics: metricsStub,
+				base: () => tools.map((t) => t.name),
+			});
 			registerRunEndForTest(sessionId, harness);
 		},
 	}, undefined, sharedConfig());
@@ -245,7 +260,12 @@ async function runProposeAndReopen(
 	resetPlanState(key);
 	const sm2 = new SessionManager(tools, "", modelFactory, undefined, {
 		onSessionCreated(sessionId, harness) {
-			registerPlanGateHooks(harness, { planKey: sessionId, tiers, metrics: metricsStub });
+			registerPlanGateHooks(harness, {
+				planKey: sessionId,
+				tiers,
+				metrics: metricsStub,
+				base: () => tools.map((t) => t.name),
+			});
 			registerRunEndForTest(sessionId, harness);
 		},
 	}, undefined, sharedConfig());

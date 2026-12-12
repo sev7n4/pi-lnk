@@ -3737,6 +3737,18 @@ export class SessionManager {
 		}
 		return this.toolEnsemble;
 	}
+
+	/**
+	 * 门禁声明集还原的 **base 权威面**（装配期常驻全集，含 gated 写工具）。
+	 *
+	 * 与 `healToolsetOnResume` 的 base 参数**同源**（同一个 getToolEnsemble 快照）——
+	 * 两处口径必须一致，否则声明集会在「resume 治愈」与「execute 还原」两条路径间
+	 * 反复漂移（spec 2026-12-12-gate-toolset-restore-rootfix-design.md §3-L0）。
+	 * public：index.ts 的 plan-gate wiring 注入需要（还原目标集的权威面来源）。
+	 */
+	getBaseToolNames(): readonly string[] {
+		return this.getToolEnsemble().activeToolNames;
+	}
 }
 
 export class ConflictError extends Error {

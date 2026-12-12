@@ -98,7 +98,12 @@ function makeManager(registry: PendingToolRegistry, responses: unknown[]): Sessi
 	const sm = new SessionManager(tools, "", modelFactory, undefined, {
 		onSessionCreated(sessionId, harness) {
 			captured = harness;
-			registerPlanGateHooks(harness, { planKey: sessionId, tiers, metrics: metricsStub });
+			registerPlanGateHooks(harness, {
+				planKey: sessionId,
+				tiers,
+				metrics: metricsStub,
+				base: () => tools.map((t) => t.name),
+			});
 			registerRunEndHooks(harness, {
 				sessionId,
 				coordinator: new SubagentCoordinator(),

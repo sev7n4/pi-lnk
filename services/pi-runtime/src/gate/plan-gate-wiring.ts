@@ -23,9 +23,19 @@ import {
 	shouldBlockForPlan,
 	isPlanPending,
 	setToolsetNarrow,
+	markToolsetNarrowed,
+	markToolsetRestored,
+	consumeEverNarrowed,
 	getToolsetNarrow,
+	PLAN_GATED_TIERS,
 } from "./plan-gate.js";
-import { computeConverged, computeNarrow, computeRestore } from "./toolset-overlay.js";
+import {
+	computeConverged,
+	computeNarrow,
+	computeRestore,
+	computeRestored,
+	pickActivatedBySearch,
+} from "./toolset-overlay.js";
 
 /** 与 session-manager.ts 的 MAIN_LANE 同值。刻意本地声明：wiring 不 import session-manager
  * （避免巨模块依赖面 + 潜在循环）；两处语义锚定 vendor lane 名 "main"，漂移会被行为级
@@ -120,6 +130,41 @@ async function appendTaskEntry(
 	}
 }
 
+/**
+ * L0 还原权威面（spec 2026-12-12-gate-toolset-restore-rootfix-design.md §3-L0）。
+ *
+ * - `base`：装配期常驻全集（含 gated 写工具）——与 #914 `healToolsetOnResume` 的
+ *   base 参数**同源**（session-manager 的 `getToolEnsemble().activeToolNames`）。
+ * - `activated`：transcript 累计 tool_search 激活集——与 heal 的 activated 参数**同源**
+ *   （`pickActivatedBySearch`）。缺省时由本模块从 lane 现算。
+ *
+ * 有了这两个面，**还原目标集可被幂等投影重算**（base ∪ activated），
+ * 不再依赖 `narrowedRemoved` 记账 ⇒ 记账丢失/被覆写/进程重启都不影响正确性。
+ */
+export interface PlanGateToolsetFaces {
+	/** 装配期常驻全集（base）。 */
+	base: () => readonly string[];
+	/** transcript 累计 tool_search 激活集（activated）；缺省时从 lane 的 transcript 现算。 */
+	activated?: () => readonly string[] | Promise<readonly string[]>;
+}
+
+/** 从 lane 的 transcript 现算 tool_search 累计激活集（#914 heal 同源）。
+ *  fail-soft：无 findEntries / 抛错 ⇒ 返回空集（退化为「只还原 base」，不抛不阻塞 run）。 */
+async function pickActivatedFromLane(
+	lane: unknown,
+	context: Context,
+): Promise<string[]> {
+	try {
+		const find = (lane as { findEntries?: (q: unknown, c: Context) => Promise<unknown[]> })
+			.findEntries;
+		if (typeof find !== "function") return [];
+		const entries = await find.call(lane, undefined, context);
+		return pickActivatedBySearch(Array.isArray(entries) ? entries : []);
+	} catch {
+		return [];
+	}
+}
+
 /** B-1 声明集收缩/还原的单次应用（plan §2-D1/D2）。fail-open：声明集是优化不是正确性
  *  （before_tool 拦截仍在），任何 lane 访问失败只 warning，不阻塞 run。 */
 async function applyToolsetOverlay(
@@ -128,7 +173,11 @@ async function applyToolsetOverlay(
 	planKey: string,
 	narrow: boolean,
 	tiers: ReadonlyMap<string, string | undefined>,
-	metrics: Pick<Metrics, "observePlanGateBlocked" | "observeToolsetGateNarrow">,
+	metrics: Pick<
+		Metrics,
+		"observePlanGateBlocked" | "observeToolsetGateNarrow" | "observeToolsetGateAnomaly"
+	>,
+	faces: PlanGateToolsetFaces,
 ): Promise<void> {
 	try {
 		if (!context) return;
@@ -137,8 +186,12 @@ async function applyToolsetOverlay(
 		if (narrow) {
 			const removed = computeNarrow(current, tiers);
 			if (removed.length === 0) {
-				// 无 gated 写工具（纯读会话）：仍记账，防 before_run 每轮重试差分。
-				setToolsetNarrow(planKey, true, []);
+				// L0-1：**只翻状态位、保留原摘除名单**（不得用空名单覆盖）。
+				// 「当前集已无 gated」有两种语义：①纯读会话（本就没 gated，名单本应为空）
+				// ②已窄化过（gated 已摘、无需再摘）——②必须保留原名单，否则后续 execute
+				// 的还原退化为空转写回 ⇒ 写工具永久不可见（生产 seq=11732→12520 事故）。
+				markToolsetNarrowed(planKey);
+				metrics.observeToolsetGateNarrow?.("narrow", 0);
 				return;
 			}
 			const removedSet = new Set(removed);
@@ -147,13 +200,36 @@ async function applyToolsetOverlay(
 				context,
 			);
 			setToolsetNarrow(planKey, true, removed);
-			metrics.observeToolsetGateNarrow?.("narrow");
+			metrics.observeToolsetGateNarrow?.("narrow", removed.length);
 		} else {
-			const { narrowed, removed } = getToolsetNarrow(planKey);
-			if (!narrowed) return;
-			await lane.setActiveTools(computeRestore(current, removed), context);
+			// L0-2：还原 = **幂等投影重算**（base ∪ activated），完全摆脱对记账名单的依赖。
+			// 目标集 = computeRestore(current, 投影) ⇒ 保留 D4「合并加回」语义
+			// （窄化窗口内 tool_search 激活的延迟工具不丢），只把「从记账取 removed」
+			// 换成「从投影算」⇒ 记账丢失/被覆写/进程重启都不再影响正确性。
+			const wasNarrowed = consumeEverNarrowed(planKey);
+			const baseNames = faces.base();
+			const activatedNames = faces.activated
+				? await faces.activated()
+				: await pickActivatedFromLane(lane, context);
+			const desired = computeRestore(current, computeRestored(baseNames, activatedNames));
+			const added = desired.filter((n) => !current.includes(n));
+			if (added.length === 0) {
+				// 零偏差 ⇒ 不写盘（cache 零扰动）。
+				// ⚠️ 但「解锁后写工具仍不在声明集」正是生产事故形态（空转还原）——
+				// 该会话本应有 gated 工具（base ∩ gated ≠ ∅）却零差异 ⇒ 打异常信号。
+				const gatedBase = baseNames.filter((n) => PLAN_GATED_TIERS.has(tiers.get(n) ?? ""));
+				if (gatedBase.length > 0) {
+					metrics.observeToolsetGateAnomaly?.("state_mismatch");
+				}
+				if (wasNarrowed) markToolsetRestored(planKey, []);
+				setToolsetNarrow(planKey, false, []);
+				metrics.observeToolsetGateNarrow?.("restore", 0);
+				return;
+			}
+			await lane.setActiveTools(desired, context);
+			if (wasNarrowed) markToolsetRestored(planKey, added);
 			setToolsetNarrow(planKey, false, []);
-			metrics.observeToolsetGateNarrow?.("restore");
+			metrics.observeToolsetGateNarrow?.("restore", added.length);
 		}
 	} catch (err) {
 		process.stderr.write(
@@ -183,9 +259,15 @@ export function registerPlanGateHooks(
 			Metrics,
 			| "observePlanGateBlocked"
 			| "observeToolsetGateNarrow"
+			| "observeToolsetGateAnomaly"
 			| "observeTaskEntry"
 			| "observeTaskEntryTruncated"
 		>;
+		/** L0 还原权威面（base 必填 / activated 可注入）。base 必填是**强约束**：
+		 *  漏注入 ⇒ 还原退回记账路径 ⇒ 生产事故形态复现 ⇒ 编译期即红，不给静默退化留口子。 */
+		base: () => readonly string[];
+		/** transcript 累计 tool_search 激活集；缺省时由 wiring 从 lane 现算。 */
+		activated?: () => readonly string[] | Promise<readonly string[]>;
 	},
 ): void {
 	// kill switch 三面全关（终审 Critical #1）：off ⇒ 不注册（拦/注入自然不存在）。
@@ -193,6 +275,10 @@ export function registerPlanGateHooks(
 	// （config.ts 同门控）⇒ 逐字节旧行为，无锁死出口。B-1 声明集收缩同门控（plan §2-D5）。
 	if (!planGateEnabled()) return;
 	const { tiers, metrics } = opts;
+	const faces: PlanGateToolsetFaces = {
+		base: opts.base,
+		...(opts.activated ? { activated: opts.activated } : {}),
+	};
 	const resolveKey = () => (typeof opts.planKey === "function" ? opts.planKey() : opts.planKey);
 	harness.hooks.on("before_tool", async (event) => {
 		const planKey = resolveKey();
@@ -225,6 +311,7 @@ export function registerPlanGateHooks(
 			decision !== "execute",
 			tiers,
 			metrics,
+			faces,
 		);
 		return undefined;
 	});
@@ -235,7 +322,7 @@ export function registerPlanGateHooks(
 		const pending = isPlanPending(planKey);
 		const { narrowed } = getToolsetNarrow(planKey);
 		if (pending === narrowed) return undefined;
-		await applyToolsetOverlay(harness, context, planKey, pending, tiers, metrics);
+		await applyToolsetOverlay(harness, context, planKey, pending, tiers, metrics, faces);
 		return undefined;
 	});
 	// before_run_end 已迁移到 registerRunEndHooks（subagent-barrier.ts）——统一合成
@@ -274,12 +361,15 @@ export async function healToolsetOnResume(
 		const current = await lane.getActiveTools(context);
 		if (sameMembers(current, desired)) {
 			// 零偏差：只归零内存记账（重启后本就是 fresh，此处幂等），不写盘。
+			// L3：零偏差**必须**可观测（outcome=noop）——否则「空转还原」在指标上不可见
+			// （生产事故正是被这个假绿掩盖）。
 			setToolsetNarrow(planKey, false, []);
+			metrics?.observeToolsetGateNarrow("restore", 0);
 			return;
 		}
 		await lane.setActiveTools(desired, context);
 		setToolsetNarrow(planKey, false, []);
-		metrics?.observeToolsetGateNarrow("restore");
+		metrics?.observeToolsetGateNarrow("restore", desired.length - current.length);
 	} catch (err) {
 		process.stderr.write(
 			`[plan-gate] toolset resume heal 失败（fail-open，before_tool 拦截仍在）：` +

@@ -113,7 +113,10 @@ export class Metrics {
 	private planDecisions = new Map<string, number>(); // key: decision (execute|refine|keep|timeout|aborted)
 	private planGateBlocked = new Map<string, number>(); // key: tool——planPending 期间被拦的写工具
 	private planAssumptions = new Map<string, number>(); // A-3：key: present|absent —— assumptions 显式化观测
-	private toolsetGateNarrow = new Map<string, number>(); // B-1：key: narrow|restore —— 门禁态声明集收缩观测
+	private toolsetGateNarrow = new Map<string, number>(); // L3：key: `${kind}|${outcome}` —— 门禁态声明集收缩观测
+	/** L3（spec 2026-12-12 §3-L3）：门禁声明集**异常态**观测——key: 异常类型
+	 *  （state_mismatch = 解锁后写工具仍不在声明集，即生产事故形态）。 */
+	private toolsetGateAnomaly = new Map<string, number>(); // key: kind
 	/** P1-2（spec 2026-12-07）：tool_search miss 且 plan-pending 的次数——本次事故指标盲区的补丁。 */
 	private toolSearchGateMiss = 0;
 	private turnBudgetWarned = 0; // C2 预算将尽 steer 提醒次数
@@ -410,9 +413,25 @@ export class Metrics {
 	}
 
 	/** B-1（plan 2026-11-16-b1-gate-toolset-narrow-plan.md §2-D6）：门禁态声明集收缩观测。
-	 *  narrow = pending 期从 declared set 移除 gated 写工具；restore = 解锁/终态合并加回。 */
-	observeToolsetGateNarrow(kind: "narrow" | "restore"): void {
-		this.toolsetGateNarrow.set(kind, (this.toolsetGateNarrow.get(kind) ?? 0) + 1);
+	 *  narrow = pending 期从 declared set 移除 gated 写工具；restore = 解锁/终态合并加回。
+	 *
+	 *  L3（spec 2026-12-12-gate-toolset-restore-rootfix-design.md §3-L3）加 outcome 维度：
+	 *  - `applied`：声明集**真的**变了（narrow 摘掉 N 个 / restore 加回 N 个）；
+	 *  - `noop`：零偏差（本次动作没有改变声明集——**含空转还原**）。
+	 *  动机：生产 metrics `narrow=1/restore=2` 全绿，而实际 seq=12520 的「还原」是
+	 *  空转写回（写回值与窄化态逐字节相同）⇒ 空转也计 restore 成功 ⇒ 监控失明。
+	 *  `restoredCount` 省略（无第二参）⇒ 兼容旧调用，按 applied 计。
+	 */
+	observeToolsetGateNarrow(kind: "narrow" | "restore", restoredCount?: number): void {
+		const outcome = restoredCount === 0 ? "noop" : "applied";
+		const key = `${kind}|${outcome}`;
+		this.toolsetGateNarrow.set(key, (this.toolsetGateNarrow.get(key) ?? 0) + 1);
+	}
+
+	/** L3：门禁声明集异常态观测（state_mismatch = 解锁后写工具仍不在声明集）。
+	 *  与 toolsetGateNarrow 正交：前者是「声明集变更事件」，此处是「状态自相矛盾」。 */
+	observeToolsetGateAnomaly(kind: string): void {
+		this.toolsetGateAnomaly.set(kind, (this.toolsetGateAnomaly.get(kind) ?? 0) + 1);
 	}
 
 	/** B-2（plan 2026-11-16-b2-task-contract-custom-entry-plan.md §3-D4）：任务契约一等化观测。
@@ -784,10 +803,17 @@ export class Metrics {
 		lines.push(`pi_runtime_plan_assumptions_total{present="${esc(present)}"} ${count}`);
 	}
 
-	lines.push("# HELP pi_runtime_toolset_gate_narrow_total plan-gate declared-set narrowing by kind (B-1).");
+	lines.push("# HELP pi_runtime_toolset_gate_narrow_total plan-gate declared-set narrowing by kind and outcome (B-1/L3).");
 	lines.push("# TYPE pi_runtime_toolset_gate_narrow_total counter");
-	for (const [kind, count] of [...this.toolsetGateNarrow.entries()].sort()) {
-		lines.push(`pi_runtime_toolset_gate_narrow_total{kind="${esc(kind)}"} ${count}`);
+	for (const [key, count] of [...this.toolsetGateNarrow.entries()].sort()) {
+		const [kind, outcome] = key.split("|");
+		lines.push(`pi_runtime_toolset_gate_narrow_total{kind="${esc(kind)}",outcome="${esc(outcome ?? "")}"} ${count}`);
+	}
+
+	lines.push("# HELP pi_runtime_toolset_gate_anomaly_total plan-gate declared-set state anomalies by kind (L3).");
+	lines.push("# TYPE pi_runtime_toolset_gate_anomaly_total counter");
+	for (const [kind, count] of [...this.toolsetGateAnomaly.entries()].sort()) {
+		lines.push(`pi_runtime_toolset_gate_anomaly_total{kind="${esc(kind)}"} ${count}`);
 	}
 
 	lines.push("# HELP pi_runtime_task_entry_total Task contract custom-entry writes by kind (B-2).");

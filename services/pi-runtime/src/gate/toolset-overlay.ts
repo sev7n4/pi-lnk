@@ -55,6 +55,27 @@ export function computeConverged(base: readonly string[], activated: readonly st
 	return [...new Set([...base, ...activated])];
 }
 
+/**
+ * L0 还原目标集：**幂等投影**（spec 2026-12-12-gate-toolset-restore-rootfix-design.md §3-L0）。
+ *
+ * 语义 = 「未被门禁窄化时的声明集」= 常驻全集（base）∪ tool_search 累计激活集（activated）。
+ * 与 `computeConverged` 同一数学，**独立命名以表达语义**（还原面 vs resume 治愈面）：
+ * 二者口径必须一致，否则两处会出现「同一会话两个还原真相」（生产 seq=11551 heal 得 46，
+ * 若还原面口径不同 ⇒ 声明集在两条路径间反复漂移）。
+ *
+ * ⭐ **不依赖 `narrowedRemoved` 记账**——这是本函数存在的全部理由：
+ * 生产事故（会话 cmx78m7kg05aoo801dvkuqlsm）中二次窄化把记账覆写成空名单
+ * ⇒ 依赖记账的 `computeRestore(current, [])` 退化为**空转写回**（写回值与窄化态
+ * 逐字节相同，identicalToPrev=true）⇒ 写工具永久不可见。
+ * 投影重算无论记账是否丢失/被覆写/进程重启，都能算出正确目标集。
+ *
+ * 代价：需要调用方提供 base 与 activated 两个**权威面**取值器
+ * （base = 装配期常驻全集；activated = transcript 累计 tool_search 激活集）。
+ */
+export function computeRestored(base: readonly string[], activated: readonly string[]): string[] {
+	return computeConverged(base, activated);
+}
+
 /** resume 恢复：扫 transcript 把 tool_search 结果的 details.loaded **累计求并集**
  *  （多次搜索的激活要合并保留——刻意不是 pickLatest 的「取末条」语义，只沿用其防御式
  *  解析形态：message 包裹层 + result.details 顶层形态双兼容）。非 string / 空串 /

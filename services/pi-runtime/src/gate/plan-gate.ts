@@ -29,6 +29,14 @@ interface PlanSessionState {
 	 *  还原一律 getActiveTools 现算差分 + 本名单合并，不持跨会话快照（fork 陷阱，plan D3）。 */
 	toolsetNarrowed: boolean;
 	narrowedRemoved: string[];
+	/** L0（spec 2026-12-12-gate-toolset-restore-rootfix-design.md §3-L0）：最近一次还原
+	 *  加回的工具名（**一次性信号**）。披露层据此对称注入「已恢复」——上游 plan-mode
+	 *  extension 的 `[EXECUTING PLAN - Full tool access enabled]` 对称披露的同款载体。
+	 *  undefined = 无待播报的恢复事件；消费即清（防每轮重复注入膨胀上下文）。 */
+	restoredTools?: string[];
+	/** L0：曾发生过窄化（记账位）。还原时读即清——用于区分「本次还原值得播报」
+	 *  （曾被门禁摘过工具）与「纯读会话本来就无 gated 工具」（后者不是恢复事件）。 */
+	everNarrowed: boolean;
 }
 
 const store = new Map<string, PlanSessionState>();
@@ -37,7 +45,7 @@ const STORE_CAP = 1000;
 function stateFor(key: string): PlanSessionState {
 	let s = store.get(key);
 	if (!s) {
-		s = { pending: false, executedThisRun: false, toolsetNarrowed: false, narrowedRemoved: [] };
+		s = { pending: false, executedThisRun: false, toolsetNarrowed: false, narrowedRemoved: [], everNarrowed: false };
 		store.set(key, s);
 		if (store.size > STORE_CAP) {
 			const first = store.keys().next().value;
@@ -87,6 +95,7 @@ export function resetPlanState(key: string): void {
 export function setToolsetNarrow(key: string, narrowed: boolean, removed?: string[]): void {
 	const s = stateFor(key);
 	s.toolsetNarrowed = narrowed;
+	if (narrowed) s.everNarrowed = true;
 	if (removed !== undefined) s.narrowedRemoved = removed;
 }
 
@@ -95,6 +104,57 @@ export function getToolsetNarrow(
 ): { narrowed: boolean; removed: string[] } {
 	const s = stateFor(key);
 	return { narrowed: s.toolsetNarrowed, removed: s.narrowedRemoved };
+}
+
+/**
+ * L0：只翻「已窄化」状态位，**保留**原摘除名单。
+ *
+ * 缺陷背景（spec 2026-12-12 §3-L0，生产会话 cmx78m7kg05aoo801dvkuqlsm）：
+ * 窄化分支在「当前集已无 gated 工具」时走 `setToolsetNarrow(key, true, [])`，
+ * 用**空名单覆盖**了已有的有效摘除记账。两种语义被混为一谈——
+ * ①「纯读会话（本就无 gated 工具）」与 ②「已窄化过（gated 已摘、无需再摘）」。
+ * ②必须保留原名单，否则后续 execute 的还原退化为空转写回 ⇒ 写工具永久不可见
+ * （生产 seq=11732 覆写 → seq=12520 空转）。
+ *
+ * 本函数是②的**唯一正确表达**：状态位翻 true，名单原样保留。
+ */
+export function markToolsetNarrowed(key: string): void {
+	const s = stateFor(key);
+	s.toolsetNarrowed = true;
+	s.everNarrowed = true;
+}
+
+/**
+ * L0/L2：读即清「曾窄化过」标志。用于判定本次还原是否属于「门禁摘过工具后的恢复」
+ * ——纯读会话（本就无 gated 工具）读 false ⇒ 不播报恢复事件（避免噪音）。
+ */
+export function consumeEverNarrowed(key: string): boolean {
+	const s = stateFor(key);
+	const was = s.everNarrowed;
+	s.everNarrowed = false;
+	return was;
+}
+
+/**
+ * L0/L2：登记一次「已还原」事件（加回了哪些工具），供披露层对称播报。
+ * 与窄化记账互不干扰——**不**动 narrowedRemoved（还原后名单已无意义）。
+ */
+export function markToolsetRestored(key: string, tools: readonly string[]): void {
+	stateFor(key).restoredTools = [...tools];
+}
+
+/**
+ * L2：消费「已还原」一次性信号。返回 undefined = 无待播报事件。
+ * 消费即清：披露层注入一次即可，长会话不因每轮重复注入而膨胀上下文。
+ */
+export function consumeRestoreSignal(
+	key: string,
+): { tools: string[] } | undefined {
+	const s = stateFor(key);
+	if (s.restoredTools === undefined) return undefined;
+	const tools = s.restoredTools;
+	s.restoredTools = undefined;
+	return { tools };
 }
 
 /** 拦截判定：planPending 且 tier ∈ gated 且未豁免。tier 未知（注册表外工具）放行——

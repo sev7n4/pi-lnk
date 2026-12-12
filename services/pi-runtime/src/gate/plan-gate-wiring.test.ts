@@ -46,7 +46,7 @@ test("kill switch off：registerPlanGateHooks 不注册任何钩子", () => {
 	process.env.PI_RUNTIME_PLAN_GATE = "off";
 	try {
 		const { harness, handlers } = stubHarness();
-		registerPlanGateHooks(harness, { planKey: "k1", tiers: new Map(), metrics });
+		registerPlanGateHooks(harness, { planKey: "k1", tiers: new Map(), metrics, base: () => [] });
 		assert.equal(handlers.size, 0, "off 时不得注册 before_tool/before_run_end");
 	} finally {
 		delete process.env.PI_RUNTIME_PLAN_GATE;
@@ -55,7 +55,7 @@ test("kill switch off：registerPlanGateHooks 不注册任何钩子", () => {
 
 test("kill switch on：钩子照常注册", () => {
 	const { harness, handlers } = stubHarness();
-	registerPlanGateHooks(harness, { planKey: "k1", tiers: new Map(), metrics });
+	registerPlanGateHooks(harness, { planKey: "k1", tiers: new Map(), metrics, base: () => [] });
 	assert.ok(handlers.has("before_tool"));
 	// P1（2026-11-15）：before_run_end 已迁移到 registerRunEndHooks——此处只保留 before_tool 拦写。
 	assert.equal(handlers.has("before_run_end"), false, "plan-gate-wiring 不再注册 before_run_end");
@@ -70,6 +70,7 @@ test("planKey 惰性求值：canvasSessionId 后续自愈后，钩子用新键�
 		planKey: () => canvasId ?? "pi-key",
 		tiers: new Map([["fake_write", "write_light" as const]]),
 		metrics,
+		base: () => [],
 	});
 	const beforeTool = handlers.get("before_tool")!;
 
@@ -96,6 +97,7 @@ test("planKey 惰性求值：followUp 查 todo 也用现算键", async () => {
 		planKey: () => canvasId ?? "pi-key2",
 		tiers: new Map(),
 		metrics,
+		base: () => [],
 	});
 	// P1：before_run_end 现由 registerRunEndHooks 统一注册（合成 plan-gate followUp）。
 	registerRunEndHooks(harness, {
@@ -139,7 +141,13 @@ function b1Setup(key: string, initial: string[]) {
 			current = [...names];
 		},
 	});
-	registerPlanGateHooks(harness, { planKey: key, tiers: B1_TIERS, metrics });
+	registerPlanGateHooks(harness, {
+		planKey: key,
+		tiers: B1_TIERS,
+		metrics,
+		// L0：还原权威面（装配期常驻全集）——本用例的初始集即常驻集。
+		base: () => [...initial],
+	});
 	const runBeforeRun = () =>
 		handlers.get("before_run")!({ prompt: [], resources: {} } as never, {} as never);
 	const runAfterTool = (toolName: string, details: unknown) =>
@@ -261,7 +269,7 @@ test("B-1 fail-open：lane 访问异常不阻塞 run", async () => {
 			current = names;
 		},
 	});
-	registerPlanGateHooks(harness, { planKey: "b1x", tiers: B1_TIERS, metrics });
+	registerPlanGateHooks(harness, { planKey: "b1x", tiers: B1_TIERS, metrics, base: () => [] });
 	markPlanDecision("b1x", "keep");
 	const out = await handlers.get("before_run")!(
 		{ prompt: [], resources: {} } as never,
@@ -308,7 +316,12 @@ test("B-2 写侧：todo_write 成功终态 → appendCustomEntry('lnkpi.task', v
 	process.env.PI_RUNTIME_PLAN_GATE = "on";
 	try {
 		const { harness, handlers, appended, runAfterTool, b2Metrics } = b2Harness();
-		registerPlanGateHooks(harness, { planKey: "b2", tiers: B2_TIERS, metrics: b2Metrics });
+		registerPlanGateHooks(harness, {
+			planKey: "b2",
+			tiers: B2_TIERS,
+			metrics: b2Metrics,
+			base: () => [],
+		});
 		await runAfterTool("todo_write", { todo: { snapshot: [{ id: "a", content: "X", status: "pending" }], diff: { updates: [] } } });
 		assert.equal(appended.length, 1);
 		assert.equal(appended[0].customType, "lnkpi.task");
@@ -328,7 +341,12 @@ test("B-2 写侧：todo_write rejected=true（硬拒绝回执）不落账本", a
 	process.env.PI_RUNTIME_PLAN_GATE = "on";
 	try {
 		const { harness, appended, runAfterTool, b2Metrics } = b2Harness();
-		registerPlanGateHooks(harness, { planKey: "b2", tiers: B2_TIERS, metrics: b2Metrics });
+		registerPlanGateHooks(harness, {
+			planKey: "b2",
+			tiers: B2_TIERS,
+			metrics: b2Metrics,
+			base: () => [],
+		});
 		await runAfterTool("todo_write", { todo: { snapshot: [], diff: { updates: [] }, rejected: true } });
 		assert.equal(appended.length, 0);
 	} finally {
@@ -340,7 +358,12 @@ test("B-2 写侧：propose_plan 终态 → kind=plan（decision + steps 可选�
 	process.env.PI_RUNTIME_PLAN_GATE = "on";
 	try {
 		const { harness, appended, runAfterTool, b2Metrics } = b2Harness();
-		registerPlanGateHooks(harness, { planKey: "b2", tiers: B2_TIERS, metrics: b2Metrics });
+		registerPlanGateHooks(harness, {
+			planKey: "b2",
+			tiers: B2_TIERS,
+			metrics: b2Metrics,
+			base: () => [],
+		});
 		await runAfterTool("propose_plan", { plan: { decision: "keep", steps: [{ id: "s1", content: "S", status: "pending" }] } });
 		assert.equal(appended.length, 1);
 		assert.deepEqual(appended[0].data, {
@@ -363,7 +386,12 @@ test("B-2 写侧：非法 decision / 非目标工具不写", async () => {
 	process.env.PI_RUNTIME_PLAN_GATE = "on";
 	try {
 		const { harness, appended, runAfterTool, b2Metrics } = b2Harness();
-		registerPlanGateHooks(harness, { planKey: "b2", tiers: B2_TIERS, metrics: b2Metrics });
+		registerPlanGateHooks(harness, {
+			planKey: "b2",
+			tiers: B2_TIERS,
+			metrics: b2Metrics,
+			base: () => [],
+		});
 		await runAfterTool("propose_plan", { plan: { decision: "bogus" } });
 		await runAfterTool("get_canvas_summary", { whatever: true });
 		assert.equal(appended.length, 0);
@@ -376,7 +404,12 @@ test("B-2 写侧：appendCustomEntry 抛错 fail-open（不炸 handler，钩子�
 	process.env.PI_RUNTIME_PLAN_GATE = "on";
 	try {
 		const { harness, runAfterTool, b2Metrics, setThrow } = b2Harness();
-		registerPlanGateHooks(harness, { planKey: "b2", tiers: B2_TIERS, metrics: b2Metrics });
+		registerPlanGateHooks(harness, {
+			planKey: "b2",
+			tiers: B2_TIERS,
+			metrics: b2Metrics,
+			base: () => [],
+		});
 		setThrow(true);
 		await runAfterTool("todo_write", { todo: { snapshot: [{ id: "a", content: "X", status: "pending" }] } });
 		// 不抛 = fail-open 成立；B-1 声明集逻辑同点共存（propose_plan 时）也不受影响
@@ -394,6 +427,7 @@ test("B-2 写侧：32KB 截断——超限 snapshot 逐条丢弃至 fit + 打点
 			planKey: "b2",
 			tiers: B2_TIERS,
 			metrics: { observePlanGateBlocked() {}, observeTaskEntry() {}, observeTaskEntryTruncated() { truncated++; } } as never,
+			base: () => [],
 		});
 		// 200 项 × ~200B ≈ 40KB > 32KB
 		const big = Array.from({ length: 400 }, (_, i) => ({
