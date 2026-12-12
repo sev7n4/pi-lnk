@@ -139,15 +139,44 @@ return { kind: 'dispatch', step: 'render', action: { type: 'render', nodeId: exe
 ⇒ **解法：拆成两段**。
 
 ```
-① prepare（幂等、零付费、无判定）
+① 预判 decide（纯函数，A2-1；**不带证据**）
+     d0 = decideRepair({ ..., reentryReady: {} })
+     · d0.kind === 'repair'  ⇒ 该动作 reentry='none'（不需证据）⇒ 直接进 ③
+     · d0.kind === 'handoff' 且 reason === 'no_auto_action_available'
+                             ⇒ 缺证据 ⇒ 进 ② prepare 补证据
+     · d0.kind === 'handoff' 且 reason ∈ {repair_count_exhausted,
+       repair_time_exhausted, single_action_timeout, policy_ask_only}
+                             ⇒ **上界/策略收口** ⇒ 直接交回，**不执行 prepare**（S-7）
+② prepare（幂等、零付费、无判定）
      读草稿状态 ⇒ 决定是否重置（见下表）⇒ 产出 reentryReady.reset_draft_status
-     重置失败 ⇒ 记一次失败尝试（计数 +1）并标记步失败 ⇒ 交回/再试（见 ⭐ S-6）
-② decide（纯函数，A2-1）
-     decideRepair({ ..., reentryReady, renderQueued, draftNodeId, ... })
-③ dispatch（既有 A4b 动作）
+     重置失败 ⇒ 记一次失败尝试（计数 +1）并标记步失败 ⇒ 本 tick 结束（见 ⭐ S-6）
+③ 判定 decide（纯函数，A2-1；**带证据**）
+     d = decideRepair({ ..., reentryReady, renderQueued, draftNodeId, ... })
+     · d.kind === 'repair'  ⇒ 进 ④ dispatch
+     · d.kind === 'handoff' ⇒ 交回（awaiting_user）
+④ dispatch（既有 A4b 动作）
      repairDeliveryExecution(exec, key) → state=running，该步重置为 pending
      ⇒ 下一 tick 由 decideRunnerStep 继续推进（既有链路，不新增推进逻辑）
 ```
+
+⭐⭐ **S-7：为什么必须是「两段 decide」而不是「prepare 后再判定」**：
+
+⚠️ **原序（prepare → decide）会让计数突破上界**：上界检查在 `decideRepair` **第 5 步**（`deliveryRepair.ts:380-392`），而 prepare 在 decide **之前** ⇒ 计数已达 `REPAIR_MAX_COUNT`(3) 时，prepare **仍会执行一次**；若 prepare 再失败 ⇒ 计数变 **4 > 3** ⇒ **上界被突破**（AC-D13 断言「计数为 3」会红）。
+
+⇒ 修法：**先用不带证据的 `decideRepair` 预判一次**，按 `handoff.reason` 分类：
+
+| 预判结果 | reason | 动作 | 理由 |
+|---|---|---|---|
+| `repair` | — | 直接 dispatch | 该动作 `reentry='none'`（已核实：只有 `retry_render` 需要 `reset_draft_status`，其余 5 个动作的 `reentry` 全是 `'none'`）⇒ 不需 prepare |
+| `handoff` | `no_auto_action_available` | 进 prepare 补证据 | 唯一「缺证据」类 |
+| `handoff` | `repair_count_exhausted` / `repair_time_exhausted` / `single_action_timeout` | **直接交回**，不 prepare | 上界已到 ⇒ 再 prepare 就是**白跑一次并可能把计数推到 4** |
+| `handoff` | `policy_ask_only` | **直接交回**，不 prepare | 策略要求问用户 ⇒ 不该有任何自动动作 |
+
+⭐ **为什么这是「零第二份口径」**：预判与判定**都调同一个 `decideRepair` 纯函数**、**读同一批上界常量**（`REPAIR_MAX_COUNT` / `REPAIR_MAX_TOTAL_MS` / `REPAIR_MAX_SINGLE_MS`）⇒ **判定权始终在 shared 一处**；执行层**不自建任何上界比较**（否则又是「第二份口径」的经典坑）。
+
+⭐ **代价**：每 tick 多一次纯函数调用（`decideRepair` 无 IO）⇒ 可忽略。
+
+⚠️ **预判不得产生副作用**：预判**不写 `repairAt=`**、**不落库**（§6.2「只在真正执行自动修复时写」）⇒ 只有 ③ 得到 `repair` 决策后才写。
 
 ⭐⭐ **prepare 的动作与失败处理必须「同源但分离」（S-6）**：
 
@@ -311,6 +340,21 @@ A2-1 的 `decideRepair` 需要三个时间输入：`now` / `autoElapsedMs` / `si
 | `singleActionStartedAt` | 执行层在**派发前**取的时间戳（同一 tick 内有效）⇒ 跨 tick 不需要落库 |
 | `autoElapsedMs` | ⭐ **追加在既有 `detail` 里**：`repairAt=<ISO>`（**只追加一次**，用正则判断是否已存在）⇒ `autoElapsedMs = now - 首个 repairAt` |
 
+⚠️⚠️ **S-8：`repairAt` 目前全仓不存在（零命中）** —— `grep -rn "repairAt" packages apps` 在**含测试**的范围内**零命中**；`autoElapsedMs` 只是 `decideRepair` 的 ctx 入参（`deliveryRepair.ts:321`），**没有任何生产方**。
+
+⇒ ⇒ **本机制是「本单要新建的」，不是「复用的」** ⇒ 必须把落点写死，否则实施时会无从下手、或各写各的：
+
+| 项 | 结论 |
+|---|---|
+| **谁写** | ⭐ **A2-2 的服务端执行层**（`delivery-runner.service.ts`），**不写 shared** ⇒ 维持「零 shared 改动」承诺 |
+| **怎么写** | 在调用 `repairDeliveryExecution(exec, key, now)` **之前**，把 `repairAt=<ISO>` 追加进该步 `detail`（`detail` 是自由文本，**不新增字段**） |
+| **为什么不会被覆盖** | `repairDeliveryExecution` 的实现是「保留 `priorDetail` 全文，只替换 `repair#N` 那一段」（`deliveryRepair.ts:481-488`）⇒ `repairAt=` **原样保留** ✔ |
+| **幂等** | 写入前用正则判断 `detail` 是否已含 `repairAt=` ⇒ **已有则不重复写**（否则每 tick 追加一次 ⇒ 时长起点被不断刷新 ⇒ 总时长上界永不触发） |
+| **何时写** | **只在 ③ 判定为 `repair` 且即将 dispatch 时写**（不是预判时写、不是每次 tick 写）⇒ 否则每 5s 写一次库 |
+| **跨失败保留** | `failDeliveryExecution` 会**合并** detail（A2-1 的 D-R3 修复）⇒ `repairAt=` 在二次失败后**保留** ⇒ 累计时长不丢 ✔ |
+
+⚠️ **AC-D5 因此需要一条「存在性」前置断言**：判据不能只断言「只含一个 `repairAt=`」（若实现压根没写 ⇒ 断言 vacuously 通过）⇒ 必须同时断言「执行过一次自动修复后，该步 detail **确实含** `repairAt=`」。
+
 ⭐ **零新字段**：`detail` 本就是自由文本（A1 的 `resume#N` 已用它存计数）⇒ `repair#N` 与 `repairAt=` **并存**，互不覆盖。
 
 ⚠️ **写入时机**：**只在真正执行自动修复时**写 `repairAt`（不是每次判定都写）⇒ 否则每 5s 一次写库。
@@ -394,7 +438,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D2 | A1 不适用时才进入自愈判定 | 单测（失败步 = render ⇒ 触发 A2） | §2.2 |
 | AC-D3 | `prepare` 重置草稿后 `reentryReady.reset_draft_status === true`（正向证据） | 单测（断言重置调用发生 + 证据为 true） | §2.5 |
 | AC-D4 | **重置未完成 ⇒ 不派发 retry_render**（前置未达成 ⇒ 本 tick 不进 decide） | 单测（重置失败 ⇒ 零 repair 动作派发） | AC-C15 |
-| AC-D5 | `repairAt=` 只写一次；累计时长跨失败保留 | 单测（多轮后 detail 只含一个 `repairAt=`） | §6.2 |
+| AC-D5 | `repairAt=` 只写一次；累计时长跨失败保留；⚠️ **并断言其存在**（S-8：执行过一次自动修复后该步 detail **确实含** `repairAt=` ⇒ 否则断言 vacuously 通过） | 单测（多轮后 detail 恰含 1 个 `repairAt=`；且未执行修复时**不含**） | §6.2 |
 | AC-D6 | ⭐ **接线断言（行为级）**：一个**已达次数上界**的事务（`repair#3` 已写入）⇒ tick 后**不得派发任何动作**、计数**不得**增加、事务**必须**转 `awaiting_user`（交回）。⚠️ 若实现绕过 `decideRepair` 直接调 `repairDeliveryExecution` ⇒ 计数突破 3 ⇒ **必须红** | 单测（集成：构造上界事务 → 跑 tick → 断言零派发 + 已交回） | AC-C4 / §6.3 |
 | AC-D7 | 适配器拒绝付费动作（抛错 ⇒ 交回，**不派发**） | 单测（隔离用例 + 变异自检） | AC-C3 / AC-C6 |
 | AC-D8 | 交回后事务 `awaiting_user` **在活跃集合**（driver 与 shared 口径一致） | 单测 + **接线断言**（driver 不得自建谓词） | AC-C18 |
@@ -403,6 +447,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D11 | 交回件 `repairOptions` 非空且每项带代价标注（**沿用 A2-1**，本单只验「落库后仍在」） | 单测（结构断言） | AC-C8 |
 | AC-D12 | 自动路径**零新增付费**：积分余额前后相等、`GenerationRecord` 条数不增 | 单测 + 真机取证 | AC-C1 |
 | ⭐ **AC-D13** | **`prepare` 失败必须消耗一次重试计数**（S-6）：连续 N 次 `prepare` 失败 ⇒ `repair#N` 计数 = N；达 `REPAIR_MAX_COUNT` 后**必须停止重试并交回**（`repair_count_exhausted`）⇒ ⛔ **禁止无限循环** | 单测（连续 5 次 prepare 失败 ⇒ 计数为 3 且事务转 `awaiting_user`，**不得**出现第 4 次尝试） | 上游 AC-C4 / §6.3 |
+| ⭐ **AC-D14** | **计数绝不突破 `REPAIR_MAX_COUNT`**（S-7）：已达上界（`repair#3`）的事务 ⇒ tick 后计数**仍为 3**（不得变 4）、**零 prepare 调用**（草稿状态/epoch 不得变） | 单测（构造上界事务 → 跑 tick → 断言计数 == 3 且 prepare 调用数 == 0） | 上游 AC-C4 |
 
 > **变异自检最低集合**（本单新增，沿用上游纪律「变异必须按预期转红」）：
 > 1. 去掉适配器的付费闸 ⇒ AC-D7 必须转红；
@@ -411,7 +456,8 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 > 4. 去掉 `repairAt` 的「只写一次」⇒ AC-D5 必须转红；
 > 5. 去掉活跃集合里的 `awaiting_user` ⇒ AC-D8 必须转红；
 > 6. 把 `needs_repair` 投影回 `needs_user` ⇒ AC-D10 必须转红；
-> 7. ⭐ 去掉 `prepare` 失败时的「计数 +1」⇒ AC-D13 必须转红（断言「计数恒为 0 ⇒ 无限重试」）。
+> 7. ⭐ 去掉 `prepare` 失败时的「计数 +1」⇒ AC-D13 必须转红（断言「计数恒为 0 ⇒ 无限重试」）；
+> 8. ⭐ 去掉「预判」段（直接 prepare 后判定）⇒ AC-D14 必须转红（计数会变 4 ⇒ **上界被突破**）。
 
 ---
 
@@ -427,6 +473,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **R-6 自动路径误触 generate 步** ⇒ 烧钱 | 适配器付费闸 + A2-1 的 `autoEligible` 双重拦截（AC-D7 / AC-C3） |
 | **R-7 两处活跃集合口径继续分叉** | driver **改用** shared 的 `isActiveDeliveryExecution`（§5.2） |
 | ⭐⭐ **R-8 `prepare` 失败 ⇒ 无限重试 + 三重上界全部失效**（S-6 派生） | `prepare` **自控失败路径**：失败 ⇒ `repairDeliveryExecution`（计数 +1）→ `failDeliveryExecution`（步 failed / 保留计数）⇒ 至多 3 次 ⇒ 达上界交回。**禁止**落进既有 `dispatch` 的 `advance failed`（计数不增 ⇒ 无限循环）。判据 **AC-D13** + 变异自检第 7 项 |
+| ⭐ **R-9 计数突破上界**（S-7 派生）：prepare 在 decide 之前 ⇒ 计数已满时 prepare 仍跑一次 ⇒ 失败后计数变 4 | **两段 decide**：先「不带证据」预判 `decideRepair` ⇒ 上界类 reason 直接交回（**不执行 prepare**）⇒ 计数恒 ≤ 3。判据 **AC-D14** + 变异自检第 8 项 |
 | **回归面** | 触碰 `delivery-runner.service.ts` / `delivery-runner.driver.ts` / `delivery-execution.service.ts` / `pi-events.ts`；**不改** `packages/shared/src/deliveryRepair.ts` / `deliveryRunner.ts` / `deliveryExecution.ts` / `deliveryPlan.ts`（零新字段、零 shared 改动） |
 | **部署路径** | 本单改 `apps/server/**` ⇒ **命中 `deploy.yml` paths** ⇒ 触发一次冷构建部署；**不改 `package.json`**（避免额外触发） |
 
@@ -459,9 +506,9 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 
 ## 12. 实施记录
 
-### 12.1 立项后的对抗性自审（抓到的 5 处规格自身缺陷，已修）
+### 12.1 立项后的对抗性自审（抓到的 7 处规格自身缺陷，已修）
 
-规格初稿写完后做了**两轮**对抗性自审（把自己当评审人），抓到 **5 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
+规格初稿写完后做了**三轮**对抗性自审（把自己当评审人），抓到 **7 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -471,6 +518,8 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **S-4** | §7 原写「前端 `TaskItemStatus` **没有**『自动修复中』⇒ 需新增 `repairing`」 | ⚠️ **等价物检索不彻底**：前端**早就有** `retrying`（词表 + 白名单 + `turnChecklistView` 文案「重试中」+ `executionTraceReducer` 标签「（重试中）」+ `agentCanvasOutputs` 分支），且**服务端无任何产出方**（provider 里的 `retrying` 只是日志文本）⇒ 让前端加一个**重复状态值**；并据此得出「部署顺序是硬约束」的**错误结论** | 改为**复用既有 `retrying`** ⇒ **前端词表零改动**；AC-D10 改为断言 `retrying`；**部署顺序约束消解**（白名单已含 `retrying`，且注释明确「未知值按 `pending` 渲染」⇒ 不会丢项/误判完成）；A2-3 范围缩减为「修复项卡片」 |
 | **S-5** | §2.4 写「`render_propose` 是『请用户确认渲染』的门 ⇒ 自动路径**不能**停在 propose ⇒ 必须**同一 tick 内连续** `edit(request_render)` → `timelines.render()`」 | ⚠️ **把既有行为误判为新风险**：回代码核实发现**既有 A4b 链路本来就是两 tick 推进**（`decideRunnerStep` 的 `case 'render'`：草稿不对 ⇒ 派发 `render_propose`；**下一 tick** 草稿就绪 ⇒ 派发 `render`）⇒ 中间那一 tick 草稿停在 `pending_confirm` **是既有链路的正常中间态**，用户在既有 A4b 里本来就看得见 ⇒ **不构成 A2 特有的语义错误**。且该红线会逼实施者**压缩既有拍序**（把两个 tick 压成一个）⇒ 改的是既有语义，风险高于收益 | 撤销「同 tick 连续」红线：prepare 只负责**重置到就绪态**，`render` 动作**不由 A2-2 派发** ⇒ 下一 tick 由既有 `decideRunnerStep` 派发 ⇒ **A2-2 零新增渲染推进逻辑** |
 | ⭐⭐ **S-6** | §2.5 写「prepare 重置失败 ⇒ **直接交回（不消耗重试计数）**」 | ⚠️⚠️ **会导致无限循环 + 三重上界全部失效**：既有 `dispatch` 的 `render_propose` 失败分支是 `advance({key:'render',status:'failed'})` ⇒ `failDeliveryExecution` 末尾 `state:'needs_repair'`（`deliveryExecution.ts:180`）⇒ 事务回 `needs_repair`，而 **`repair#N` 计数不增**（`repairDeliveryExecution` 从未被调用）⇒ 下一 tick 再次 prepare、再次失败 ⇒ **无限重试**；且 `repair_count_exhausted` 上界**永远不触发**（计数恒为 0）⇒ 与上游 §12.7 同源的**第 5 种形态**：实现没错、但**防线落在调用方** | 改为：**prepare 自己调 `timelines.edit`（同 service、同 ops，成功语义与既有 `render_propose` 一致）但失败处理自控** ⇒ 失败时 `repairDeliveryExecution`（计数 +1）→ `failDeliveryExecution`（步 failed / `state=needs_repair` / 保留计数）⇒ 至多 3 次 ⇒ 达上界后交回。**新增 AC-D13** + **变异自检第 7 项**；同时修订 **AC-D4**（旧措辞「不消耗计数」与上界语义冲突） |
+| ⭐⭐ **S-7** | §2.5 执行序写成「**prepare → decide**」两段 | ⚠️ **会让计数突破上界**：上界检查在 `decideRepair` **第 5 步**，而 prepare 在 decide **之前** ⇒ 计数已达 3 时 prepare **仍会执行一次** ⇒ 若再失败 ⇒ 计数变 **4 > 3** ⇒ **上界被突破**（AC-D13 断言「计数为 3」会红）。根因是**收口点太晚** | 改为**三段「预判 → prepare → 判定」**：预判用**不带证据**的 `decideRepair`，按 `handoff.reason` 分类 —— 上界类（`repair_count_exhausted` / `repair_time_exhausted` / `single_action_timeout`）与策略类（`policy_ask_only`）**直接交回、不执行 prepare**；只有 `no_auto_action_available`（唯一「缺证据」类）才进 prepare。⭐ **零第二份口径**（预判与判定都调同一个纯函数、读同一批常量）。新增 **AC-D14** + **变异自检第 8 项** + **风险 R-9** |
+| ⭐ **S-8** | §6.2 写「时长上界时间源 = `detail` 追加 `repairAt=<ISO>`」 | ⚠️ **判据测不到它声称要测的东西**：全仓 `grep -rn "repairAt" packages apps`（**含测试**）**零命中** ⇒ 该机制**根本不存在**；`autoElapsedMs` 只是 `decideRepair` 的 ctx 入参（`deliveryRepair.ts:321`），**无任何生产方** ⇒ 若实施者照判据写测试，AC-D5 会 **vacuously 通过**（断言「只含一个 `repairAt=`」在「一个都没有」时也成立） | 明确落点：**由 A2-2 服务端执行层写**（**不写 shared** ⇒ 维持「零 shared 改动」）⇒ 写入点 = 调 `repairDeliveryExecution` **之前**追加进该步 `detail`（`repairDeliveryExecution` 只替换 `repair#N`、保留全文 ⇒ `repairAt=` 不被覆盖）；**幂等**（已有则不重复写）；**只在 ③ 判定为 `repair` 时写**（预判不写）；AC-D5 补「存在性」断言（未执行修复时**不含**、执行过后**恰含 1 个**） |
 
 ⭐ **方法论**：规格自审要专门盯「判据是否真能测到它声称要测的东西」——
 S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不是接线）。
@@ -483,6 +532,10 @@ S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不
 S-6 里 prepare 的**成功**语义与既有 `render_propose` 完全一致（可以放心复用），
 但**失败**语义若落进既有分支就会形成无限循环 ⇒
 **复用既有能力时，必须逐条问「失败时会发生什么、谁来计数、谁负责收口」**。
+⭐ **S-7**：**收口点必须早于消耗点** —— 上界检查在判定层、消耗在执行层 ⇒ 判定层若在消耗之后，边界值会被突破 ⇒
+**要么把收口提前（预判），要么让消耗由判定层裁决（两段 decide）**。
+⭐ **S-8**：**判据要断言「存在」，不只断言「不重复」** —— 「只含一个 X」在「一个都没有」时 **vacuously 通过**
+⇒ 必须配一条「执行过后确实含 X」的**存在性**断言。
 ⭐ **S-5 补一条**：**给既有行为贴「红线」之前，先确认那是不是既有行为** ——
 本轮差点把「A4b 的两 tick 推进」当成「A2 的语义错误」⇒ 差点改坏既有语义。
 
