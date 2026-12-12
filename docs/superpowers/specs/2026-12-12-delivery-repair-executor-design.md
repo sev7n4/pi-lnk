@@ -128,10 +128,8 @@ if (exec.state === 'needs_repair') {
 
 ```
 ① prepare（幂等、零付费、无判定）
-     若失败步是 render 且草稿处于失败终态('failed')
-        ⇒ edit({ops:[{op:'request_render'}]})       // 重置草稿
-        ⇒ reentryReady.reset_draft_status = true      // 正向证据
-     失败 ⇒ 直接交回（不消耗重试计数）
+     读草稿状态 ⇒ 决定是否重置（见下表）⇒ 产出 reentryReady.reset_draft_status
+     重置失败 ⇒ 直接交回（不消耗重试计数）
 ② decide（纯函数，A2-1）
      decideRepair({ ..., reentryReady, renderQueued, draftNodeId, ... })
 ③ dispatch（既有 A4b 动作）
@@ -140,6 +138,17 @@ if (exec.state === 'needs_repair') {
 ```
 
 ⭐ **`prepare` 的幂等性**：`edit({request_render})` 重复执行 ⇒ `status`/`proposalKind` 幂等；`proposalEpoch` 递增（**这正是它的用途**：让陈旧提议失效）。
+
+⚠️ **`prepare` 的精确语义（不是「无条件重置」）**：判定 `retry_render` 需要 `reentryReady.reset_draft_status === true`（正向证据），而该证据**必须每 tick 都能给出** ⇒ prepare 必须**先读草稿状态再决定是否重置**：
+
+| 草稿状态 | prepare 动作 | 证据 | 理由 |
+|---|---|---|---|
+| `'failed'`（渲染失败终态） | **重置**（`edit(request_render)`） | `true` | 重置后才是可渲染态 |
+| `'pending_confirm'` + `proposalKind='video_timeline_render'` | **不重置** | `true` | 已就绪（幂等：重置只会徒增 epoch） |
+| `'generating'`（渲染中） | 不重置 | `false` | 未就绪；且 `renderQueued` 防重会挡住派发 |
+| 其它 / 草稿缺失 | 不重置 | `false` | 未就绪 ⇒ 判定走交回 |
+
+⚠️ **「已就绪 ⇒ 不重置」是幂等性的关键**：若每 tick 无条件重置 ⇒ `proposalEpoch` 无限增长 + 用户确认被反复作废（R-3）。
 
 ⚠️ **重置与 render 必须同 tick 连续**（§2.4）⇒ prepare 成功后**本 tick 内**直接 `render()`，不等下一 tick ⇒ 否则草稿停在 `pending_confirm` ⇒ 用户会看到一个「待确认」卡片（语义错误：那不是待确认，是自动重试中）。
 
@@ -215,7 +224,23 @@ A2-1 已提供 `handoffDeliveryExecution(exec, key, detail?, now?)`（纯函数�
 
 ⇒ 若只改 driver 而不改 shared，或只改 shared 而不改 driver ⇒ **交回后无人推进**（AC-C18 失效，症状是「用户点了没反应」）。
 
-⇒ **修法（消除重复实现，不是加第二份）**：`driver.ts` **改用 shared 的 `isActiveDeliveryExecution`** ⇒ 一处口径、零分叉。
+⇒ **修法（消除重复实现，不是加第二份）**：`driver.ts` 的状态谓词**改用** shared 的 `isActiveDeliveryExecution`，但**保留 driver 原有的结构校验**（`typeof exec.id === 'string' && Array.isArray(exec.steps)`）。
+
+⚠️ **不是整段替换**：driver 的 `isActiveExecution` 除了状态谓词，还有「结构完整性」校验（防止脏数据被当成活跃事务登记）。⇒ 正确改法是**只把状态判据那一段换成 shared 的函数**，结构校验原样保留：
+
+```ts
+function isActiveExecution(raw: unknown): raw is DeliveryExecution {
+    if (!raw || typeof raw !== 'object') return false
+    const exec = raw as DeliveryExecution
+    return (
+        isActiveDeliveryExecution(exec) &&      // ⭐ 状态谓词统一到 shared（唯一口径）
+        typeof exec.id === 'string' &&            // ⭐ 结构校验保留（脏数据不得进活跃集合）
+        Array.isArray(exec.steps)
+    )
+}
+```
+
+⇒ **接线断言（AC-D8）**：driver 里**不得**出现第二份状态谓词字面量（`state === 'running' || state === 'needs_repair' || …`）⇒ 静态断言：driver 源码中不含状态字面量比较 ⇒ 否则口径会再次分叉。
 
 ### 5.3 交回后的推进（AC-C18 / AC-C9）
 
@@ -262,7 +287,10 @@ decideRepair(...) → 拿到 kind === 'repair' 的决策 → 才允许调 repair
 
 ⇒ **接线断言**（本单必交）：**任何** `repairDeliveryExecution` 的调用点，其上游**必须**存在 `decideRepair` 的 `repair` 决策分支（用**结构断言**或**行为断言**：绕过判定层直接调 ⇒ 计数会突破 `REPAIR_MAX_COUNT` ⇒ 测试必须红）。
 
-⭐ 判据形态建议：行为断言「连续 5 次绕过判定层直接调 `repairDeliveryExecution` ⇒ 计数为 5 > `REPAIR_MAX_COUNT` ⇒ **红灯**」⇒ 证明「判定层是唯一合法入口」。
+⭐ **判据形态（AC-D6）**：**行为级集成断言**——构造一个已达上界（`repair#3`）的事务 ⇒ 跑一次 tick ⇒ 断言「**零派发** + 计数**未增** + 事务**已转 `awaiting_user`**」。
+⚠️ 若实现绕过判定层直接调 `repairDeliveryExecution` ⇒ 计数会突破 3 ⇒ 该断言**必须红**。
+
+⚠️ **为什么不用「直接调函数数 5 次」的写法**：那是**测 A2-1 的行为**，不是测 A2-2 的接线 —— 它无法自动发现「A2-2 违规调用」这件事。**只有走完整 tick 的集成断言**才能在实现绕过判定层时真的转红。
 
 ---
 
@@ -312,7 +340,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D3 | `prepare` 重置草稿后 `reentryReady.reset_draft_status === true`（正向证据） | 单测（断言重置调用发生 + 证据为 true） | §2.5 |
 | AC-D4 | **重置未完成 ⇒ 不派发 retry_render**（前置未达成 ⇒ 交回，**不**消耗重试计数） | 单测（重置失败 ⇒ 计数不增） | AC-C15 |
 | AC-D5 | `repairAt=` 只写一次；累计时长跨失败保留 | 单测（多轮后 detail 只含一个 `repairAt=`） | §6.2 |
-| AC-D6 | 次数上界：**绕过判定层**直接调 `repairDeliveryExecution` ⇒ 计数可突破上界 ⇒ **接线断言必须红** | 单测（反例断言） | AC-C4 / §6.3 |
+| AC-D6 | ⭐ **接线断言（行为级）**：一个**已达次数上界**的事务（`repair#3` 已写入）⇒ tick 后**不得派发任何动作**、计数**不得**增加、事务**必须**转 `awaiting_user`（交回）。⚠️ 若实现绕过 `decideRepair` 直接调 `repairDeliveryExecution` ⇒ 计数突破 3 ⇒ **必须红** | 单测（集成：构造上界事务 → 跑 tick → 断言零派发 + 已交回） | AC-C4 / §6.3 |
 | AC-D7 | 适配器拒绝付费动作（抛错 ⇒ 交回，**不派发**） | 单测（隔离用例 + 变异自检） | AC-C3 / AC-C6 |
 | AC-D8 | 交回后事务 `awaiting_user` **在活跃集合**（driver 与 shared 口径一致） | 单测 + **接线断言**（driver 不得自建谓词） | AC-C18 |
 | AC-D9 | `awaiting_user` 态 tick **不派发任何动作**、**不**消耗 `repair#N` | 单测（计数不增 + 无 dispatch） | AC-C17 |
@@ -336,7 +364,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 |---|---|
 | **R-1 自动修复撞上用户确认门**（草稿停在 `pending_confirm` ⇒ 用户看到「待确认」但实际是自动重试） | 重置与 `render()` **同 tick 连续**（§2.4） |
 | **R-2 绕过判定层调 `repairDeliveryExecution`** ⇒ 上界失效 ⇒ 无限自愈 | 接线断言 AC-D6（§6.3） |
-| **R-3 prepare 每 tick 重置草稿** ⇒ epoch 无限增长 / 状态抖动 | prepare **只在失败步是 render 且草稿处于失败终态**时触发；草稿已是 `pending_confirm` ⇒ 不重置 |
+| **R-3 prepare 每 tick 重置草稿** ⇒ epoch 无限增长 / 用户确认被反复作废 | prepare **先读草稿状态再决定**（§2.5 表）：只有 `'failed'` 才重置；已是 `pending_confirm` + 正确 `proposalKind` ⇒ 不重置（证据直接给 `true`） |
 | **R-4 交回后永久悬挂**（A2-3 未落地时 `awaiting_user` 常驻活跃集合，每 5s 被访问） | 已知悬挂，**登记在案**（§5.3）；空转但零副作用、零计数消耗 |
 | **R-5 前端不认识 `repairing`** ⇒ todo 面板丢项 | A2-2 与 A2-3 **同一次部署**（§7.2） |
 | **R-6 自动路径误触 generate 步** ⇒ 烧钱 | 适配器付费闸 + A2-1 的 `autoEligible` 双重拦截（AC-D7 / AC-C3） |
@@ -372,5 +400,21 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 ---
 
 ## 12. 实施记录
+
+### 12.1 立项前的对抗性自审（抓到的 3 处规格自身缺陷，已修）
+
+规格初稿写完后做了一轮对抗性自审（把自己当评审人），抓到 **3 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| **S-1** | AC-D6 原写「连续 5 次绕过判定层直接调 `repairDeliveryExecution` ⇒ 计数为 5 ⇒ 红灯」 | ⚠️ 那是**测 A2-1 的行为**，不是测 A2-2 的**接线** ⇒ **无法自动发现 A2-2 违规调用** ⇒ 判据形同虚设 | 改为**行为级集成断言**：构造已达上界（`repair#3`）的事务 ⇒ 跑 tick ⇒ 断言零派发 + 计数未增 + 事务已转 `awaiting_user` ⇒ 实现绕过判定层时**真的转红** |
+| **S-2** | §5.2 原写「driver 改用 shared 的 `isActiveDeliveryExecution`」 | ⚠️ 照字面**整段替换** ⇒ 会丢掉 driver 原有的结构校验（`typeof exec.id === 'string' && Array.isArray(exec.steps)`）⇒ **脏数据会被登记进活跃集合** | 明确「**只替换状态谓词那一段**，结构校验原样保留」，并给出改写后代码；AC-D8 补**静态接线断言**（driver 源码不得出现第二份状态字面量比较） |
+| **S-3** | §2.5 / R-3 原写「prepare 只在草稿处于失败终态时触发」 | ⚠️ 措辞把「触发重置」与「产出证据」混为一谈 ⇒ 实施时可能写成「每 tick 无条件重置」⇒ `proposalEpoch` 无限增长 + 用户确认被反复作废 | 给出**四行状态表**（`'failed'` 重置 / `'pending_confirm'`+正确 kind 不重置但证据为 true / `'generating'` 不重置证据 false / 其它 不重置证据 false） |
+
+⭐ **方法论**：规格自审要专门盯「判据是否真能测到它声称要测的东西」——
+S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不是接线）。
+⭐ 与上游 §12.7 同源：**跨阶段的东西必须写进接线断言**，不能靠「实现者记得」。
+
+### 12.2 实施记录
 
 > 待 A2-2 实施后追加。
