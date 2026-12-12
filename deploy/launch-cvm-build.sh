@@ -21,7 +21,7 @@ fi
 # ---- 镜像 tag 与源码树一致性警告（仅 git 仓库内提示，CVM 非仓库则跳过）----
 TREE_SHA="$(git rev-parse --short=7 HEAD 2>/dev/null || true)"
 if [[ -n "$TREE_SHA" && "$TREE_SHA" != "$IMAGE_TAG" ]]; then
-  echo "WARN: IMAGE_TAG=$IMAGE_TAG 但当前源码树 HEAD=$TREE_SHA，两者不一致（tag 将不代表真实代码）。" >&2
+  echo "WARN: IMAGE_TAG=$IMAGE_TAG 但当前源码树 HEAD=${TREE_SHA}，两者不一致（tag 将不代表真实代码）。" >&2
 fi
 
 STATUS_FILE="/tmp/lnkpi-deploy-${IMAGE_TAG}.status"

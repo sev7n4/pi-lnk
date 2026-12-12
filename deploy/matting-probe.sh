@@ -110,6 +110,6 @@ n=$(($(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$COUNT_FILE" 2>/dev/null || true
 log "FAIL($n/$FAIL_LIMIT): $detail"
 if [ "$n" -ge "$FAIL_LIMIT" ]; then
-  notify_alert "RECOVER_FAILED_PROBE matting 推理连续 $n 轮失败（最近: $detail）"
+  notify_alert "RECOVER_FAILED_PROBE matting 推理连续 $n 轮失败（最近: ${detail}）"
 fi
 exit 1

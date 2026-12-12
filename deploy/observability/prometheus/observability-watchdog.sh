@@ -63,7 +63,7 @@ if [ -z "${UP:-}" ]; then
   fail "采集目标无数据：Prometheus 不可达，或 job=pi-runtime 未被采集（先查 prometheus.yml 的 static_configs 与 targets）"
 fi
 if [ "$UP" != "1" ]; then
-  fail "抓取失败（up=$UP）：/metrics 端点不可达或 pi-runtime 未启动"
+  fail "抓取失败（up=${UP}）：/metrics 端点不可达或 pi-runtime 未启动"
 fi
 
 # --- 断言 2：pi-runtime 自身存活 --------------------------------------------
@@ -100,7 +100,7 @@ else
   RATE=$(awk -v e="${ERRS:-0}" -v c="${CALLS:-0}" 'BEGIN{printf "%.6f", (c+0>0)? e/c : 0}')
   val error_rate "$RATE"
   if [ "$(awk -v r="$RATE" -v t="$THRESHOLD" 'BEGIN{print (r+0>t+0)?1:0}')" = "1" ]; then
-    fail "工具错误率 $RATE 超过阈值 $THRESHOLD（分子=$ERRS 分母=$CALLS，窗口 $WINDOW）"
+    fail "工具错误率 $RATE 超过阈值 ${THRESHOLD}（分子=$ERRS 分母=${CALLS}，窗口 ${WINDOW}）"
   fi
 fi
 

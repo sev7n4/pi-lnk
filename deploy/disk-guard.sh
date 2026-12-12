@@ -448,7 +448,7 @@ prune_orphan_registry_revisions() {
   sed -n 's/^\(DELETED\|DELETE_FAILED\|BACKED_UP\)=/\1=/p' "$PLAN" >>"$LOG"
   DELETED=$(sed -n 's/^DELETED=//p' "$PLAN" 2>/dev/null | head -1)
   DELETE_FAILED=$(sed -n 's/^DELETE_FAILED=//p' "$PLAN" 2>/dev/null | head -1)
-  log "registry: 清理孤儿 revision 成功 ${DELETED:-0} 个，失败 ${DELETE_FAILED:-0} 个（备份 $BKDIR）"
+  log "registry: 清理孤儿 revision 成功 ${DELETED:-0} 个，失败 ${DELETE_FAILED:-0} 个（备份 ${BKDIR}）"
 
   # 第三步：plain GC —— **不带 --delete-untagged**（带了就毁掉保留 tag 的层，见文件头）
   docker stop "$REG_CONTAINER" >/dev/null 2>&1 || true

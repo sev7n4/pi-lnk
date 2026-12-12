@@ -146,7 +146,7 @@ p.providerChannel.update({ where: { id: 'platform' }, data: { baseUrl: url } })
       if /usr/local/sbin/lnkpi-service-guard.sh --verify >>"$LOG_FILE" 2>&1; then
         log "service-guard --verify: api/matting/segment 全部在位"
       else
-        log "WARN: service-guard --verify 未通过（详情 $LOG_FILE），cron 将继续 reconcile"
+        log "WARN: service-guard --verify 未通过（详情 ${LOG_FILE}），cron 将继续 reconcile"
       fi
     else
       log "WARN: /usr/local/sbin/lnkpi-service-guard.sh 未安装，跳过服务齐全性门禁（见 docs/ops/RUNBOOK-service-guard.md）"
@@ -183,7 +183,7 @@ PREV_TAG="${prev_tag:-}" IMAGE_TAG="$IMAGE_TAG" \
 if [[ -f "$ROLLBACK_MARKER" ]]; then
   log "!!! 已自动回滚到 lnkpi-api:${prev_tag}（服务已恢复，但本次部署仍判失败）"
 else
-  log "!!! 自动回滚未成功，需人工介入（marker: $ROLLBACK_MARKER）"
+  log "!!! 自动回滚未成功，需人工介入（marker: ${ROLLBACK_MARKER}）"
 fi
 set_status failed
 docker logs lnkpi-api --tail 40 2>&1 || true

@@ -461,3 +461,32 @@ flowchart TD
 | **worker 永远落后 api**（实测落后 2 周、独占 1.8GB 磁盘，且跑不含 A4b/A1 的旧代码） | 三条 compose 路径都只 `up api`，而 `video-timeline-worker` 带 `profiles: ["video-timeline"]` ⇒ 不会被自动纳入 | 三条路径统一：开关为真时 `--profile video-timeline up ... video-timeline-worker`，且 **worker 与 api 共用同一 `LNKPI_API_IMAGE`** ⇒ 版本不可能漂移 |
 
 > ⚠️ 修 `deploy/**` **命中 `deploy.yml` 的 paths include** ⇒ 合并必然触发一次冷构建部署 ⇒ 这正是「与 A2-1 搭车同一次部署」的价值：两次变更一次发版。
+
+### 12.5 治本项的**本地实测**（对照实验，非推断）
+
+在开发机上做了 A/B 对照（同一 `registry:2` 镜像、同一端口）：
+
+| 组 | 脚本版本 | 跑前残留 | 跑后残留 |
+|---|---|---|---|
+| **对照组** | `origin/master` 旧版（cleanup 只删容器与数据目录） | 0 | **2 个** `127.0.0.1:5198/testrepo:{v1,v2}`（各 29.6MB）⇒ **泄漏坐实** |
+| **治疗组** | 本 PR 修复版 | 2 个（对照组残留） | **0 个** ⇒ 既清掉旧残留，也清掉自己新产出 |
+
+> ⚠️ 两组的断言阶段在开发机上都失败（registry 数据目录 `current/link` 路径差异，Docker Desktop bind mount 行为与 CI runner 不同；CI 上该 job 一直绿）⇒ **失败与镜像清理逻辑无关**（两组同因、同表现）。而 `trap cleanup EXIT` 必定执行 ⇒ 镜像残留的差异正是有效判据。
+
+### 12.6 顺带抓到的第二个真实缺陷：「`$VAR` 紧跟全角字符」在多字节 locale 下炸脚本
+
+**现象**：开发机（macOS bash 3.2 + `en_US.UTF-8`）跑 `deploy/test-registry-orphan-gc.sh` 直接中止：
+
+```
+./test-registry-orphan-gc.sh: line 53: PORT?: unbound variable
+```
+
+**根因**：脚本里写了 `echo "… 端口 $PORT）=="` ⇒ `$PORT` 后面紧跟**全角右括号**。在多字节 locale 下，bash 会把非 ASCII 字节并入变量名 ⇒ 变量变成 `PORT）` ⇒ `set -u` 判定未定义 ⇒ **脚本整体中止**（后面所有断言都没跑）。
+
+⚠️ 之所以在生产上没炸：CVM 的 locale 不是多字节 UTF-8 ⇒ bash 按字节截断变量名 ⇒ 恰好正确。**这是「环境恰好容忍了 bug」**，不是「没有 bug」。
+
+**修法**：把「`$VAR` 紧跟非 ASCII」的 22 处（10 个文件）统一改成 `${VAR}`。该变换**机械等价、零行为变化**（在 C locale 下两者完全一致；在多字节 locale 下由「错误」变为「正确」）。
+
+**为什么全修而不只修这一个文件**：这是**同一类问题**，逐个修会留下同类雷；而变换本身零风险（CI 的 `Verify deploy auto-rollback guard` job 直接跑 `scripts/verify-deploy-rollback.sh`，有覆盖）。
+
+⚠️ 修完后开发机默认 locale 直接跑：`unbound variable` 报错数 **0**（旧版在此即中止 ⇒ 现在顺利越过，跑完 push 与断言阶段）。
