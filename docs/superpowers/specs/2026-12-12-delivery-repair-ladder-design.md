@@ -457,10 +457,39 @@ flowchart TD
 
 | 问题 | 根因 | 修法 |
 |---|---|---|
-| **CI 每次泄漏 14 个 testrepo 镜像**（2026-12-12 实测 7 次运行留 14 个 / ~212MB，与 CVM 根分区长期低于 10GB 清理线直接相关） | `deploy/test-registry-orphan-gc.sh` 的 `trap cleanup EXIT` 只删容器与 registry 数据目录，**没删镜像** | cleanup 补 `docker images \| grep 127.0.0.1:<port>/testrepo: \| docker rmi -f` |
+| **脚本每次运行泄漏 2 个 testrepo 镜像**（2026-12-12 实测 7 次运行留 14 个 / ~212MB）⚠️ **归因更正见下方「归因更正」——不是 CI 泄漏到 CVM** | `deploy/test-registry-orphan-gc.sh` 的 `trap cleanup EXIT` 只删容器与 registry 数据目录，**没删镜像** | cleanup 补 `docker images \| grep 127.0.0.1:<port>/testrepo: \| docker rmi -f` |
 | **worker 永远落后 api**（实测落后 2 周、独占 1.8GB 磁盘，且跑不含 A4b/A1 的旧代码） | 三条 compose 路径都只 `up api`，而 `video-timeline-worker` 带 `profiles: ["video-timeline"]` ⇒ 不会被自动纳入 | 三条路径统一：开关为真时 `--profile video-timeline up ... video-timeline-worker`，且 **worker 与 api 共用同一 `LNKPI_API_IMAGE`** ⇒ 版本不可能漂移 |
 
 > ⚠️ 修 `deploy/**` **命中 `deploy.yml` 的 paths include** ⇒ 合并必然触发一次冷构建部署 ⇒ 这正是「与 A2-1 搭车同一次部署」的价值：两次变更一次发版。
+
+#### ⭐ 归因更正（2026-12-12 部署后复核，合并 #1119 前完成）
+
+本节初稿把泄漏归因为「**CI 每次泄漏 14 个 testrepo 镜像** ⇒ 与 CVM 根分区长期低于 10GB 清理线直接相关」。
+**部署后回代码与 runner 配置复核，该因果链不成立，予以更正**（修复动作本身仍然必要，见下）：
+
+| 复核项 | 事实 | 依据 |
+|---|---|---|
+| pi-lnk 是否有自托管 runner | **无** | 仓库级 `GET /actions/runners` → `total_count: 0`；组织级 → 404 |
+| CVM 上那个 runner 归谁 | **另一个仓库** `sev7n4/aimarket`（agentName `aimarket-build-1`） | `/opt/actions-runner/.runner` 的 `gitHubUrl` |
+| pi-lnk 全部 workflow 的 runner | **一律 `ubuntu-latest`**（ephemeral）；`git log -S "self-hosted" -- .github/workflows/` **空** ⇒ 从未用过自托管 | `.github/workflows/*.yml` |
+| ⇒ CI 的泄漏落在哪 | **只污染当次 ephemeral runner，不落 CVM** | CI 跑在 GitHub 托管 runner，job 结束即销毁 |
+| CVM 上那 14 个镜像的来源 | **手动递增跑**出来的：`PORT="${TEST_REG_PORT:-5111}"` **默认固定 5111**，而镜像是 **7 个不同端口 5116–5122** ⇒ 只能是**手动**设 `TEST_REG_PORT` 递增 | 镜像 tag 直接含端口 |
+| 「7 次运行」的量级 | **来自 §12.5 的 A/B 对照实验**（开发机上跑），不是 CI 累计 | §12.5 表 |
+
+⇒ **修正后的表述**：脚本**确实**没清镜像 ⇒ ①**手动在生产机复跑会真泄漏**（本次 CVM 上那 14 个即此类）；
+②**CI 上不清理会让 ephemeral runner 在 job 结束前一直占盘**。
+**修复动作照旧保留**（补 `docker rmi -f`），但「CI 泄漏 ⇒ CVM 磁盘红灯」这条因果链**作废**。
+
+> ⭐ **方法学**：判「某泄漏是否影响生产机」必须**先证执行位置**（runner 归属 + 端口/路径指纹），
+> **再谈数量与影响**。本次是先有数量（14 个 / 212MB）后补执行位置，顺序反了。
+>
+> ⭐ **worker 漂移的量级也要修正**：「落后 2 周」是**历史累积**的一次测量；本次部署前 worker 已被手工对齐过一次
+> （与 api 同为 `5c05f9fa`）⇒ **本 PR 的价值在于「让漂移不再复发」，而非首次修好它**。
+> **根因本身成立且已回代码核实**：合并前 master 的三条 compose 路径**确实都只 `up api`**
+> （`94d35357` 版 `grep -c "profile video-timeline"` = 0）。
+> **部署后生产实测已验证修复生效**：`lnkpi-api` 与 `lnkpi-vt-worker` **同为 `lnkpi-api:d50a3ca6...`**、均 healthy，
+> 且宿主机三处脚本均已含 `--profile video-timeline up -d --no-build --force-recreate video-timeline-worker`。
+
 
 ### 12.5 治本项的**本地实测**（对照实验，非推断）
 
