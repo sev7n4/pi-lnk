@@ -483,10 +483,10 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 
 | 步 | 内容 | 门禁 |
 |---|---|---|
-| **A2-2-1** | 执行层接线：`prepare` + `decideRepair` + 适配器 + `repair()` 落库 | server 单测（AC-D1~D7） |
+| **A2-2-1** | 执行层接线：**三段执行序**（预判 `decideRepair` → `prepare` → 判定 `decideRepair`）+ 适配器 + `repair()` 落库 + `repairAt=` 写入（S-7 / S-8） | server 单测（AC-D1~D7 / D13 / D14） |
 | **A2-2-2** | 交回迁移 + 活跃集合统一 | server 单测（AC-D8~D9） |
 | **A2-2-3** | 进度投影契约（服务端侧） | server 单测（AC-D10） |
-| **A2-2-4** | 全量回归 + 变异自检（6 项） | 全量 server 测试通过 + 变异按预期转红 |
+| **A2-2-4** | 全量回归 + 变异自检（**8 项**） | 全量 server 测试通过 + 变异按预期转红 |
 | **A2-2-5** | 与 A2-3 **同一次部署**（前端**词表零改动**；A2-3 只补「修复项卡片」UI） | 全量 web 测试通过 + 生产取证 |
 
 ⚠️ **A2-2-5 的前置**：A2-3 的前端工作必须与本单**同分支或同 PR**（否则无法同一次部署）⇒ 建议**同 PR**。
