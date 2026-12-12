@@ -42,7 +42,7 @@ A2-1 判定（纯）  →  A2-2 执行（IO）  →  既有 A4b 执行器动作�
 
 ## 2. 落点与接线
 
-### 2.1 tick 的三段结构（现状）
+### 2.1 tick 的三段结构（**现状**；注意与 §2.5 的**四段执行序**区分）
 
 `delivery-runner.service.ts:239` 的 `tick()`：
 
@@ -132,7 +132,7 @@ return { kind: 'dispatch', step: 'render', action: { type: 'render', nodeId: exe
 
 ⭐ **再补一条独立事实**：`RunnerAction` 里 `render_propose`（`deliveryRunner.ts:51`）与 `render`（`:52`）**本来就是两个并列动作** ⇒ 「重置」与「渲染」在既有词汇表里**天然分离** ⇒ A2-2 **不需要把两者压进同一 tick**，也不需要自己发明组合动作。
 
-### 2.5 执行序：prepare → decide → dispatch（⭐ 循环依赖的解法）
+### 2.5 执行序：预判 → prepare → 判定 → dispatch（⭐ 循环依赖与上界收口的解法，S-7）
 
 ⚠️ **循环依赖**：`decideRepair` 第 7a 步要求 `reentryReady['reset_draft_status'] === true` 才允许 `retry_render`；而「重置」本身是一个动作。
 
@@ -416,7 +416,7 @@ A2-1 的 `decideRepair` 需要三个时间输入：`now` / `autoElapsedMs` / `si
 ⚠️ **写入时机**：**只在真正执行自动修复时**写 `repairAt`（不是每次判定都写）⇒ 否则每 5s 一次写库。
 ⚠️ **`failDeliveryExecution` 合并 detail**（A2-1 的 D-R3 修复）⇒ `repairAt=` 会在二次失败后**保留** ⇒ 累计时长不丢 ✔。
 
-### 6.3 次数上界的执行纪律（⭐ §12.7 的直接后果）
+### 6.3 次数上界的执行纪律（⭐ **上游规格** §12.7 的直接后果）
 
 ⚠️ **上界是「调用纪律式」**：`repairDeliveryExecution` **不自守**次数上界（守卫在 `decideRepair`）。
 ⇒ **本单必须把调用序写成接线断言**（而非仅靠代码评审）：
