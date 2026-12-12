@@ -8,6 +8,7 @@ import {
 	ensureRepairAt,
 	failDeliveryExecution,
 	handoffDeliveryExecution,
+	rearmDeliveryExecution,
 	repairDeliveryExecution,
 	resumeDeliveryExecution,
 	startDeliveryExecution,
@@ -15,6 +16,8 @@ import {
 	type DeliveryExecution,
 	type DeliveryExecutionStepKey,
 	type DeliveryPlan,
+	type RearmRejectReason,
+	type RepairActionKind,
 	type RepairHandoff,
 } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
@@ -412,5 +415,75 @@ export class DeliveryExecutionService {
 
 		this.emitProgress(input.sessionId, input.nodeId, next)
 		return { ok: true, execution: next }
+	}
+
+	/**
+	 * ⭐⭐⭐ **重新武装入口（A2-3）**：用户在交回卡片上点选了修复项 ⇒ 事务回到可推进状态。
+	 *
+	 * ⚠️⚠️ **为什么必须是独立入口（不复活 `repair()`）**：
+	 * `repair()` 的守卫是 `state === 'needs_repair'`（**自动**自愈路径）；
+	 * 本方法面对的是 `state === 'awaiting_user'`（**用户显式选择**路径）⇒ 语义、守卫、
+	 * 后果全不同 ⇒ 复用会让「自动」与「人工」两条路径互相污染
+	 * （规格 §5.7 的隔离纪律：A1 `resume` / A2 `repair` / A2-3 `rearm` 三入口必须彼此独立）。
+	 *
+	 * ⭐ **零付费保证**：本方法**不执行**任何付费动作。付费选项（`resubmit_generate`）
+	 * 不在服务端可执行白名单内 ⇒ `rearmDeliveryExecution` 显式拒绝（`option_not_executable`）
+	 * ⇒ 服务端**不存在**任何「用户点一下就扣费」的路径。
+	 *
+	 * ⭐ **计划指纹守卫**（与 `advance()` / `resume()` / `repair()` 同源）：
+	 * 计划已被改写 ⇒ 交回件描述的已是旧计划 ⇒ 不得重新武装 ⇒ 事务回到 `needs_repair`（A1 域）。
+	 */
+	async rearm(input: {
+		sessionId: string
+		userId: string
+		nodeId: string
+		choiceKind: RepairActionKind
+	}): Promise<{
+		ok: boolean
+		execution: DeliveryExecution | null
+		error?: string
+		reason?: RearmRejectReason
+	}> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const execution = this.readExecution(node)
+		if (!execution) return { ok: false, execution: null, error: 'no_execution' }
+		if (execution.state !== 'awaiting_user') {
+			return { ok: false, execution, error: 'not_rearmable' }
+		}
+
+		const plan = this.readPlan(node)
+		const digest = plan ? deliveryPlanDigest(plan) : null
+		if (!digest || !deliveryExecutionPlanMatches(execution, digest)) {
+			// ⚠️ 计划已变 ⇒ 交回件失效 ⇒ 事务回 `needs_repair`（A1 域等复活），并给出明确失败原因。
+			const failedStepKey =
+				execution.handoff?.stepKey ??
+				execution.steps.find((s) => s.status === 'failed')?.key ??
+				'render'
+			const failed = failDeliveryExecution(
+				execution,
+				failedStepKey,
+				'计划已变更，需重新确认',
+				new Date().toISOString(),
+			)
+			await this.writeExecution(input.sessionId, input.nodeId, failed)
+			this.emitProgress(input.sessionId, input.nodeId, failed)
+			return { ok: false, execution: failed, error: 'plan_changed' }
+		}
+
+		const result = rearmDeliveryExecution(execution, input.choiceKind, new Date().toISOString())
+		// ⭐ 守卫拒绝（选项不合法 / 步不是 failed / 不可执行）⇒ 不写盘、不投影（幂等）
+		if (!result.ok) {
+			return { ok: false, execution, error: 'rearm_rejected', reason: result.reason }
+		}
+
+		const written = await this.writeExecution(input.sessionId, input.nodeId, result.execution)
+		if (!written) return { ok: false, execution: null, error: 'canvas_write_failed' }
+
+		this.emitProgress(input.sessionId, input.nodeId, result.execution)
+		return { ok: true, execution: result.execution }
 	}
 }

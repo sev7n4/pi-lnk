@@ -21,6 +21,7 @@ import { SessionsService } from '../sessions/sessions.service'
 import { AgentCanvasToolsService } from './agent-canvas-tools.service'
 import { AgentMemoryService } from './agent-memory.service'
 import { AgentService } from './agent.service'
+import { DeliveryExecutionService } from './delivery-execution.service'
 import { normalizeIntent, isRegenerationIntent, isDedupEligibleIntent } from './intent-dedup'
 import { recordSessionSeen } from './generation-recovery/presence'
 import {
@@ -180,6 +181,27 @@ class ClearProposeDto {
 }
 
 /**
+ * A2-3：用户在交回卡片上点选修复项 ⇒ 事务重新武装（Jwt 用户侧端点）。
+ *
+ * ⚠️⚠️ **DTO 层白名单 = 服务端可执行动作集**（纵深防御）：
+ * 即使 shared 的 `REARM_EXECUTABLE_KINDS` 被绕过，DTO 也**只放行四个零付费重试动作**。
+ * ⇒ 付费选项（`resubmit_generate`）与降级选项（`degrade_*`）在**协议层**就进不来
+ * ⇒ 服务端**不存在**任何「用户点一下就扣费 / 点一下就静默降级」的路径。
+ */
+class DeliveryRearmDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  nodeId!: string
+
+  @IsIn(['retry_render', 'retry_timeline_create', 'retry_export_writeback', 'retry_trim'], {
+    message: 'choiceKind 必须是服务端可执行的零付费修复动作',
+  })
+  choiceKind!: 'retry_render' | 'retry_timeline_create' | 'retry_export_writeback' | 'retry_trim'
+}
+
+/**
  * 前端「停止」按钮（AgentSideRail.cancelActiveStream → POST /api/agent/runs/cancel）。
  *
  * 该端点随老 runtime 退役被删，但前端一直在调 → 404 → 只断开 SSE、服务端 run 照跑。
@@ -278,6 +300,7 @@ export class AgentController {
     @Inject(SessionsService) private readonly sessionsService: SessionsService,
     @Inject(AgentCanvasToolsService) private readonly canvasTools: AgentCanvasToolsService,
     @Inject(AgentMemoryService) private readonly memory: AgentMemoryService,
+    @Inject(DeliveryExecutionService) private readonly deliveryExecution: DeliveryExecutionService,
   ) {}
 
   @Get('capabilities/list')
@@ -445,6 +468,40 @@ export class AgentController {
       nodeId: dto.nodeId,
     })
     return { code: 0, message: 'ok', data }
+  }
+
+  /**
+   * ⭐⭐⭐ **A2-3：重新武装**（用户在交回卡片上点选修复项 ⇒ 事务回到可推进状态）。
+   *
+   * ⚠️ **会话归属校验**（与 `clear-propose` / `runs/cancel` 同源）：
+   * 先校验会话归属，避免越权重置他人的交付事务。
+   *
+   * ⚠️ **失败原因可机读**：错误体 `{ code: 0, message, data: { reason } }` ⇒
+   * 前端能给出**精确**提示（而不是一律「操作失败」⇒ 用户点了没反应）。
+   *
+   * ⭐ **零付费保证**：DTO 白名单只放行四个零付费重试动作 ⇒ 本端点**不可能**触发付费。
+   */
+  @Post('delivery-execution/rearm')
+  @UseGuards(AuthGuard)
+  async deliveryExecutionRearm(
+    @Body() dto: DeliveryRearmDto,
+    @Req() req: Request & { user: { sub: string } },
+  ) {
+    await this.sessionsService.findOne(dto.sessionId, req.user.sub)
+    const result = await this.deliveryExecution.rearm({
+      sessionId: dto.sessionId,
+      userId: req.user.sub,
+      nodeId: dto.nodeId,
+      choiceKind: dto.choiceKind,
+    })
+    if (!result.ok) {
+      throw new BadRequestException({
+        code: 0,
+        message: result.error ?? 'rearm_failed',
+        data: { reason: result.reason ?? result.error ?? 'unknown' },
+      })
+    }
+    return { code: 0, message: 'ok', data: { execution: result.execution } }
   }
 
   /**

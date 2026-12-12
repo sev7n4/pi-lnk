@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { Handle, Position, useNode } from '@vue-flow/core'
+import { parseRepairHandoff } from '@lnkpi/shared'
 import {
   getNeoNodeMeta,
   resolveNeoNodeStatus,
@@ -9,6 +10,7 @@ import {
 } from '@/components/canvas/neoNodeMeta'
 import { useLongPress } from '@/composables/useLongPress'
 import {
+  CANVAS_DELIVERY_REPAIR_OPEN_KEY,
   CANVAS_MULTI_SELECT_ACTIVE_KEY,
   CANVAS_NODE_ADD_AGENT_KEY,
   CANVAS_NODE_CLICK_GUARD_KEY,
@@ -65,6 +67,21 @@ const nodeStatus = computed(() => {
  */
 const isIncomplete = computed(() => isIncompleteNode(props.data))
 const incompleteBadge = computed(() => (isIncomplete.value ? incompleteBadgeLabel(props.data) : ''))
+
+/**
+ * ⭐⭐ **A2-3：交付事务的交回件（fail-closed）**。
+ *
+ * ⚠️ 为什么在**节点公共外壳**里判：节点类型有 10 种（image/video/text/audio/…），
+ * 在外壳判一次 ⇒ 一处覆盖全部类型（与「未完成角标」同款做法）。
+ *
+ * ⚠️ **fail-closed**：解析不出合法交回件 ⇒ 当作没有（不渲染半份）。
+ */
+const openRepairCard = inject(CANVAS_DELIVERY_REPAIR_OPEN_KEY, null)
+const repairHandoff = computed(() => {
+  const raw = props.data?.deliveryExecution
+  if (!raw) return null
+  return parseRepairHandoff(raw)
+})
 
 const shellStyle = computed(() => {
   const width = props.width ?? meta.value.defaultWidth
@@ -234,6 +251,16 @@ const { bindings: longPressBindings } = useLongPress(() => {
         data-testid="node-incomplete-badge"
         :title="incompleteBadge"
       >{{ incompleteBadge }}</span>
+      <!-- A2-3：交付自愈交回徽标（事务已交回用户 ⇒ 必须让用户在画布上看得见） -->
+      <button
+        v-if="repairHandoff && openRepairCard"
+        type="button"
+        class="neo-node-repair-badge nodrag nopan"
+        data-testid="node-delivery-repair-badge"
+        title="交付需要你处理：点击选择修复方式"
+        @click.stop="openRepairCard(nodeId)"
+        @mousedown.stop
+      >需你处理</button>
       <button
         v-if="addToAgent"
         type="button"
@@ -327,5 +354,19 @@ const { bindings: longPressBindings } = useLongPress(() => {
   color: var(--lnk-warning);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A2-3：交付自愈交回徽标（比「未完成」更强 ⇒ 用危险色系 + 可点） */
+.neo-node-repair-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--lnk-danger-border, var(--lnk-warning-border));
+  border-radius: 9999px;
+  background: var(--lnk-danger-bg, var(--lnk-warning-bg));
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--lnk-danger, var(--lnk-warning));
+  white-space: nowrap;
+  cursor: pointer;
 }
 </style>

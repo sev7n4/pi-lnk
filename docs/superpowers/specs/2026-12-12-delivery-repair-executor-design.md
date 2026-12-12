@@ -421,6 +421,54 @@ function isActiveExecution(raw: unknown): raw is DeliveryExecution {
 ⚠️ **「用户选完」的落点**：上游 §5.6 定义了 A4c「用户可选修复项」契约，但**用户点选后如何回到 `running` 未在 A2-2 范围**。⇒ **A2-2 负责「交回 + 保持活跃」；用户点选后的状态转移属 A2-3（前端提交 → 服务端接收 → 转 `running`）**。
 ⚠️ 风险：A2-3 未落地前，`awaiting_user` 事务会**永久停在活跃集合**⇒ 每 5s 被访问一次（空转但无副作用、无计数消耗）。⇒ 可接受（与上游 §9「交回件超时兜底」为非目标一致），但**必须在 A2-2 规格里登记为已知悬挂**。
 
+#### 5.3.1 ⭐⭐ **A2-3 的落地（2026-12-13 实施，闭合「两个已知悬挂」）**
+
+**「用户选完」的完整链路**（本节是 A2-3 的**跨端接线契约**，实施细节见 §12.3）：
+
+```
+画布节点 data.deliveryExecution.handoff   ← 服务端唯一写者（落库，零 migration）
+        │  fail-closed 解析（shared parseRepairHandoff）
+        ▼
+NeoBaseNode 徽标「需你处理」 + 画布级提示条   ← 非 turn 绑定（生产取证：任务清单是 turn 绑定 ⇒ 回合外交回零感知）
+        │  用户点选某个修复项（只渲染服务端可执行白名单内的选项）
+        ▼
+POST /agent/delivery-execution/rearm（AuthGuard + 会话归属校验）
+        │  守卫：awaiting_user + 选项∈交回件 + 选项∈服务端可执行白名单 + 计划指纹一致
+        ▼
+rearmDeliveryExecution（shared 纯函数）⇒ 事务回 running、失败步回 pending、交回件清除
+```
+
+⚠️⚠️ **三处「必须独立入口」的纪律**（本规格 §5.7 的延伸）：
+
+| 入口 | 触发者 | 前置状态 | 语义 |
+|---|---|---|---|
+| `resume`（A1） | 自动（外部原因已消除） | `needs_repair` | **零动作**续跑 |
+| `repair`（A2-2） | 自动（自愈判定层） | `needs_repair` | 派发**零付费**修复动作 |
+| `rearm`（A2-3） | **用户显式点击** | `awaiting_user` | 重新武装（零付费动作） |
+
+⇒ 三个入口**不得互相复用**（任一侧改动都可能破坏另一侧的已验证行为）。
+
+⚠️⭐ **「用户主动选择 ⇒ 计数窗口重置」是本节最关键的一条语义**（否则用户点了没反应）：
+交回时事务的自愈计数**通常已达上界**（`repair#3`）⇒ 若不清零，用户点完回到 `running`，
+下一次失败立刻又触发 `repair_count_exhausted` ⇒ **又交回** ⇒ 用户点了等于没点。
+⇒ **定案：用户主动选择 = 一轮新的自愈授权**（自动路径的次数上界只约束「自动」重试；
+用户显式点击不消耗自动预算）。付费仍然零新增（付费动作不在可执行白名单内）。
+
+⭐ **交回件与卡片的口径分界**（两处都是「事实」，不是同一件事）：
+
+| 面 | 内容 | 语义 |
+|---|---|---|
+| **交回件** `handoff.repairOptions` | 服务端声明的**全部**候选（含付费 `resubmit_generate`、降级 `degrade_content`） | 「理论上可以做什么」 |
+| **卡片按钮** | ⭐ **只渲染服务端可执行白名单**（`REARM_EXECUTABLE_KINDS` = 四个零付费重试动作） | 「**现在**点了真的有结果」 |
+
+⚠️ 两个选项当前**不出现**在卡片上（已知缺口，非疏漏）：
+- `resubmit_generate`（付费）：服务端**禁新增**付费端点；且前端既有 `retryNodeGeneration`
+  生成的是**新节点**，接不回计划里固定的 `clip[].nodeId` ⇒ **点了也推进不了交付**；
+- `degrade_content` / `degrade_spec`（降级）：服务端**无降级执行路径**（`degradableSpec` 恒 undefined
+  ⇒ 降级分支不可达）⇒ 放上去必然点了没反应。
+
+⇒ **口径纪律**：**宁可少给一个按钮，也绝不给一个点了没反应的按钮**。
+
 ---
 
 ## 6. 成本闸与时长上界
@@ -636,6 +684,10 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | 3 | AC-C22/C23 怎么排？ | **A2-2 与 A2-3 同一次部署**（跨端契约本单定死） | ✅ 已拍板 |
 | 4 | A1 resume vs A2 repair 优先级 | **A1 先、A2 后**（§2.2，本单论证：更便宜零付费 + 更确定，重叠区唯一且 A1 优先命中） | ✅ **已确认**（2026-12-12：用户拍板「A1 先、A2 后」） |
 | 5 | ⭐ **A2 的适用域**（实施期新增，见 S-13） | **只接管「该步存在 autoEligible 动作」的步**（timeline / trim / render）⇒ `generate` 步**留在 A1 域**、**不交回** | ✅ **实施期定案**（依据：交回会**永久关闭 A1 的复活路径** ⇒ 交付永远不完成） |
+| 6 | ⭐⭐ **A2-3 的可见性通道**（2026-12-13） | ⭐ **生产取证推翻了原推荐项**（原推荐「服务端补 SSE 投影」**不成立**）⇒ 定案：**复用既有 SSE `task_list` 帧作为「画布数据变了」的信号**（`deliveryExecutionTaskEvents` 投影，失败步状态 `needs_user`）⇒ **服务端零新增通道**；前端据此**局部**刷新 `deliveryExecution` 字段（不整页重拉画布） | ✅ **已实施**（2026-12-13）。⚠️ 取证推翻项：探针实测 `task_list` 帧**确实到达浏览器**（89 次轮询帧数 0→8）⇒ 原「服务端补投影」方案多余 |
+| 7 | ⭐⭐ **A2-3 的卡片落点**（2026-12-13） | **画布侧、且非 turn 绑定**：`NeoBaseNode` 徽标（节点公共外壳 ⇒ 一处覆盖全部节点类型）+ **画布级提示条**（节点可能在视口外）+ **页面级浮层卡片**（节点内联会被固定尺寸裁掉） | ✅ **已实施**（2026-12-13）。⚠️ 取证推翻项：任务清单卡片（`AgentTaskProgressCard`）**已被移除**（两处测试断言「不得复生」）⇒ 对话侧是 turn 绑定 ⇒ 回合外交回**完全不可见** |
+| 8 | ⭐⭐ **付费选项（重试生成）的兑现口径**（2026-12-13） | ⭐ **放回 A1 域的方案在当前架构下也兑现不了** ⇒ 定案：**服务端禁新增付费端点**（自动路径新增付费恒等 0 + §5.7 隔离纪律），且前端既有 `retryNodeGeneration` 生成的是**新节点**、接不回计划里固定的 `clip[].nodeId` ⇒ **卡片不提供该选项**（服务端白名单显式拒绝，不静默） | ✅ **已实施**（2026-12-13）。⚠️ 已知缺口登记：素材级重生成需要「clip 替换」通路 ⇒ **独立立项**，不在 A2-3 范围 |
+| 9 | ⭐ **D-2 降级是否进卡片**（2026-12-13） | ⭐ **不进**：服务端**无降级执行路径**（`degradableSpec` 恒 undefined ⇒ 降级分支不可达）⇒ 放上去必然是「点了没反应」⇒ 等降级执行落地后再上 | ✅ **已实施**（2026-12-13）。交回件仍**声明**该候选（事实完整），但**卡片不渲染**（口径见 §5.3.1） |
 
 ---
 
@@ -805,3 +857,66 @@ timeline 步再失败时事务级计数仍为 2 ⇒ 否则**已完成步上的�
 ⚠️⚠️ **变异自检脚本的一条硬教训**：第一版脚本被 `SIGTERM` 杀掉时，`finally` **未跑完** ⇒ **两处变异残留在源码里**（`awaiting_user` 从活跃集合消失、域门被置 `false`）⇒ 后续自检的锚点「0 命中」⇒ 差点得出「判据不成立」的**错误结论**。
 ⇒ 脚本已加 **SIGTERM/SIGINT 处理器**（收到信号即还原全部文件）⇒ **且每次改完文件必须回读验证**。
 
+
+---
+
+### 12.3 ⭐⭐ **A2-3 实施记录（2026-12-13）：前端修复项卡片 + 服务端重新武装入口**
+
+> **分支**：`feat/delivery-repair-handoff-card`（基于 `fix/delivery-repair-counter-loss`）。
+> **目的**：闭合「两个已知悬挂」——
+> ①`awaiting_user` 事务在活跃集合常驻、**用户看不到任何提示**；
+> ②「generate 失败的交回卡片」缺服务端入口 ⇒ **用户点了没反应**。
+
+#### 12.3.1 落点清单
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| shared | `packages/shared/src/deliveryRepair.ts` | `rearmDeliveryExecution`（重新武装纯函数）+ `REARM_EXECUTABLE_KINDS`（服务端可执行白名单）+ `parseRepairHandoff`（**跨端唯一**的交回件 fail-closed 解析器）+ `buildRepairOptions` 按步对齐（S-15） |
+| shared | `packages/shared/src/deliveryRearm.test.ts` | 11 条判据（**从包出口消费**，遵 S-12 教训） |
+| 服务端 | `apps/server/src/agent/delivery-execution.service.ts` | `rearm()` 方法（独立入口 + 计划指纹守卫） |
+| 服务端 | `apps/server/src/agent/agent.controller.ts` | `POST /agent/delivery-execution/rearm`（`AuthGuard` + 会话归属校验；**DTO 层白名单** = 四个零付费动作，纵深防御） |
+| 服务端 | `apps/server/src/agent/delivery-execution.rearm.test.ts` | 6 条判据（**打在服务层组合路径上**，遵 P0 教训） |
+| 前端 | `apps/web/src/composables/useDeliveryHandoff.ts` | 交回件读取层（fail-closed + 可执行选项过滤） |
+| 前端 | `apps/web/src/components/canvas/DeliveryRepairCard.vue` | 修复项卡片（失败原因 + `autoTried` 事实 + 选项按钮 + 精确失败提示） |
+| 前端 | `apps/web/src/components/canvas/NeoBaseNode.vue` | 节点外壳徽标「需你处理」（一处覆盖全部节点类型） |
+| 前端 | `apps/web/src/components/agent/deliveryExecutionSignal.ts` | 交回信号判定（**纯函数**，可单测） |
+| 前端 | `apps/web/src/components/agent/AgentSideRail.vue` | SSE `task_list` 帧 ⇒ `deliveryExecutionChanged` 事件（**只在 `needs_user` 时**触发） |
+| 前端 | `apps/web/src/pages/CanvasPage.vue` | 画布级提示条 + 页面级浮层卡片 + **局部**刷新 `deliveryExecution` |
+| 前端 | `apps/web/src/services/canvas-api.ts` | `rearmDeliveryExecution` 客户端 |
+
+#### 12.3.2 三条关键实现口径
+
+| # | 口径 | 理由 |
+|---|---|---|
+| 1 | ⭐ **用户主动选择 ⇒ 自愈计数窗口重置**（`repair#N` 归零 + `repairAt=` 清除） | 交回时计数通常**已达上界**（`repair#3`）⇒ 不清零 ⇒ 用户点完下一次失败立刻又交回 ⇒ **点了等于没点** |
+| 2 | ⭐ **卡片只渲染服务端可执行白名单**（四个零付费重试动作） | 付费项（无执行路径 + 接不回 `clip[].nodeId`）与降级项（`degradableSpec` 恒 undefined ⇒ 分支不可达）放上去必然点了没反应 ⇒ **宁可少给按钮** |
+| 3 | ⭐ **局部刷新而非整页重拉** | 整页 `loadSession()` 会置 `canvasLoadState='loading'`（期间整份保存被守卫拦住）⇒ 打断用户编辑。⛔ 安全前提已核实：画布唯一落库通道是 `PATCH /sessions/:id/canvas`（剥离 `CLIENT_FORBIDDEN_NODE_DATA_KEYS`，含 `deliveryExecution`；整份 PUT 早已被服务端关闭）⇒ **前端改内存绝不回写** |
+
+#### 12.3.3 验收证据
+
+| 项 | 结果 |
+|---|---|
+| 新增判据 | shared **11** + 服务端 **6** + 前端 **18**（读取层 7 / 卡片 5 / 节点徽标 5 / 信号与接线 6） |
+| 变异自检 | **6/6 按预期转红**（脚本：`~/.workbuddy/probes/a23_rearm_mutation_check.py`）—— M1 计数窗口重置 / M2 选项须在交回件内 / M3 可执行白名单 / M4 fail-closed 解析 / M5 计划指纹守卫 / M6 前端卡片只渲染可执行项 |
+| 全量回归 | `packages/shared` + `apps/server` + `apps/web` 全绿；shared/server/web `tsc` 绿 |
+| 规格门禁 | `pnpm verify-spec-figures` 通过 |
+
+⚠️ **变异自检脚本的一条新教训（与 §12.2.4 同源但不同形）**：
+第一版脚本用 `['node', './node_modules/.bin/vitest']` 调 vitest ⇒ `.bin/vitest` 是 **shell 包装脚本**（非 JS）
+⇒ `node` 报 `SyntaxError: missing ) after argument list` ⇒ **零测试执行** ⇒ 6 个变异全部被误判成「未转红」。
+⇒ 修正：**直接执行** `./node_modules/.bin/vitest`；并新增 **`executed(out)` 健全性校验**（输出里必须有 `Tests N passed/failed` 摘要）
+⇒ 「没跑起来」与「跑了没红」从此可区分。
+⭐ 这与 §12.2.4 的「变异残留」是**同一类假阴性的两个形态**：一个让变异没生效，一个让判据没执行。
+
+#### 12.3.4 已知缺口登记（本单**不**解决）
+
+| # | 缺口 | 后果 | 建议 |
+|---|---|---|---|
+| G-1 | **素材级重生成无通路**（`resubmit_generate` 兑现不了）：前端 `retryNodeGeneration` 生成的是**新节点**，接不回计划里固定的 `clip[].nodeId` | 用户在「素材坏了」场景下拿不到出路（卡片只给本步重试） | 独立立项「clip 替换」通路 |
+| G-2 | **降级执行路径不存在**（`degradableSpec` 恒 undefined ⇒ 降级分支不可达） | D-1 / D-2 不能进卡片 | 独立立项（需新字段或硬编码降级规则） |
+| G-3 | **交回件无超时兜底**（`awaiting_user` 可无限期停留） | 事务长期占活跃集合（空转、零副作用） | 上游 §9 已列为非目标；后续按「交回件超时自动收口」立项 |
+| G-4 | 旁听/多端看不到交付执行进度（`runEventStream` 不订阅 `delivery_execution`） | 旁观者看不到自愈状态 | 与本单无关（进度是易失瞬时态） |
+
+#### 12.3.5 部署影响
+
+改 `apps/server/**` + `apps/web/**` + `packages/shared/**` ⇒ **命中 `deploy.yml` paths ⇒ 触发冷构建**（20–25min，吃 2–3GB）。

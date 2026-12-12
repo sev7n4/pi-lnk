@@ -554,3 +554,169 @@ export function handoffDeliveryExecution(
 	steps[idx] = { key, status: current.status, ...(nextDetail ? { detail: nextDetail } : {}) }
 	return { ...exec, state: 'awaiting_user' as DeliveryExecutionState, steps, updatedAt: now ?? exec.updatedAt }
 }
+
+/* ------------------------------------------------------------------------- *
+ * A2-3：交回后的推进（用户点选 ⇒ 事务重新武装）
+ * ------------------------------------------------------------------------- */
+
+/**
+ * ⭐⭐ **「重新武装」可执行动作白名单**（服务端**有真实执行路径**的动作）。
+ *
+ * ⚠️ 为什么必须有白名单，而不是「交回件里有的都算」：
+ * - `resubmit_generate`（付费）：服务端**没有**付费执行路径 ⇒ 禁新增（自动路径新增付费恒等 0，
+ *   且 §5.7 要求 A2 与 A1 严格隔离）⇒ 点它必须是**显式拒绝**，不是「点了没反应」。
+ * - `degrade_content` / `degrade_spec`：服务端**没有**降级执行路径（`degradableSpec` 恒 undefined
+ *   ⇒ 降级分支不可达）⇒ 放上去必然点了没反应 ⇒ 同样显式拒绝。
+ * ⇒ 白名单 = 「服务端真能兑现的集合」⇒ **交回卡片上的每个按钮都必然有效**。
+ */
+export const REARM_EXECUTABLE_KINDS: readonly RepairActionKind[] = Object.freeze([
+	'retry_render',
+	'retry_timeline_create',
+	'retry_export_writeback',
+	'retry_trim',
+])
+
+/** 重新武装被拒的原因（**穷举**，前端可据此给出精确提示）。 */
+export type RearmRejectReason =
+	| 'not_awaiting_user'
+	| 'no_handoff'
+	| 'option_not_in_handoff'
+	| 'option_not_executable'
+	| 'step_not_found'
+	| 'step_not_failed'
+
+export type RearmResult =
+	| { ok: true; execution: DeliveryExecution }
+	| { ok: false; reason: RearmRejectReason }
+
+/**
+ * ⭐⭐⭐ **清除自愈计数窗口的标记**（`repair#N` 与 `repairAt=`）。
+ *
+ * ⚠️ **只清 A2 的标记，绝不碰 A1 的 `resume#N`**（两个计数互不污染，AC-C10）。
+ * ⚠️ 失败原因等**语义内容必须保留**（用户与下一次交回都要看到）。
+ */
+function stripRepairWindowMarks(detail: string): string {
+	return detail
+		.replace(/repair#\d+/g, '')
+		.replace(/repairAt=\S+/g, '')
+		.replace(/[ \t]{2,}/g, ' ')
+		.trim()
+}
+
+/**
+ * ⭐⭐⭐ **重新武装**：用户点选了修复项 ⇒ 事务回到可推进状态（A2-3，规格 §5.3）。
+ *
+ * ⚠️⚠️ **这是本模块第三个打破步骤单调性的入口**（前两个：`resumeDeliveryExecution`（A1）、
+ * `repairDeliveryExecution`（A2））⇒ 必须**独立入口**（§5.7 的隔离纪律：任一侧改动都不破坏另一侧
+ * 已验证的行为）。
+ *
+ * ⭐ **守卫顺序（收口点早于消耗点）**：
+ * 1. `state === 'awaiting_user'`（不在等用户 ⇒ 用户无从选择）；
+ * 2. 交回件存在（否则「选项从哪来」无从追溯）；
+ * 3. 选项**在交回件的 `repairOptions` 里**（用户不能自造动作）；
+ * 4. 选项**在服务端可执行白名单里**（付费/降级 ⇒ 显式拒绝，不静默）；
+ * 5. 失败步存在且为 `failed`（不打回已完成步）。
+ *
+ * ⭐⭐ **为什么必须重置自愈计数窗口**（`repair#N` 归零 + `repairAt=` 清除）：
+ * 交回时事务的计数通常**已达上界**（`repair#3`）⇒ 若不清零，用户点完回到 `running`，
+ * 下一次失败立刻又触发 `repair_count_exhausted` ⇒ **又交回** ⇒ **用户点了没反应**
+ * （这正是「悬挂 2」要消灭的现象）。
+ * ⇒ 语义定案：**用户主动选择 = 一轮新的自愈授权**（自动路径的次数上界只约束「自动」重试；
+ * 用户显式点击不消耗自动预算）。付费仍然零新增（付费动作不在白名单里）。
+ */
+export function rearmDeliveryExecution(
+	exec: DeliveryExecution,
+	choiceKind: RepairActionKind,
+	now?: string,
+): RearmResult {
+	if (exec.state !== 'awaiting_user') return { ok: false, reason: 'not_awaiting_user' }
+	const handoff = exec.handoff
+	if (!handoff) return { ok: false, reason: 'no_handoff' }
+	if (!handoff.repairOptions.some((o) => o.kind === choiceKind)) {
+		return { ok: false, reason: 'option_not_in_handoff' }
+	}
+	if (!REARM_EXECUTABLE_KINDS.includes(choiceKind)) {
+		return { ok: false, reason: 'option_not_executable' }
+	}
+	const idx = exec.steps.findIndex((s) => s.key === handoff.stepKey)
+	if (idx < 0) return { ok: false, reason: 'step_not_found' }
+	const current = exec.steps[idx]!
+	if (current.status !== 'failed') return { ok: false, reason: 'step_not_failed' }
+
+	const stamp = now ?? exec.updatedAt
+	const steps = exec.steps.map((s) => {
+		if (!s.detail) return s
+		const stripped = stripRepairWindowMarks(s.detail)
+		return stripped ? { ...s, detail: stripped } : { key: s.key, status: s.status }
+	})
+	// 失败步重置为 `pending`（不是 `running`）⇒ 由既有 `decideRunnerStep` 重新判定，避免误派发。
+	steps[idx] = { ...steps[idx]!, status: 'pending' }
+	// ⛔ 必须清掉交回件（两个真相源）—— 与 `repairDeliveryExecution` 同纪律。
+	const { handoff: _staleHandoff, ...rest } = exec
+	return { ok: true, execution: { ...rest, state: 'running', steps, updatedAt: stamp } }
+}
+
+/**
+ * ⭐⭐ **交回件的 fail-closed 解析器**（前端唯一读取口径）。
+ *
+ * ⚠️ 为什么放 shared 而不是前端各自解析：跨端契约一旦分叉就会出现「服务端说能重试、
+ * 前端渲染成别的」⇒ 单一出口 ⇒ 零口径分叉。
+ *
+ * ⚠️ **fail-closed 语义**：任一字段不合法 ⇒ 返回 `undefined` ⇒ 调用方**整块不渲染**
+ * （绝不尽力解析半份交回件 —— 半份交回件会让用户点了没反应）。
+ */
+export function parseRepairHandoff(raw: unknown): RepairHandoff | undefined {
+	if (!raw || typeof raw !== 'object') return undefined
+	const d = raw as Record<string, unknown>
+	if (d.state !== 'awaiting_user') return undefined
+	const h = d.handoff
+	if (!h || typeof h !== 'object') return undefined
+	const ho = h as Record<string, unknown>
+	const stepKey = ho.stepKey
+	if (stepKey !== 'generate' && stepKey !== 'timeline' && stepKey !== 'trim' && stepKey !== 'render') {
+		return undefined
+	}
+	if (typeof ho.failureReason !== 'string' || !ho.failureReason.trim()) return undefined
+	const rawOptions = Array.isArray(ho.repairOptions) ? ho.repairOptions : []
+	if (rawOptions.length === 0) return undefined
+	const options: RepairOption[] = []
+	for (const item of rawOptions) {
+		if (!item || typeof item !== 'object') return undefined
+		const o = item as Record<string, unknown>
+		if (typeof o.kind !== 'string') return undefined
+		if (!REPAIR_ACTIONS.some((a) => a.kind === o.kind)) return undefined
+		if (typeof o.label !== 'string' || !o.label.trim()) return undefined
+		if (typeof o.addsPayment !== 'boolean') return undefined
+		options.push({
+			kind: o.kind as RepairActionKind,
+			label: o.label,
+			addsPayment: o.addsPayment,
+			estimatedDuration: typeof o.estimatedDuration === 'string' ? o.estimatedDuration : '',
+			expectedArtifact: typeof o.expectedArtifact === 'string' ? o.expectedArtifact : '',
+			reusePath: typeof o.reusePath === 'string' ? o.reusePath : '',
+		})
+	}
+	const autoTried: AutoTriedFact[] = []
+	if (Array.isArray(ho.autoTried)) {
+		for (const item of ho.autoTried) {
+			if (!item || typeof item !== 'object') continue
+			const a = item as Record<string, unknown>
+			if (typeof a.action !== 'string') continue
+			if (!REPAIR_ACTIONS.some((x) => x.kind === a.action)) continue
+			if (typeof a.attempt !== 'number' || !Number.isInteger(a.attempt)) continue
+			autoTried.push({
+				action: a.action as RepairActionKind,
+				attempt: a.attempt,
+				result: a.result === 'succeeded' ? 'succeeded' : 'failed',
+			})
+		}
+	}
+	return {
+		stepKey,
+		stepStatus: ho.stepStatus === 'failed' ? 'failed' : 'failed',
+		failureReason: ho.failureReason,
+		errorCode: (typeof ho.errorCode === 'string' ? ho.errorCode : 'unknown') as ErrorCode,
+		repairOptions: options,
+		autoTried,
+	}
+}
