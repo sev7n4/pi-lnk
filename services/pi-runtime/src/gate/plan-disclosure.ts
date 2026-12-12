@@ -20,6 +20,17 @@ import { parseBool } from "../runtime-config.js";
 /** 幂等 marker：注入前检查末条消息是否已含，防止长会话每轮重复注入膨胀上下文。 */
 export const DISCLOSURE_MARKER = "【方案确认态】";
 
+/**
+ * L2（spec 2026-12-12-gate-toolset-restore-rootfix-design.md §3-L2）：解锁态披露 marker。
+ *
+ * 上游对照：vendor plan-mode extension 的 `[PLAN MODE ACTIVE]` ↔
+ * `[EXECUTING PLAN - Full tool access enabled]` **对称注入**——进入待确认时告知「工具被
+ * 临时隐藏」，解锁时告知「工具已恢复」。本仓旧实现只有前半截 ⇒ execute 后披露**立即消失**
+ * ⇒ 模型持有「工具被移除」的旧认知却收不到任何恢复信号 ⇒ 生产实测 8 次 tool_search miss
+ * **全部 gateHint=false**（完全沉默的失败）。
+ */
+export const RESTORE_MARKER = "【方案已恢复】";
+
 export interface PlanDisclosureInput {
 	/** isPlanPending(planKey) —— 调用方现算，本模块不读 store。 */
 	pending: boolean;
@@ -55,9 +66,33 @@ export function buildPlanDisclosure(
 		`${DISCLOSURE_MARKER}当前方案待确认（待用户确认），写画布与生成类工具临时不可用——已被**临时**从你的可用工具列表移除` +
 		`（不是平台没有这些工具，恢复确认后会重新出现）。${removed}\n` +
 		`这些工具是常驻工具，` +
-		`tool_search 只搜索延迟工具目录、找不到它们——不要反复搜索（本轮已发生过 18 次无效搜索）。\n` +
+		`tool_search 只搜索延迟工具目录、找不到它们——不要反复搜索。\n` +
 		`恢复路径：等待用户在确认卡点「开始执行」，或重新 propose_plan 提交方案征求确认；` +
 		`在确认前请勿写画布、勿调生成类工具。`
+	);
+}
+
+/**
+ * L2：构造**解锁态**披露（「已恢复」）。
+ *
+ * 对称性义务（spec §3-L2）：进入待确认时告知「工具被临时隐藏 + 如何合规恢复」，
+ * 解锁时**必须**对称告知「工具已回来 + 调用路径」——否则模型会守着已经失效的
+ * 「工具不可用」认知继续绕路（上游 plan-mode extension 的 EXECUTING PLAN 披露同款义务）。
+ *
+ * 措辞纪律（禁造数）：只说「已恢复」这一**事实**与实际恢复的工具名，
+ * **不得**编造「本轮发生过 N 次无效搜索」之类的计数。
+ */
+export function buildRestoreDisclosure(
+	input: { restoredTools?: readonly string[] },
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
+	if (!planStateDisclosureEnabled(env)) return undefined;
+	const restored = input.restoredTools?.length
+		? `\n已恢复的工具：${input.restoredTools.map((n) => `\`${n}\``).join("、")}。`
+		: "";
+	return (
+		`${RESTORE_MARKER}方案已确认，写画布与生成类工具**已恢复**到你的可用工具列表，可以直接调用。${restored}\n` +
+		`这些是常驻工具，tool_search 只搜索延迟工具目录——无需再搜索它们，直接调用即可。`
 	);
 }
 

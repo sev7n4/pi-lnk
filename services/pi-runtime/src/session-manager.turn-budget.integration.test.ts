@@ -201,7 +201,12 @@ test("集成: C3 followUp 续轮共享同一预算窗口（Review Focus 2）", a
 	const tiers = new Map(tools.map((t) => [t.name, t.tier]));
 	const sm = new SessionManager(tools, "", modelFactory, undefined, {
 		onSessionCreated(sessionId, harness) {
-			registerPlanGateHooks(harness, { planKey: sessionId, tiers, metrics });
+			registerPlanGateHooks(harness, {
+				planKey: sessionId,
+				tiers,
+				metrics,
+				base: () => tools.map((t) => t.name),
+			});
 			// P1：与 index.ts 同步注册唯一 before_run_end handler（plan-gate followUp 合成）。
 			registerRunEndHooks(harness, {
 				sessionId,

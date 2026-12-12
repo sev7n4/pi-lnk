@@ -11,12 +11,37 @@
  */
 import type { AgentHarness, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { LnkpiToolContext } from "../tools/types.js";
-import { buildPlanDisclosure, hasPlanDisclosure, planStateDisclosureEnabled } from "./plan-disclosure.js";
+import {
+	buildPlanDisclosure,
+	buildRestoreDisclosure,
+	hasPlanDisclosure,
+	DISCLOSURE_MARKER,
+	RESTORE_MARKER,
+	planStateDisclosureEnabled,
+} from "./plan-disclosure.js";
 
 export interface PlanDisclosureState {
 	pending: boolean;
 	narrowed: boolean;
 	removed?: readonly string[];
+	/** L2：是否刚发生「已恢复」事件（一次性信号）。 */
+	restored?: boolean;
+	/** L2：本次恢复加回的工具名（可为空数组——恢复事实本身仍要告知模型）。 */
+	restoredTools?: readonly string[];
+}
+
+/** 提取消息文本（字符串 content 或 text 块数组）——过滤/幂等检查用。 */
+function textOfMessage(message: AgentMessage | undefined): string {
+	if (!message) return "";
+	const content = (message as unknown as { content?: unknown }).content;
+	if (typeof content === "string") return content;
+	if (Array.isArray(content)) {
+		return content
+			.filter((c: { type?: string; text?: string }) => c?.type === "text" && typeof c.text === "string")
+			.map((c: { text: string }) => c.text)
+			.join("\n");
+	}
+	return "";
 }
 
 export function registerPlanDisclosureHook(
@@ -35,23 +60,34 @@ export function registerPlanDisclosureHook(
 		try {
 			const key = resolveKey();
 			const state = opts.stateOf(key);
-			const text = buildPlanDisclosure(state);
-			if (!text) return undefined;
 
-			// 幂等：末条已含 marker ⇒ 零变更（防长会话每轮重复注入膨胀上下文）。
-			const last = event.messages.at(-1);
-			if (last) {
-				const content = (last as unknown as { content?: unknown }).content;
-				const textOf =
-					typeof content === "string"
-						? content
-						: Array.isArray(content)
-							? content
-									.filter((c: { type?: string; text?: string }) => c?.type === "text" && typeof c.text === "string")
-									.map((c: { text: string }) => c.text)
-									.join("\n")
-							: "";
-				if (hasPlanDisclosure(textOf)) return undefined;
+			// ① L2 过期披露过滤：非 pending 态下，上下文里仍声称「工具被临时移除」的
+			//    旧披露消息必须滤掉——否则模型继续持有已经失效的错误认知
+			//    （上游 `pi.on("context")` 的过期披露过滤同款义务）。
+			//    ⚠️ 宿主注入的披露不落盘（生产实测 transform_context 注入的 user 消息
+			//    未持久化进 transcript）⇒ 该分支是**防御式**的：万一来日注入被持久化，
+			//    这里就是唯一的认知纠偏点。
+			const filtered = state.pending
+				? event.messages
+				: event.messages.filter((m) => !hasPlanDisclosure(textOfMessage(m)));
+
+			// ② L2 对称注入：待确认态告知「临时隐藏 + 恢复路径」；解锁态告知「已恢复 +
+			//    调用路径」。两者互斥（pending 时谈恢复是错的；解锁时谈待确认也是错的）。
+			const disclosure =
+				state.pending && state.narrowed ? buildPlanDisclosure(state) : undefined;
+			const restore = state.restored
+				? buildRestoreDisclosure({ restoredTools: state.restoredTools })
+				: undefined;
+			const text = disclosure ?? restore;
+			if (!text) {
+				return filtered.length === event.messages.length ? undefined : { messages: filtered };
+			}
+
+			// 幂等：末条已含同类 marker ⇒ 不重复注入（防长会话每轮重复注入膨胀上下文）。
+			const marker = text.includes(DISCLOSURE_MARKER) ? DISCLOSURE_MARKER : RESTORE_MARKER;
+			const last = filtered.at(-1);
+			if (last && textOfMessage(last).includes(marker)) {
+				return filtered.length === event.messages.length ? undefined : { messages: filtered };
 			}
 
 			const injected = {
@@ -59,7 +95,7 @@ export function registerPlanDisclosureHook(
 				content: text,
 				timestamp: Date.now(),
 			} as unknown as AgentMessage;
-			return { messages: [...event.messages, injected] };
+			return { messages: [...filtered, injected] };
 		} catch (err) {
 			// fail-soft：披露是增强不是正确性依赖，异常原样放行。
 			process.stderr.write(

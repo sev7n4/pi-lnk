@@ -14,7 +14,12 @@ import { buildConnectorTools, resolveToolsWithClient, setConnectorManifests } fr
 import { ConnectorGrantCache, bindConnectorGrants } from "./connectors/enabled.js";
 import { setToolVisibility } from "./tools/tiering.js";
 import { GenerationGateStore, checkGenerationGate, GATE_REJECT_ERROR_CODES } from "./gate/generation-gate.js";
-import { clearPlanRunFlag, getToolsetNarrow, isPlanPending } from "./gate/plan-gate.js";
+import {
+	clearPlanRunFlag,
+	consumeRestoreSignal,
+	getToolsetNarrow,
+	isPlanPending,
+} from "./gate/plan-gate.js";
 import { registerPlanGateHooks } from "./gate/plan-gate-wiring.js";
 import { registerPlanDisclosureHook } from "./gate/plan-disclosure-wiring.js";
 import { registerRunEndHooks } from "./gate/subagent-barrier.js";
@@ -315,22 +320,34 @@ const manager = new SessionManager(
 			// C4（评审 I1）：子会话跳过——plan-gate 是主对话语义（spec c4 §3.6 明文排除），
 			// 子 harness 挂钩会在共享键上回灌/拦写主会话的闸门状态。
 			if (!isSubagentSessionKey(sessionId)) {
-				registerPlanGateHooks(harness, {
-					planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
-					tiers: toolTiers,
-					metrics,
-				});
+			registerPlanGateHooks(harness, {
+				planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
+				tiers: toolTiers,
+				metrics,
+				// L0 还原权威面（base）：装配期常驻全集——与 healToolsetOnResume 同源。
+				// 必填是强约束：漏注入 ⇒ 还原退回记账路径 ⇒ 生产事故形态复现。
+				base: () => manager.getBaseToolNames(),
+			});
 				// P0-1（spec 2026-12-07-plan-gate-state-disclosure-design.md）：门禁收缩写工具后
 				// 向模型显式披露「临时不可用 + 恢复路径」，堵住「工具消失→误判平台没有」的
 				// 认知断链。状态从既有 isPlanPending/getToolsetNarrow 派生（零新字段）；
 				// 注册在 transform_context 既有 sanitizer/trust-boundary handler 之后（链式共存）。
-				registerPlanDisclosureHook(harness, {
-					planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
-					stateOf: (key) => {
-						const { narrowed, removed } = getToolsetNarrow(key);
-						return { pending: isPlanPending(key), narrowed, removed };
-					},
-				});
+			registerPlanDisclosureHook(harness, {
+				planKey: () => manager.getCanvasSessionId(sessionId) ?? sessionId,
+				stateOf: (key) => {
+					const { narrowed, removed } = getToolsetNarrow(key);
+					// L2 对称披露：解锁态的「已恢复」是**一次性信号**（消费即清）——
+					// 每轮重复注入会膨胀上下文，且上游 EXECUTING PLAN 披露同款一次性语义。
+					const restore = consumeRestoreSignal(key);
+					return {
+						pending: isPlanPending(key),
+						narrowed,
+						removed,
+						restored: restore !== undefined,
+						restoredTools: restore?.tools ?? [],
+					};
+				},
+			});
 			}
 			// P1（spec 2026-11-15）：唯一 before_run_end handler——合成 plan-gate 续跑 + 后台子任务结果回注。
 			// registerPlanGateHooks 内部的 before_run_end 已移除，只留 before_tool 拦写；
