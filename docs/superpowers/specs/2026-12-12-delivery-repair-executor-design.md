@@ -115,10 +115,22 @@ if (exec.state === 'needs_repair') {
 
 ⇒ **既有 A4b 的 `render_propose` 动作就是「重置草稿到可渲染态」的现成实现** ⇒ **零新增能力、零新增 op、零 shared 改动**。
 
-⭐⚠️ **但有一个必须讲清的红线**：`render_propose` 在产品语义上是「**请用户确认渲染**」的门。
-⇒ 自动路径**不能**停在 propose：必须**同一 tick 内连续** `edit(request_render)` → `timelines.render()`，把「提议→等确认」压缩成「重置→直接排队渲染」。
+⭐⚠️ **「必须同 tick 内连续 `edit → render()`」是过度约束（初稿写错，见 §12.1 S-5）**：回代码核实发现**既有 A4b 链路本来就是两 tick 推进**：
+
+```ts
+// packages/shared/src/deliveryRunner.ts · decideRunnerStep case 'render'（原文）
+// render 前置：必须先 propose-render 置 proposalKind（渲染端点不会自动 propose）
+if (draft && (draft.status !== 'pending_confirm' || draft.proposalKind !== 'video_timeline_render')) {
+  return { kind: 'dispatch', step: 'render', action: { type: 'render_propose', nodeId: execution.draftNodeId } }
+}
+return { kind: 'dispatch', step: 'render', action: { type: 'render', nodeId: execution.draftNodeId } }
+```
+
+⇒ 既有链路在 state='running' 时就是「**先 `render_propose`（下一 tick）再 `render`**」两拍 ⇒ **A2 自动路径复用同一拍序 ⇒ 中间那一 tick 草稿停在 `pending_confirm`，与既有 A4b 的正常中间态完全一致** ⇒ 用户在既有 A4b 里本来就看得见这个中间态 ⇒ **不构成 A2 特有的语义错误**（初稿把它当成 A2 的问题，是把既有行为误判为新风险）。
 
 ⚠️ **为什么这不算「绕过用户确认」**（上游 §7 风险项「自动修复绕过用户确认（烧钱）」）：自动重渲染**不改变时间线内容**（同一 `timeline` 重试）⇒ 用户对该时间线的确认仍然有效 ⇒ 绕过的是「**确认门**」，不是「确认**意图**」。且渲染走 `editly`（自建渲染器）**不产生新增付费**（与 A2-1 动作表 `retry_render.addsPayment = false` 一致）⇒ 成本闸不受威胁。
+
+⭐ **再补一条独立事实**：`RunnerAction` 里 `render_propose`（`deliveryRunner.ts:51`）与 `render`（`:52`）**本来就是两个并列动作** ⇒ 「重置」与「渲染」在既有词汇表里**天然分离** ⇒ A2-2 **不需要把两者压进同一 tick**，也不需要自己发明组合动作。
 
 ### 2.5 执行序：prepare → decide → dispatch（⭐ 循环依赖的解法）
 
@@ -129,7 +141,7 @@ if (exec.state === 'needs_repair') {
 ```
 ① prepare（幂等、零付费、无判定）
      读草稿状态 ⇒ 决定是否重置（见下表）⇒ 产出 reentryReady.reset_draft_status
-     重置失败 ⇒ 直接交回（不消耗重试计数）
+     重置失败 ⇒ 记一次失败尝试（计数 +1）并标记步失败 ⇒ 交回/再试（见 ⭐ S-6）
 ② decide（纯函数，A2-1）
      decideRepair({ ..., reentryReady, renderQueued, draftNodeId, ... })
 ③ dispatch（既有 A4b 动作）
@@ -137,20 +149,45 @@ if (exec.state === 'needs_repair') {
      ⇒ 下一 tick 由 decideRunnerStep 继续推进（既有链路，不新增推进逻辑）
 ```
 
-⭐ **`prepare` 的幂等性**：`edit({request_render})` 重复执行 ⇒ `status`/`proposalKind` 幂等；`proposalEpoch` 递增（**这正是它的用途**：让陈旧提议失效）。
+⭐⭐ **prepare 的动作与失败处理必须「同源但分离」（S-6）**：
+
+| 维度 | 复用既有 | 为什么不能完全照抄 |
+|---|---|---|
+| **调用** | ✅ 同一个 `timelines.edit({ ops:[{op:'request_render'}] })`（与既有 `render_propose` 分支**同 service、同 ops**） | — |
+| **成功语义** | ✅ 完全一致（草稿 → `pending_confirm` + `video_timeline_render`） | — |
+| **失败处理** | ⛔ **不能落进既有 `dispatch` 的 `render_propose` 失败分支** | 既有分支是 `advance({key:'render',status:'failed'})` ⇒ `failDeliveryExecution` 会把 `state` 置回 **`needs_repair`**，而 **`repair#N` 计数不增**（`repairDeliveryExecution` 从未被调用）⇒ 下一 tick 再次 prepare、再次失败 ⇒ **无限循环**，且 `repair_count_exhausted` 上界**永远不触发**（计数恒为 0）⇒ **三重上界全部失效** |
+
+⇒ **prepare 自己调 service、自己处理失败**（不走既有 `dispatch`）：
+
+```ts
+// ✅ 正确：prepare 自行处理失败 ⇒ 失败也消耗一次计数
+const res = await this.timelines.edit({ sessionId, userId, nodeId, ops: [{ op: 'request_render' }] })
+if (!res.ok) {
+  let next = repairDeliveryExecution(exec, stepKey, now)        // 计数 +1，步重置 pending，state=running
+  next = failDeliveryExecution(next, stepKey, `prepare_failed:${res.error}`, now)  // 步 failed，state=needs_repair，保留 repair#N
+  await this.execution.write(next)   // 落库
+  return { kind: 'noop', reason: 'prepare_failed' }              // 本 tick 不再 decide
+}
+```
+
+⇒ **计数语义**：`prepare` 失败**消耗一次重试计数**（它是一次真实的修复尝试，只是卡在重入前置）⇒ 至多 `REPAIR_MAX_COUNT`(3) 次 ⇒ 达上界后 `decideRepair` 交回（`repair_count_exhausted`）⇒ **上界真实生效**。
+
+⚠️ **这与 AC-D4 的旧措辞冲突**：「重置未完成 ⇒ 交回，**不**消耗重试计数」⇒ **错**：若不消耗计数 ⇒ 无限重试（无上界）⇒ 已按 S-6 修订为「**消耗一次计数**，达上界后交回」（见 §8 AC-D4 / AC-D13）。
+
+⭐ **`prepare` 的幂等性**：既有 `render_propose` 走 `timelines.edit({op:'request_render'})` ⇒ `status`/`proposalKind` 幂等；`proposalEpoch` 递增（**这正是它的用途**：让陈旧提议失效）。
 
 ⚠️ **`prepare` 的精确语义（不是「无条件重置」）**：判定 `retry_render` 需要 `reentryReady.reset_draft_status === true`（正向证据），而该证据**必须每 tick 都能给出** ⇒ prepare 必须**先读草稿状态再决定是否重置**：
 
 | 草稿状态 | prepare 动作 | 证据 | 理由 |
 |---|---|---|---|
-| `'failed'`（渲染失败终态） | **重置**（`edit(request_render)`） | `true` | 重置后才是可渲染态 |
+| `'failed'` / `'error'`（渲染失败终态） | **重置**（`timelines.edit({op:'request_render'})`，同既有 `render_propose` 的 ops） | `true` | 重置后才是可渲染态；失败 ⇒ 记一次计数（S-6） |
 | `'pending_confirm'` + `proposalKind='video_timeline_render'` | **不重置** | `true` | 已就绪（幂等：重置只会徒增 epoch） |
 | `'generating'`（渲染中） | 不重置 | `false` | 未就绪；且 `renderQueued` 防重会挡住派发 |
 | 其它 / 草稿缺失 | 不重置 | `false` | 未就绪 ⇒ 判定走交回 |
 
 ⚠️ **「已就绪 ⇒ 不重置」是幂等性的关键**：若每 tick 无条件重置 ⇒ `proposalEpoch` 无限增长 + 用户确认被反复作废（R-3）。
 
-⚠️ **重置与 render 必须同 tick 连续**（§2.4）⇒ prepare 成功后**本 tick 内**直接 `render()`，不等下一 tick ⇒ 否则草稿停在 `pending_confirm` ⇒ 用户会看到一个「待确认」卡片（语义错误：那不是待确认，是自动重试中）。
+⭐ **「render 动作」不在 prepare 里派发**：prepare 只负责把草稿**重置到就绪态**并产出正向证据；`repairDeliveryExecution` 把事务推进到 `state='running'` + 该步 `pending` ⇒ **下一 tick 由既有 `decideRunnerStep` 的 `case 'render'` 派发 `render`**（草稿此时已就绪 ⇒ 直接命中 `render` 分支）⇒ **A2-2 不写任何渲染推进逻辑**（§2.4 的「同 tick 连续」红线已按 S-5 撤销）。
 
 ---
 
@@ -160,7 +197,8 @@ A2-1 的动作种类与 A4b 的既有派发动作**不同构**，需要一个**�
 
 | A2-1 动作 | 步 | → A4b `RunnerAction` | 备注 |
 |---|---|---|---|
-| `retry_render` | `render` | `{ type: 'render', nodeId }` | 前置：`edit(request_render)` 已重置草稿 |
+| **（prepare 阶段）重置草稿** | `render` | **不走 `dispatch()`** ⇒ 直接 `timelines.edit({op:'request_render'})`（与既有 `render_propose` **同 service、同 ops**） | ⭐ **同源但分离**（S-6）：成功语义与既有 `render_propose` 完全一致；但**失败处理必须自控** ⇒ 失败也消耗一次计数（既有 `dispatch` 的 `advance failed` 会让计数不增 ⇒ **无限循环 + 上界失效**） |
+| `retry_render` | `render` | `{ type: 'render', nodeId }` | 前置：草稿已由 prepare 重置为就绪态；⚠️ 该 `render` **不由 A2-2 派发** ⇒ 下一 tick 由既有 `decideRunnerStep` 派发（§2.5） |
 | `retry_export_writeback` | `timeline` | `{ type: 'export_writeback', nodeId, export }` | `export` = `plan.timeline.export` |
 | `retry_timeline_create` | `timeline` | `{ type: 'timeline_create' }` | 仅当 `!exec.draftNodeId` |
 | `retry_trim` | `trim` | `{ type: 'trim', nodeId, ops }` | `ops` = `timelineTrimOps(plan)`（既有导出） |
@@ -170,6 +208,8 @@ A2-1 的动作种类与 A4b 的既有派发动作**不同构**，需要一个**�
 ⭐ **适配器落点**：既有 `dispatch()` 的 `switch (action.type)` **不动** ⇒ 新增一个**前置**转换函数，把 `RepairActionSpec` 转成 `RunnerAction` 后**复用同一个 `dispatch()`** ⇒ 零重复执行逻辑、零第二真相源。
 
 ⚠️ **`retry_export_writeback` 的幂等键**是 `planDigest + 同参数 edit` ⇒ 适配器必须带上**当前计划的 export**（不是草稿里的旧值）⇒ 与 `decideRunnerStep` 的 `exportMatches` 判定同源。
+
+⭐⭐ **S-5 的净效果：适配表从「5 行动作映射」变成「5 行动作映射 + 1 行 prepare 重置」⇒ 全部落在既有 `RunnerAction` 词汇表内（`generate` / `timeline_create` / `export_writeback` / `trim` / `render_propose` / `render`）⇒ A2-2 **不新增任何动作类型、不新增任何 service 方法、不改 shared**。**
 
 ---
 
@@ -353,7 +393,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D1 | A1 resume 命中时**不**走自愈路径（零动作续跑优先） | 单测（构造 A1 可判定场景，断言无 repair 动作） | §2.2 |
 | AC-D2 | A1 不适用时才进入自愈判定 | 单测（失败步 = render ⇒ 触发 A2） | §2.2 |
 | AC-D3 | `prepare` 重置草稿后 `reentryReady.reset_draft_status === true`（正向证据） | 单测（断言重置调用发生 + 证据为 true） | §2.5 |
-| AC-D4 | **重置未完成 ⇒ 不派发 retry_render**（前置未达成 ⇒ 交回，**不**消耗重试计数） | 单测（重置失败 ⇒ 计数不增） | AC-C15 |
+| AC-D4 | **重置未完成 ⇒ 不派发 retry_render**（前置未达成 ⇒ 本 tick 不进 decide） | 单测（重置失败 ⇒ 零 repair 动作派发） | AC-C15 |
 | AC-D5 | `repairAt=` 只写一次；累计时长跨失败保留 | 单测（多轮后 detail 只含一个 `repairAt=`） | §6.2 |
 | AC-D6 | ⭐ **接线断言（行为级）**：一个**已达次数上界**的事务（`repair#3` 已写入）⇒ tick 后**不得派发任何动作**、计数**不得**增加、事务**必须**转 `awaiting_user`（交回）。⚠️ 若实现绕过 `decideRepair` 直接调 `repairDeliveryExecution` ⇒ 计数突破 3 ⇒ **必须红** | 单测（集成：构造上界事务 → 跑 tick → 断言零派发 + 已交回） | AC-C4 / §6.3 |
 | AC-D7 | 适配器拒绝付费动作（抛错 ⇒ 交回，**不派发**） | 单测（隔离用例 + 变异自检） | AC-C3 / AC-C6 |
@@ -362,6 +402,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D10 | 进度投影：`needs_repair` ⇒ **`retrying`**（既有值、**非** terminal）、`awaiting_user` ⇒ `needs_user`；**不得**把 `needs_repair` 映射成 `needs_user` | 单测（逐值断言） | AC-C22 / AC-C23 |
 | AC-D11 | 交回件 `repairOptions` 非空且每项带代价标注（**沿用 A2-1**，本单只验「落库后仍在」） | 单测（结构断言） | AC-C8 |
 | AC-D12 | 自动路径**零新增付费**：积分余额前后相等、`GenerationRecord` 条数不增 | 单测 + 真机取证 | AC-C1 |
+| ⭐ **AC-D13** | **`prepare` 失败必须消耗一次重试计数**（S-6）：连续 N 次 `prepare` 失败 ⇒ `repair#N` 计数 = N；达 `REPAIR_MAX_COUNT` 后**必须停止重试并交回**（`repair_count_exhausted`）⇒ ⛔ **禁止无限循环** | 单测（连续 5 次 prepare 失败 ⇒ 计数为 3 且事务转 `awaiting_user`，**不得**出现第 4 次尝试） | 上游 AC-C4 / §6.3 |
 
 > **变异自检最低集合**（本单新增，沿用上游纪律「变异必须按预期转红」）：
 > 1. 去掉适配器的付费闸 ⇒ AC-D7 必须转红；
@@ -369,7 +410,8 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 > 3. 让 `prepare` 在重置失败后仍放行 ⇒ AC-D4 必须转红；
 > 4. 去掉 `repairAt` 的「只写一次」⇒ AC-D5 必须转红；
 > 5. 去掉活跃集合里的 `awaiting_user` ⇒ AC-D8 必须转红；
-> 6. 把 `needs_repair` 投影回 `needs_user` ⇒ AC-D10 必须转红。
+> 6. 把 `needs_repair` 投影回 `needs_user` ⇒ AC-D10 必须转红；
+> 7. ⭐ 去掉 `prepare` 失败时的「计数 +1」⇒ AC-D13 必须转红（断言「计数恒为 0 ⇒ 无限重试」）。
 
 ---
 
@@ -377,13 +419,14 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 
 | 风险 | 对策 |
 |---|---|
-| **R-1 自动修复撞上用户确认门**（草稿停在 `pending_confirm` ⇒ 用户看到「待确认」但实际是自动重试） | 重置与 `render()` **同 tick 连续**（§2.4） |
+| ~~**R-1 自动修复撞上用户确认门**~~ | ⛔ **已消解（S-5）**：初稿把「草稿停在 `pending_confirm`」当成 A2 特有风险 ⇒ 实为**既有 A4b 的正常中间态**（`decideRunnerStep` 本就两 tick 推进）⇒ 用户在既有流程里本就看得见该中间态 ⇒ **不构成新增语义错误** ⇒ 撤销「同 tick 连续」红线，改为「prepare 只重置、`render` 由既有链路下一 tick 派发」 |
 | **R-2 绕过判定层调 `repairDeliveryExecution`** ⇒ 上界失效 ⇒ 无限自愈 | 接线断言 AC-D6（§6.3） |
 | **R-3 prepare 每 tick 重置草稿** ⇒ epoch 无限增长 / 用户确认被反复作废 | prepare **先读草稿状态再决定**（§2.5 表）：只有 `'failed'` 才重置；已是 `pending_confirm` + 正确 `proposalKind` ⇒ 不重置（证据直接给 `true`） |
 | **R-4 交回后永久悬挂**（A2-3 未落地时 `awaiting_user` 常驻活跃集合，每 5s 被访问） | 已知悬挂，**登记在案**（§5.3）；空转但零副作用、零计数消耗 |
 | **R-5 前端不认识新状态值** ⇒ todo 面板丢项 | ⚠️ **已消解**：复用既有 `retrying`（前端词表/白名单/渲染分支**均已含**）⇒ 无新值可不认识；且白名单注释明确「未知值按 `pending` 渲染」⇒ 即使有未知值也不丢项 |
 | **R-6 自动路径误触 generate 步** ⇒ 烧钱 | 适配器付费闸 + A2-1 的 `autoEligible` 双重拦截（AC-D7 / AC-C3） |
 | **R-7 两处活跃集合口径继续分叉** | driver **改用** shared 的 `isActiveDeliveryExecution`（§5.2） |
+| ⭐⭐ **R-8 `prepare` 失败 ⇒ 无限重试 + 三重上界全部失效**（S-6 派生） | `prepare` **自控失败路径**：失败 ⇒ `repairDeliveryExecution`（计数 +1）→ `failDeliveryExecution`（步 failed / 保留计数）⇒ 至多 3 次 ⇒ 达上界交回。**禁止**落进既有 `dispatch` 的 `advance failed`（计数不增 ⇒ 无限循环）。判据 **AC-D13** + 变异自检第 7 项 |
 | **回归面** | 触碰 `delivery-runner.service.ts` / `delivery-runner.driver.ts` / `delivery-execution.service.ts` / `pi-events.ts`；**不改** `packages/shared/src/deliveryRepair.ts` / `deliveryRunner.ts` / `deliveryExecution.ts` / `deliveryPlan.ts`（零新字段、零 shared 改动） |
 | **部署路径** | 本单改 `apps/server/**` ⇒ **命中 `deploy.yml` paths** ⇒ 触发一次冷构建部署；**不改 `package.json`**（避免额外触发） |
 
@@ -416,9 +459,9 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 
 ## 12. 实施记录
 
-### 12.1 立项前的对抗性自审（抓到的 3 处规格自身缺陷，已修）
+### 12.1 立项后的对抗性自审（抓到的 5 处规格自身缺陷，已修）
 
-规格初稿写完后做了一轮对抗性自审（把自己当评审人），抓到 **3 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
+规格初稿写完后做了**两轮**对抗性自审（把自己当评审人），抓到 **5 处「规格自己写错」**的地方 —— 这类缺陷比代码缺陷更危险（判据写歪 ⇒ 测试照歪判据写 ⇒ 假绿）：
 
 | # | 缺陷 | 后果 | 修法 |
 |---|---|---|---|
@@ -426,6 +469,8 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **S-2** | §5.2 原写「driver 改用 shared 的 `isActiveDeliveryExecution`」 | ⚠️ 照字面**整段替换** ⇒ 会丢掉 driver 原有的结构校验（`typeof exec.id === 'string' && Array.isArray(exec.steps)`）⇒ **脏数据会被登记进活跃集合** | 明确「**只替换状态谓词那一段**，结构校验原样保留」，并给出改写后代码；AC-D8 补**静态接线断言**（driver 源码不得出现第二份状态字面量比较） |
 | **S-3** | §2.5 / R-3 原写「prepare 只在草稿处于失败终态时触发」 | ⚠️ 措辞把「触发重置」与「产出证据」混为一谈 ⇒ 实施时可能写成「每 tick 无条件重置」⇒ `proposalEpoch` 无限增长 + 用户确认被反复作废 | 给出**四行状态表**（`'failed'` 重置 / `'pending_confirm'`+正确 kind 不重置但证据为 true / `'generating'` 不重置证据 false / 其它 不重置证据 false） |
 | **S-4** | §7 原写「前端 `TaskItemStatus` **没有**『自动修复中』⇒ 需新增 `repairing`」 | ⚠️ **等价物检索不彻底**：前端**早就有** `retrying`（词表 + 白名单 + `turnChecklistView` 文案「重试中」+ `executionTraceReducer` 标签「（重试中）」+ `agentCanvasOutputs` 分支），且**服务端无任何产出方**（provider 里的 `retrying` 只是日志文本）⇒ 让前端加一个**重复状态值**；并据此得出「部署顺序是硬约束」的**错误结论** | 改为**复用既有 `retrying`** ⇒ **前端词表零改动**；AC-D10 改为断言 `retrying`；**部署顺序约束消解**（白名单已含 `retrying`，且注释明确「未知值按 `pending` 渲染」⇒ 不会丢项/误判完成）；A2-3 范围缩减为「修复项卡片」 |
+| **S-5** | §2.4 写「`render_propose` 是『请用户确认渲染』的门 ⇒ 自动路径**不能**停在 propose ⇒ 必须**同一 tick 内连续** `edit(request_render)` → `timelines.render()`」 | ⚠️ **把既有行为误判为新风险**：回代码核实发现**既有 A4b 链路本来就是两 tick 推进**（`decideRunnerStep` 的 `case 'render'`：草稿不对 ⇒ 派发 `render_propose`；**下一 tick** 草稿就绪 ⇒ 派发 `render`）⇒ 中间那一 tick 草稿停在 `pending_confirm` **是既有链路的正常中间态**，用户在既有 A4b 里本来就看得见 ⇒ **不构成 A2 特有的语义错误**。且该红线会逼实施者**压缩既有拍序**（把两个 tick 压成一个）⇒ 改的是既有语义，风险高于收益 | 撤销「同 tick 连续」红线：prepare 只负责**重置到就绪态**，`render` 动作**不由 A2-2 派发** ⇒ 下一 tick 由既有 `decideRunnerStep` 派发 ⇒ **A2-2 零新增渲染推进逻辑** |
+| ⭐⭐ **S-6** | §2.5 写「prepare 重置失败 ⇒ **直接交回（不消耗重试计数）**」 | ⚠️⚠️ **会导致无限循环 + 三重上界全部失效**：既有 `dispatch` 的 `render_propose` 失败分支是 `advance({key:'render',status:'failed'})` ⇒ `failDeliveryExecution` 末尾 `state:'needs_repair'`（`deliveryExecution.ts:180`）⇒ 事务回 `needs_repair`，而 **`repair#N` 计数不增**（`repairDeliveryExecution` 从未被调用）⇒ 下一 tick 再次 prepare、再次失败 ⇒ **无限重试**；且 `repair_count_exhausted` 上界**永远不触发**（计数恒为 0）⇒ 与上游 §12.7 同源的**第 5 种形态**：实现没错、但**防线落在调用方** | 改为：**prepare 自己调 `timelines.edit`（同 service、同 ops，成功语义与既有 `render_propose` 一致）但失败处理自控** ⇒ 失败时 `repairDeliveryExecution`（计数 +1）→ `failDeliveryExecution`（步 failed / `state=needs_repair` / 保留计数）⇒ 至多 3 次 ⇒ 达上界后交回。**新增 AC-D13** + **变异自检第 7 项**；同时修订 **AC-D4**（旧措辞「不消耗计数」与上界语义冲突） |
 
 ⭐ **方法论**：规格自审要专门盯「判据是否真能测到它声称要测的东西」——
 S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不是接线）。
@@ -434,6 +479,12 @@ S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不
 （`retrying` 在词表里，但因「服务端没有产出方」而没引起注意）⇒
 **「没有生产者」不等于「没有消费者」，更不等于「不存在」**。
 ⭐ 与上游 §12.7 同源：**跨阶段的东西必须写进接线断言**，不能靠「实现者记得」。
+⭐⭐ **S-6 补一条更狠的**：**「失败路径」与「成功路径」必须分开审视** ——
+S-6 里 prepare 的**成功**语义与既有 `render_propose` 完全一致（可以放心复用），
+但**失败**语义若落进既有分支就会形成无限循环 ⇒
+**复用既有能力时，必须逐条问「失败时会发生什么、谁来计数、谁负责收口」**。
+⭐ **S-5 补一条**：**给既有行为贴「红线」之前，先确认那是不是既有行为** ——
+本轮差点把「A4b 的两 tick 推进」当成「A2 的语义错误」⇒ 差点改坏既有语义。
 
 ### 12.2 实施记录
 
