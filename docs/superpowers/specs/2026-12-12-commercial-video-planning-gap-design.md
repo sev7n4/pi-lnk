@@ -174,3 +174,32 @@ ls packages/shared/src/canvas/recipes/
 - §4 的 ①–⑤ 已于 2026-12-12 拍板：①1 个 skill ②skill 内引用规则、零代码接线 ③**不做** canvas/recipes 模板 ④模型直出结构化 plan + `validateDeliveryPlan` 硬兜 ⑤必须真机取证（§8.2 已完成）。
 - 剩余可选项：样本量提升到 n≥12（仅当需要概率结论时）；扩到 `canvas/recipes` 模板（**当前无实证需求**，不做）。
 
+### 8.5 渲染层补测（2026-12-12）—— 触发面已验证；收据渲染**实测为缺陷**
+
+⭐ **审计发现的缺口**：§8.2/§8.3 的真机取证**止步于 `propose_generation`**（服务端事件层），
+**提议卡主体从未被看到过** ⇒ 「执行收据区（含分镜表）在生产上真机渲染过吗」**没有证据**。
+且 P1-b 的验收是**组件单元测试**（`AgentTurnTimeline.deliveryReceipt.test.ts`，11 用例），
+输入是**构造 props** ⇒ 替代不了生产真实数据流的最后一公里。
+
+补测（`scripts/prod-delivery-receipt-probe.mjs`，DOM + 服务端双通道互证）结论：
+
+| 命题 | 结论 | 硬证据 |
+|---|---|---|
+| plan 是否**通过** `validateDeliveryPlan` | ✅ | 服务端 `version=1/kind=simple/confirmKind=execution`、`timeline.export` 六字段齐全、`clips[].nodeId` 为真实节点 id；服务端 fail-closed（非法计划在确认卡弹出**之前**被拒）⇒ **提议卡能渲染 ⇒ 全量 reason 通过** |
+| plan 是否**落库** | ✅ | `node.data.deliveryPlan` 存在（`status=pending_confirm`，`proposalEpoch=1`），`clips=5`，`beats` 元素类型**全为 string** |
+| 提议卡收据区是否渲染 | ❌ **缺陷** | **同一会话内 reload 前后对照**（唯一变量 = 前端是否重拉全量 canvasData）：reload 前 `[data-test="delivery-receipt"]` **不存在**；reload 后**存在**（chips = `执行收据` / `5 条` / `共 30s` / `1080p` / `fe6193a2:1622`；5 条 `.rc-clip` 与服务端 `clips=5` 一致），**提议卡态前后同为 `state-expired`** |
+
+⭐ **缺陷定性**：**服务端把 `deliveryPlan` 直写进 DB（Nest 内部工具直写，不经 runtime 事件流），
+但前端画布更新只认 agent 事件流的 `canvas-actions`** ⇒ 前端 store 永不含该字段 ⇒
+收据区按 fail-closed **正确地**不渲染 ⇒ **用户在提议卡上永远看不到执行收据**（除非手动刷新页面）。
+⛔ **直接违反** `2026-12-09-one-confirm-video-chain-design.md` FR-2「在确认前必须产出执行收据」。
+
+- ⚠️ **取证工具本身暴露 5 个缺陷**（每个都会让真机结论出错）：`mintJwt` 缺 `apiContainer` / 无条件点
+  `agent-fab` 致**反向折叠**侧栏 / 等 propose 落库才采样**错过窗口** / 未处理 **Auto 授权** /
+  缺**回答 `ask_user`** 能力（模型卡在第 5 个工具调用）—— 已修，详见
+  `2026-12-12-delivery-receipt-render-truth-probe-design.md` §5。
+- ⚠️ **未覆盖**：`beats.length >= 2 ⇒ 渲染分镜表（表格）` 这条分支真机未现形（第 4 轮数据侧已满足 2 beat，
+  但收据区整体未渲染）⇒ 仍**仅**由单元测试覆盖。
+- ⛔ **待产品/架构决策**：修法候选（推荐「零新增通道」方案）与 Auto 授权下收据可见窗口的第二重问题，
+  见 `2026-12-12-delivery-receipt-render-truth-probe-design.md` §4 / §7.2。**本单不擅自改行为。**
+

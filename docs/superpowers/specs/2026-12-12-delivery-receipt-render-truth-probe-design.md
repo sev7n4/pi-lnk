@@ -1,0 +1,184 @@
+# 交付收据渲染层真机取证 + 「执行收据在提议卡上不可见」缺陷
+
+> 日期：2026-12-12
+> 关联：`2026-12-12-commercial-video-planning-gap-design.md`（第二层缺口，#1113→`02437dd4`）
+> 关联：`2026-12-12-skill-trigger-probe-window-alignment-defect.md`（探针窗口错位，#1115→`5c05f9fa`）
+> 关联：PR #1112（`05359e31`）—— 豆包对标 P1-b「分镜提示词展示」的唯一落点
+> 关联：`2026-12-09-one-confirm-video-chain-design.md` FR-2（执行收据）
+
+---
+
+## 1. 审计问题与结论摘要
+
+**问题**：上一轮的 UI CDP 真机取证，是否覆盖了「完整实现」并验证了？
+
+**答**（三段分开说，不能混）：
+
+| 范围 | 状态 | 依据 |
+|---|---|---|
+| **触发面**（模型会不会加载这个 skill） | ✅ **已验证** | #1115 取证：target n=4 双通道 4/4、control n=4 4/4、无 `unknown`、题材互斥成立 |
+| **策划方法论落地 + plan 生成 + plan 落库** | ✅ **已验证** | 真机事件链 + 服务端 DB 事实（§3.2） |
+| **提议卡上的「执行收据」渲染（P1-b 落点）** | ❌ **未验证，且实测为缺陷** | ⭐ §3.1 的决定性对照：**正常交互路径下收据区不渲染** |
+
+⭐ **本单的真实产出不是「补测通过」，而是一个可复现的产品缺陷**：
+**服务端把 `deliveryPlan` 直写进了数据库，但没有推送给前端 ⇒ 提议卡上的执行收据（条数/时长/预算/分镜表）用户看不到。**
+
+---
+
+## 2. 为什么上一轮没发现（缺口在哪）
+
+#1115 的真机取证**止步于 `propose_generation`**（服务端事件层），**提议卡主体从未被看到过**
+⇒ 下列三个命题在 #1115 之后没有任何证据：
+
+| # | 命题 | #1115 时的状态 |
+|---|---|---|
+| Q1 | 模型写出的 `delivery_plan` 是否**通过** `validateDeliveryPlan` | 只知 `beats` 是字符串数组（**只排除 `bad_beats` 一个 reason**） |
+| Q2 | 计划是否真的**落库**到 `node.data.deliveryPlan` | 未验 |
+| Q3 | 前端是否**真的渲染**出「执行收据」区与分镜表 | 未验 |
+
+⭐ **单元测试替代不了**：P1-b 的验收是 `AgentTurnTimeline.deliveryReceipt.test.ts`（11 个用例，覆盖
+「有 plan ⇒ 渲染 / 无 plan ⇒ 不渲染 / 非法 plan ⇒ 不渲染 / 预算缺失 ⇒ 不显示预计 0 /
+终态折叠 ⇒ 收据不重复渲染 / ≥2 beat ⇒ 表格 / ===1 beat ⇒ 段落 / 无 beats ⇒ 不渲染」）。
+但它的输入是**构造的 props** ⇒ 证明不了「生产上模型写出的 plan 真能走到 DOM」这最后一公里。
+
+---
+
+## 3. 取证结果
+
+探针：`scripts/prod-delivery-receipt-probe.mjs`（与 `prod-skill-trigger-probe.mjs` 分工：
+后者管**触发面**，本探针管**渲染层**）。判据 = **DOM 通道 + 服务端数据通道双通道互证**，
+任一缺失只输出诊断、不下结论。
+
+### 3.1 ⭐ 决定性对照实验（同一会话内，唯一变量 = reload）
+
+会话 `cmxjxyzlj01ktpd01v3erexjp`，探针第 5 轮。**同一张提议卡、同一态（`state-expired`）、同一份服务端数据**，
+唯一变量是「前端是否重新拉全量 canvasData」：
+
+| 判据 | reload 前 | reload 后 |
+|---|---|---|
+| `[data-test="delivery-receipt"]` | ❌ **不存在** | ✅ **存在** |
+| 收据 chips | — | `执行收据` / `5 条` / `共 30s` / `1080p` / `fe6193a2:1622`（含**计划指纹**） |
+| `.rc-clip` 条数 | 0 | **5** |
+| 提议卡态 | `state-expired` | `state-expired`（**同一个态**） |
+
+⇒ `reloadState: RECEIPT_PRESENT_AFTER_RELOAD`。
+
+**该对照与第 3 轮（reload 前 absent / 中途 reload 后 present）、第 4 轮（无 reload，全程 absent）三方一致。**
+
+### 3.2 服务端数据通道（同一会话）
+
+| 判据 | 实测值 |
+|---|---|
+| `node.data.deliveryPlan` | ✅ 存在（`status=pending_confirm`，`proposalEpoch=1`） |
+| plan `version` / `kind` / `confirmKind` | `1` / `simple` / `execution` ✅ |
+| `clips` 数 | 5（与 reload 后 DOM 的 5 条 `.rc-clip` **一致**） |
+| `clips[].beats` 元素类型 | **全部 `string`** ✅（#1113 的 schema 对齐修复真实生效） |
+| `clips[].nodeId` | 真实画布节点 id ✅ |
+| `timeline.export` | 六字段齐全 ✅ |
+
+⇒ **Q1 ✅ / Q2 ✅**；**Q3 在「前端拿到数据」的前提下 ✅（reload 后证明），但在正常交互路径下 ❌。**
+
+### 3.3 机制链（代码级核实，非推测）
+
+| # | 事实 | 出处 |
+|---|---|---|
+| 1 | propose 的写**包含** `deliveryPlan`：`update_node.data = { status:'pending_confirm', proposalEpoch, ...inlineDataPatch }`，`inlineDataPatch.deliveryPlan = normalizedPlan` | `agent-canvas-tools.service.ts:1706-1722` |
+| 2 | 该写由 **Nest 内部工具直写**（`applyOrStage`），**不经 runtime 事件流** | `agent.service.ts:779` 注释：「不重写 canvasData 主通道（**Nest 内部工具已直写**）」 |
+| 3 | 前端画布节点的更新通道**只有** agent 事件流的 `canvas-actions` | `CanvasPage.vue:6644` `@canvas-actions="handleAgentActions"` → `applyActionsToFlow` |
+| 4 | 服务端**没有**任何画布广播机制 | `grep -rE 'canvas_updated\|canvas:update\|broadcastCanvas' apps/server/src` → **0 命中** |
+| 5 | 前端收据投影是 **fail-closed**：`d.deliveryPlan` 为 undefined ⇒ 不渲染收据区 | `useProposalNodeData.ts`（`if (d.deliveryPlan !== undefined && …) { validateDeliveryPlan … }`） |
+| 6 | `deliveryPlanReceipt` 内部第一行即复用 `validateDeliveryPlan` ⇒ 两套校验集实为一套 | `deliveryPlanReceipt.ts:86` |
+
+⇒ **缺陷定性（不是组件坏了）**：
+**服务端直写的 `deliveryPlan` 没有推送到前端 ⇒ 前端 store 永不含该字段 ⇒ 收据区按 fail-closed 正确地不渲染
+⇒ 用户在提议卡上永远看不到执行收据（除非手动刷新页面）。**
+
+⭐ **与 FR-2 直接冲突**：`2026-12-09-one-confirm-video-chain-design.md` FR-2 写的是
+「简单成片类**在确认前**必须产出执行收据」+「执行收据必须是一张卡，不是散落在回答段落里的自然语言说明」
+⇒ **用户无法在确认前审阅条数/时长/分镜表**，该产品意图在当前实现下落空。
+
+---
+
+## 4. 修法候选（**建议，未实施** —— 本单不擅自改行为）
+
+按第一原则「吃满上游、接线优先于新建」：
+
+| 方案 | 做法 | 评价 |
+|---|---|---|
+| **A（推荐）** | runtime 的 `propose_generation` 工具执行完、拿到 Nest 返回的 `actions`（含 `update_node.deliveryPlan`）后，**把它作为 canvas 事件发回** ⇒ 复用既有 `extractCanvasActions` → 前端 `@canvas-actions` 通道 | **零新增通道**（前端通道已存在），且 `applyCanvasActions` 的 `update_node` 是键级 merge ⇒ 幂等；落库侧已有「Nest 已直写 ⇒ skip re-apply」逻辑（`agent.service.ts:4845`）⇒ 不重复写库。⚠️ 实施前须核实 runtime 工具主体的事件发出点与 `finalizeTurn` 的落库跳过口径 |
+| B | 前端提议卡出现时主动回拉该节点 | 新增 N 次读请求；且回拉时机与提议卡渲染时序耦合，脆弱 |
+| C | 服务端 propose 后广播画布更新 | 服务端当前**没有**画布广播机制 ⇒ 等于**新建**一条通道 ⇒ 违反「不重复造轮子」 |
+
+⛔ **本单只出规格与建议，实施需单独授权**（且 A 涉及 runtime 事件语义，须先补单测）。
+
+---
+
+## 5. 探针自身的 5 个缺陷（本轮暴露并已修）
+
+> ⚠️ 这些是**取证工具**的缺陷，不是产品缺陷。但每一个都会让真机取证给出**错误结论**，值得留档。
+
+| ID | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| **D1** | `mintJwt(cfg)` 缺 `apiContainer` | `docker exec undefined printenv JWT_SECRET` ⇒ 探针启动即崩 | cfg 补 `apiContainer` |
+| **D2** | `openCanvasTab` **无条件**点击 `button.agent-fab` | 侧栏本已展开时 ⇒ **反向折叠** ⇒ 提议卡被挤出视口，截图只剩画布 | 改用「可见输入框」判据：可见⇒不点；不可见⇒点后复查，仍不可见再点一次 |
+| **D3** | 等 `propose_generation` **落库后**才开始采样 DOM | 错过「提议卡在场」的窗口 | **并行采样**：DOM 与服务端事件同时推进，服务端事实源降为每 2 轮采一次 |
+| **D4** | 未处理 **Auto 授权**（用户偏好 `autoApproveGenerations=auto`） | propose 后**自动确认** ⇒ 提议卡折叠成 `proposal-folded` ⇒ 收据区**额外**缩短可见窗口 | 探针跑前切 `manual`，`finally` 原样恢复 |
+| **D5** | 没有**回答 `ask_user`** 的能力 | Auto=manual 时 runtime 的 `waitForUser` **真的阻塞** ⇒ 模型卡在第 5 个工具调用，永远走不到 propose | 点第一个 `button.ask-chip`（单题单选路径 `pick()` 直接 `emit('submit')`，无需另点提交） |
+
+⭐ **D4 是最隐蔽的一个**：Auto 偏好是**用户级**设置，**不随新建会话重置** ⇒ 探针必须显式切换并恢复。
+⚠️ 但要强调：**D4 不是本缺陷的成因** —— 第 4/5 轮都已把 Auto 关掉，收据区**依然**不渲染（直到 reload）。
+
+---
+
+## 6. 未覆盖分支（如实记录，不充数）
+
+| 分支 | 覆盖情况 | 说明 |
+|---|---|---|
+| `beats.length >= 2` ⇒ 渲染**分镜表**（表格） | ❌ **真机未覆盖** | 第 4 轮模型给了每镜 2 条 beat（`beatsShape: ["string,string", ×5]`）⇒ **数据侧满足条件**，但因收据区整体未渲染（无 reload）⇒ 表格分支未现形。第 5 轮每镜 1 条 beat ⇒ 走「===1 ⇒ 段落」分支（正确）。该分支目前**仅**由单元测试覆盖。 |
+| 「确认 → 执行器 → 逐镜生成 → 收据」 | ✅ **已由 #1114 真机覆盖** | 见 `2026-12-12-delivery-needs-repair-resume-and-retry-button-fix-design.md` §13.2/§13.3（积分实扣、`GenerationRecord` 新增、事务 `needs_repair→running→completed`、steps 走完 `generate/timeline/render`）。本探针**不点确认**，故不重复消耗积分与算力。 |
+| 「≥2 beat 表格 + 确认后执行」同时成立 | ❌ 未覆盖 | 两者的组合无证据。 |
+
+---
+
+## 7. 其它产品事实（规格未记录，建议回填）
+
+1. **执行收据只在提议卡「未折叠」形态渲染**：`proposalFolded(nodeId)` 为真（该节点已有 `kind==='artifact'` 的 part）
+   ⇒ 卡片折叠成单行 `proposal-folded` ⇒ 收据区（位于 `v-else` 分支）**不再渲染**。
+2. ⭐ **Auto 授权模式下用户看不到执行收据**：`autoApproveGenerations='auto'` ⇒ propose 后**自动确认** ⇒ 立刻进入折叠态
+   ⇒ 收据区一闪即逝。`2026-11-22-generation-auto-approve-gate-design.md` **未记录**这一后果。
+   ⚠️ 这是**第二重**问题（第一重是本单的缺陷）⇒ 即便修好 §4 的推送，授权模式下的可见窗口仍然极短。
+3. **成本可见性**：实测 `budget={}` ⇒ 收据**不显示**「预计 N 积分」（`deliveryPlanReceipt` 只在
+   `budget.estimatedCost !== undefined` 时给值）⇒ 与单元测试「预算缺失 ⇒ 不显示『预计 0』」一致，**不造数**。
+   ⇒ 若要展示预算，需要模型在 plan 里给出 `budget.estimatedCost`（skill 未强制）。
+
+---
+
+## 8. 复现命令
+
+```bash
+# 探针（生产真实 UI 路径；跑前自动把探针账号的 Auto 切 manual，跑完恢复）
+LNKPI_BASE_URL=http://119.29.173.89:8888 \
+LNKPI_JWT_SUB=<探针账号 userId> \
+LNKPI_SHOT_DIR=/tmp/lnkpi-receipt-probe \
+node scripts/prod-delivery-receipt-probe.mjs
+
+# 判读（report.json）
+#   verdict.reloadState = RECEIPT_PRESENT_AFTER_RELOAD
+#      且 verdict.receiptAfterReload = true
+#      且 verdict.receiptRendered = false
+#      ⇒ 「前端 store 缺 deliveryPlan」被坐实（缺陷复现）
+#   verdict.verified = true
+#      ⇒ 收据区在正常交互路径下即可见（缺陷已修）
+```
+
+---
+
+## 9. 结论
+
+- **触发面**：✅ 已验证（#1115，n=4 双通道）。
+- **策划 + plan 生成 + plan 落库**：✅ 已验证（本单 §3.2）。
+- **提议卡收据渲染**：❌ **实测缺陷** —— 服务端直写 `deliveryPlan` 未推送前端 ⇒ 收据区在正常交互路径下不渲染
+  （reload 后可渲染 ⇒ 渲染能力完好，缺的只是数据到达）。
+- 修法候选见 §4，**推荐 A（零新增通道）**，⛔ 实施需单独授权。
+- 探针 5 个取证工具缺陷已修（§5），修法可复用。
+- 未覆盖分支见 §6，如实登记。
