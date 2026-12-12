@@ -63,7 +63,7 @@ function readConfig(env) {
     pollLimitMs: num('LNKPI_POLL_LIMIT_MS', 240000),
     probeText:
       env.LNKPI_PROBE_TEXT ??
-      '请严格执行以下三步，不要发文字询问，直接按顺序做：1) 调用 tool_search 工具，关键词 filesystem，找出 mcp__filesystem-demo__ 开头的工具；2) 从结果中选 mcp__filesystem-demo__list_directory，path 参数传 "." 并发起调用（平台可能弹出确认卡，等待用户在卡片上批准即可，不要取消）；3) 把工具返回的目录内容写进最终回复。',
+      '请严格执行以下四步，不要发文字询问，直接按顺序做：1) 调用 tool_search 工具，关键词 filesystem，找出 mcp__filesystem-demo__ 开头的工具；2) 调用 mcp__filesystem-demo__list_allowed_directories 查询允许访问的目录范围（平台可能弹出确认卡，等待用户在卡片上批准即可，不要取消）；3) 用第 2 步返回的真实根路径调用 mcp__filesystem-demo__list_directory 列出该目录内容；4) 把第 2、3 步的工具返回写进最终回复。',
   }
 }
 
