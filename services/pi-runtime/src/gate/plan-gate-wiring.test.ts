@@ -16,6 +16,13 @@ import { SubagentCoordinator } from "./subagent.js";
 import { markPlanDecision, resetPlanState, shouldBlockForPlan } from "./plan-gate.js";
 import { seedTodoState, getTodoState, resetTodoStoreForTest } from "../tools/todo.js";
 
+// ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md）：本文件**专测窄化行为**
+// （B-1 声明集收缩 / 还原）⇒ 在**窄化回滚态**（PI_RUNTIME_PLAN_TOOLSET_NARROW=on）下运行，
+// 保持旧行为判据逐条有效（回滚出口必须始终可用 ⇒ 它的行为必须有护栏）。
+// L1 默认态（不窄化）的判据在 gate/gate-before-tool-only.test.ts。
+// 注：node:test 每个测试文件独立进程 ⇒ 文件级 env 不污染其它文件。
+process.env.PI_RUNTIME_PLAN_TOOLSET_NARROW = "true";
+
 /** 捕获式 stub harness：hooks.on 记录 handler，供直调。 */
 function stubHarness(laneImpl?: {
 	getActiveTools: () => string[];

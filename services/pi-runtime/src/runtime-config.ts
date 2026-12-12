@@ -358,6 +358,24 @@ export function planGateEnabled(env: Record<string, string | undefined> = proces
 	return parseBool(env.PI_RUNTIME_PLAN_GATE, true);
 }
 
+/**
+ * L1 门禁窄化开关（spec 2026-12-13-gate-before-tool-only-design.md §4.4/§7）。
+ *
+ * **默认 off = 不做物理摘 schema** ⇒ 声明集恒定 ⇒ 能力门禁只由 `before_tool` 承担
+ * （fail-closed）⇒ 「写工具因记账/还原出错而永久不可见」这一类缺陷结构性不可能发生。
+ *
+ * **on = 回滚态**：恢复 B-1 窄化（旧路径，L0 已修对 ⇒ 无事故面）。存在的意义是
+ * 「L1 的行为变更若不合预期，可秒级回到旧形态而无需改代码/重新发版」。
+ *
+ * 与 `planGateEnabled` 正交：门禁本身（能力）由后者控制，本开关只控制**优化侧**
+ * （是否物理摘 schema）。
+ */
+export function planToolsetNarrowEnabled(
+	env: Record<string, string | undefined> = process.env,
+): boolean {
+	return parseBool(env.PI_RUNTIME_PLAN_TOOLSET_NARROW, false);
+}
+
 /** Canvas 写链 id 绑定开关（spec 2026-10-16 §4.1 P1b）：off = 三钩子不注册，逐字节旧行为。
  * 已知降级：回到「模型文本搬运 id」旧风险，仅紧急止血用（回滚出口，仿 plan-gate 终审 Critical #1）。 */
 export function canvasIdBindingEnabled(env: Record<string, string | undefined> = process.env): boolean {

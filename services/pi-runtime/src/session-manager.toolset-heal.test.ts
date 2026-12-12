@@ -27,6 +27,12 @@ import type { Metrics } from "./metrics.js";
 import type { PendingToolRegistry } from "./pending-registry.js";
 import type { RuntimeConfig } from "./runtime-config.js";
 
+// ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md）：本文件是**窄化 + heal 治愈**的
+// 集成 money test（依赖 keep 后声明集收缩）⇒ 在**窄化回滚态**下运行，保持原语义护栏。
+// L1 默认态（不窄化 ⇒ 声明集恒定）的判据在 gate/gate-before-tool-only.test.ts；
+// L1 下 heal 仍必须保留（存量窄化态的唯一迁移手段）⇒ 本文件在回滚态下同时守住它。
+process.env.PI_RUNTIME_PLAN_TOOLSET_NARROW = "true";
+
 /** 与 session-manager/plan-gate-wiring 同值（各自本地声明的既有约定）。 */
 const MAIN_LANE = "main";
 
