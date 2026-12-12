@@ -144,6 +144,18 @@ export function advanceDeliveryExecution(
 	if (current.status === 'done' || current.status === 'failed') return exec
 	const next: DeliveryExecutionStep = { key, status }
 	if (detail !== undefined) next.detail = detail
+	// ⭐⭐ **未显式传 detail 时必须保留既有 detail**（P0 修复，2026-12-12 生产取证）。
+	//
+	// ⚠️⚠️ **为什么这是 P0**：单调推进只该改 `status`，**不该顺手抹掉 step 里已记录的事实**
+	//   （`resume#N`（A1 恢复计数）/ `repair#N`（A2 自愈计数）/ `repairAt=`（自动修复起点））。
+	//   旧实现整体替换 step ⇒ 这些标记在**下一次失败**时被整体丢弃 ⇒
+	//   `failDeliveryExecution` 的「标记合并」逻辑（在**新** detail 上找旧标记）合了个空 ⇒
+	//   `deliveryRepairCount` 恒为 0 ⇒ `REPAIR_MAX_COUNT` / `REPAIR_MAX_TOTAL_MS` **永不触发**
+	//   ⇒ 生产实证：事务在 `running ↔ needs_repair` 之间**无限震荡**（每 5s 一轮），
+	//     `repair#` 恒为 1、`repairAt=` 每次被刷新 ⇒ 时长上界同样失效
+	//     ⇒ render 步将变成**无界付费渲染**（成本事故），且交回永不发生（用户永远看不到提示）。
+	//   ⇒ 本函数是「标记存活」的**唯一守门人**：保留既有 detail 是它的职责，不是例外。
+	else if (current.detail !== undefined) next.detail = current.detail
 	const steps = exec.steps.slice()
 	steps[idx] = next
 	return { ...exec, steps, updatedAt: now ?? exec.updatedAt }

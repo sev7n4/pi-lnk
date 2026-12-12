@@ -452,7 +452,7 @@ A2-1 的 `decideRepair` 需要三个时间输入：`now` / `autoElapsedMs` / `si
 | **为什么不会被覆盖** | `repairDeliveryExecution` 的实现是「保留 `priorDetail` 全文，只替换 `repair#N` 那一段」（`deliveryRepair.ts:481-488`）⇒ `repairAt=` **原样保留** ✔ |
 | **幂等** | 写入前用正则判断 `detail` 是否已含 `repairAt=` ⇒ **已有则不重复写**（否则每 tick 追加一次 ⇒ 时长起点被不断刷新 ⇒ 总时长上界永不触发） |
 | **何时写** | **只在 ③ 判定为 `repair` 且即将 dispatch 时写**（不是预判时写、不是每次 tick 写）⇒ 否则每 5s 写一次库 |
-| **跨失败保留** | `failDeliveryExecution` 会**合并** detail（A2-1 的 D-R3 修复）⇒ `repairAt=` 在二次失败后**保留** ⇒ 累计时长不丢 ✔ |
+| **跨失败保留** | ⚠️⚠️ **本行原写「`failDeliveryExecution` 会合并 detail ⇒ `repairAt=` 在二次失败后保留」—— 生产实证不成立（S-16）**：在 `advance(failed)` 的组合路径下，`advanceDeliveryExecution` **先**整体替换 step ⇒ 旧标记已被抹 ⇒ `failDeliveryExecution` 的「合并」**合了个空** ⇒ 标记不保。⇒ 保留的真正责任人是 **`advanceDeliveryExecution` 保留既有 `detail`**（见 §6.4）⇒ **本行的保证条件必须与 §6.4 一起读** |
 
 ⚠️ **AC-D5 因此需要一条「存在性」前置断言**：判据不能只断言「只含一个 `repairAt=`」（若实现压根没写 ⇒ 断言 vacuously 通过）⇒ 必须同时断言「执行过一次自动修复后，该步 detail **确实含** `repairAt=`」。
 
@@ -476,6 +476,24 @@ decideRepair(...) → 拿到 kind === 'repair' 的决策 → 才允许调 repair
 ⚠️ 若实现绕过判定层直接调 `repairDeliveryExecution` ⇒ 计数会突破 3 ⇒ 该断言**必须红**。
 
 ⚠️ **为什么不用「直接调函数数 5 次」的写法**：那是**测 A2-1 的行为**，不是测 A2-2 的接线 —— 它无法自动发现「A2-2 违规调用」这件事。**只有走完整 tick 的集成断言**才能在实现绕过判定层时真的转红。
+
+### 6.4 ⭐⭐ **标记存活的守门人**（跨阶段硬约束，2026-12-12 生产取证 S-16 追加）
+
+⚠️ **上界（次数 / 时长）的唯一持久化载体是「步的 `detail` 自由文本」**（`resume#N` / `repair#N` / `repairAt=` 共存，零新字段）。
+⇒ **因此 `detail` 的存活是上界成立的前置条件** ⇒ 必须把守门人写死，否则「上界」只是看起来存在。
+
+| # | 守门人 | 义务 | 违反后果 |
+|---|---|---|---|
+| 1 | **`advanceDeliveryExecution`（shared）** | **单调推进只改 `status`**；未显式传 `detail` 时**保留既有 `detail`** | 计数与起点被抹 ⇒ 上界恒不触发 ⇒ 无界重试（render 步 ⇒ **无界付费渲染**） |
+| 2 | **`DeliveryExecutionService.advance()`（server）** | **失败转移先做、单调推进后做**（`fail` → `advance`）⇒ 让「标记合并」拿到**旧** detail | 合了个空 ⇒ 同上 |
+| 3 | **`failDeliveryExecution`（shared）** | 「标记合并」在**新** detail 上保留旧标记 | （本函数**本身是对的**；它的输入被上游清空了） |
+
+⭐ **本条的通用形态**：**「合并/计数类逻辑」的正确性取决于它的输入是否完好** ——
+判据若只测合并函数本身（纯函数层）⇒ **必然假绿**（输入被上游清空这件事，合并函数无从知晓）。
+⇒ **判据必须落在「上游调用 + 合并函数」的组合上**（本单判据即落在 `DeliveryExecutionService.advance()` → `repair()` 的组合上）。
+
+⚠️ **禁止的写法**：⛔ 「`advance` 时把 `detail` 重写成只有失败原因」⇒ 等价于抹标记；
+⛔ 「`repair()` 时重新解析 `repair#N`」⇒ 解析的是已被抹的值 ⇒ 恒为 1。
 
 ---
 
@@ -673,6 +691,78 @@ S-6 里 prepare 的**成功**语义与既有 `render_propose` 完全一致（可
 若卡片选项受某个布尔闸控制而该闸恒 false ⇒ 拍板**等于没做** ⇒ 拍板后必须回查「选项的实际生成条件」。
 ⭐ **S-5 补一条**：**给既有行为贴「红线」之前，先确认那是不是既有行为** ——
 本轮差点把「A4b 的两 tick 推进」当成「A2 的语义错误」⇒ 差点改坏既有语义。
+
+### 12.1.2 ⭐⭐⭐ 生产取证抓到的 P0 缺陷（2026-12-12，CDP 真机）
+
+> ⚠️ **这不是「规格写错」，是「规格写的防线在生产形态下根本没生效」** ——
+> 本节两处缺口是**代码缺陷**，但**根因都是规格没把守门人写死**（同 S-6/S-7 的性质）。
+
+#### (1) S-15：交回件选项与失败步不对齐（勘察期发现，**零测试覆盖**）
+
+`buildRepairOptions(stepKey, …)` 对**所有**非 `generate` 步都返回 `retry_render` + `resubmit_generate`，
+而 `repairActionsForStep(stepKey)` 才是按步的正确候选集（timeline ⇒ `retry_timeline_create` / `retry_export_writeback`；trim ⇒ `retry_trim`；render ⇒ `retry_render`）。
+
+⇒ **timeline 步失败却给用户「重试渲染」** ⇒ 交回件的选项与可执行动作**系统性错配**。
+
+⚠️ 该函数在 A2-1 时**零测试覆盖**（既有 `deliveryRepair.test.ts` 未断言它的输出形状）⇒ 缺陷静默存活到 A2-3 落地前。
+
+⇒ **修法**：`buildRepairOptions` 改为**直接消费 `repairActionsForStep`**（同一份动作清单 ⇒ 零第二份口径），
+并保留「付费项恒在末尾 + 标注 `addsPayment`」的既有语义。
+⇒ 新增 `packages/shared/src/deliveryRepairOptions.test.ts`（逐步断言选项集合）。
+
+#### (2) ⭐⭐⭐ S-16：**自愈计数标记被单调推进抹掉 ⇒ 三重上界全部失效**（P0）
+
+**生产实证**（`scripts/prod-delivery-repair-probe.mjs` 真机取证，2026-12-12）：
+
+| 观测项 | 实测值 | 期望值 | 结论 |
+|---|---|---|---|
+| 3 分钟内状态翻转次数 | **20+ 轮** `running ↔ needs_repair` | 至多 3 轮后交回 | ❌ **无限震荡** |
+| 失败步 `detail` 里的计数 | **`repair#1` 恒为 1**（每轮被抹后重写） | 逐轮累积到 `repair#3` | ❌ **次数上界失效** |
+| `repairAt=`（自动修复起点） | **每轮被刷新**（末轮 `2026-12-12T16:29:53.672Z`） | 只写一次 | ❌ **时长上界失效** |
+| `handoff` | **`null`**（从未交回） | 达上界后落交回件 | ❌ **交回永不发生** |
+| 事务终态 | 3 分钟后仍是 `running` | `awaiting_user` | ❌ **用户永远看不到提示** |
+
+**根因链**（三跳）：
+
+1. `DeliveryExecutionService.advance()` 对 `status === 'failed'` 的处理是
+   **`advanceDeliveryExecution(execution, key, 'failed', detail, now)` → `failDeliveryExecution(next, key, detail, now)`**；
+2. `advanceDeliveryExecution` **整体替换 step**（`const next: DeliveryExecutionStep = { key, status }`）⇒
+   **旧的 `detail`（含 `resume#N` / `repair#N` / `repairAt=`）被丢弃**；
+3. 随后的 `failDeliveryExecution` 执行「标记合并」（在**新** detail 上找旧标记）⇒ **合了个空** ⇒
+   `deliveryRepairCount` **恒为 0** ⇒ `REPAIR_MAX_COUNT` / `REPAIR_MAX_TOTAL_MS` **永不触发**。
+
+⚠️⚠️ **为什么既有单测全绿（假绿的第三种形态）**：
+既有测试**直接调 `failDeliveryExecution`**（纯函数层）⇒ 合并逻辑在**纯函数层是对的**；
+缺陷在**调用方的两段组合**（`advance(failed)` = advance + fail）里 ⇒ **纯函数层单测永远测不到**。
+（同 S-12「import≠调用」同型 ⇒ ⭐ **「本地 TS 测试绿 ≠ 线上跑的产物对」**。）
+
+⚠️⚠️ **生产风险等级**：若失败步是 `render`，`retry_render` 会反复派发 ⇒
+**无界付费渲染**（成本事故）⇒ 本条定为 **P0**。
+
+⇒ **修法（三处，缺一不可）**：
+
+| # | 落点 | 修法 |
+|---|---|---|
+| 1 | `packages/shared/src/deliveryExecution.ts` `advanceDeliveryExecution` | **未显式传 `detail` 时保留既有 `detail`**（单调推进只改 `status`，不抹事实） |
+| 2 | `apps/server/src/agent/delivery-execution.service.ts` `advance()` | **失败转移先做、单调推进后做**：`failDeliveryExecution(execution, …)`（合并标记）→ 再 `advanceDeliveryExecution`（幂等 no-op，因该步已是 `failed`） |
+| 3 | `apps/server/src/agent/pi-runtime/pi-events.ts` `deliveryExecutionTaskEvents` | `errorHint` **只对 `failed` 步下发**（否则已完成的步会残留计数标记，被前端渲染成错误提示） |
+
+⇒ **判据（必须打在组合路径上）**：`apps/server/src/agent/delivery-execution.service.test.ts` 新增 3 组
+—— ①三轮失败后 `repair#3` 与 `repairAt=` 仍在；②`repairAt=` 起点不被刷新；③**跨步计数**（render 步修 2 次后完成，
+timeline 步再失败时事务级计数仍为 2 ⇒ 否则**已完成步上的计数被抹 ⇒ 事务级上界被突破**）。
+⇒ **变异自检**：`~/.workbuddy/probes/p0_repair_counter_mutation_check.py`（2/2 按预期转红）。
+
+⭐ **S-16 补一条方法论**：**「防线写在纯函数里」≠「防线生效」** ——
+`failDeliveryExecution` 的合并逻辑**本身没错**，错的是**调用顺序**把它的输入清空了。
+⇒ **凡是「多个纯函数被组合调用」的场景，判据必须落在组合层，不能只测单个纯函数。**
+（与 S-1「测被测单元 ≠ 测跨阶段接线」同源，但更隐蔽：S-1 是**跨阶段**，S-16 是**同模块内的组合顺序**。）
+
+#### (3) ⭐ 本次取证附带确认的两个事实（非缺陷，但影响 A2-3 设计）
+
+| # | 事实 | 对 A2-3 的影响 |
+|---|---|---|
+| F-1 | 探针抓到的 SSE `task_list` 帧**确实到达浏览器**（89 次轮询里帧数单调 0→8）⇒ **交付执行进度通道是通的**（走 `subscribeSessionDeliveryExecution` → creditQueue → SSE，**不是** `runEventStream`） | 跨端契约 §7 的 `retrying` **有真实生产者且真实到达前端** ⇒ A2-3 的进度侧不必另造通道 |
+| F-2 | 但 `checklist` **恒为 0** ⇒ 任务清单**没有渲染** ⇒ 任务清单是 **turn 绑定**（需有助手消息宿主），探针会话无对话轮次 ⇒ 无宿主 | ⇒ **修复项卡片不能挂在 turn 上**，必须挂在**画布节点**上（`node.data.deliveryExecution.handoff`）⇒ 与 S-14 的单一读取点一致 |
 
 ### 12.2 实施记录
 
