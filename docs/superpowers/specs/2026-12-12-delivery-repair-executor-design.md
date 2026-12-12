@@ -849,6 +849,45 @@ timeline 步再失败时事务级计数仍为 2 ⇒ 否则**已完成步上的�
 - ⓘ 「回合内交回」时 `streamFromPiRuntime` 与 `runEventStream` **各有**一份桥，但前端**只消费 `/runs/events` 一条流**
   （`useAgentObserver.ts`：「本端主流已并入 GET /runs/events 通道」）⇒ **不产生重复帧**（按 `dexec:` id 合并亦幂等）。
 
+#### (5) ⭐⭐⭐ S-18：**旁观模式丢弃 `task_list` 帧 ⇒ 交回信号到不了画布**（P1，S-17 上线后第二轮复测命中）
+
+**（1）现象**：S-17 上线（master `8cee1576`）后复测 —— **服务端侧已修好**：
+`autoVisibleFrames` = **9 个 `task_list` 帧**（S-17 之前是 0 个非 heartbeat 帧）⇒ 交回状态真的推进到浏览器了。
+**但 DOM 仍未更新**（`autoVisibleBanner: false` / `autoVisibleBadges: 0`）⇒ 断链在**前端消费侧**。
+
+**（2）根因（代码事实）**：`useAgentObserver` 的 `onEvent` 是**排他分派**——
+只有 `ownTurnViaObserver === true`（**本端回合**）才走 `handleEvent`（内含 `task_list` 分支）；
+**旁观模式只处理 5 种帧**（`text_delta` / `canvas_action` / `turn_settled` / `credit_tx` / 终态），
+`task_list` 被**静默丢弃**。而 `ownTurnViaObserver` 初值 `false`、仅在本端回合期间置位 ⇒
+**画布页恒为旁观模式** ⇒ 交回帧永远进不了 `handleEvent` ⇒
+`shouldNotifyDeliveryExecutionChanged` 永不执行 ⇒ 画布永不自动可见。
+
+**（3）修法**：判定**置于 ownTurn / 旁观分支之前** ⇒ 两种模式都能触发；
+判定复用既有纯函数 `shouldNotifyDeliveryExecutionChanged`（**零第二份口径**）。
+
+⭐⭐ **不新增注入契约键**（CI 实证的硬约束）：agent rail 的注入契约是**冻结**的
+（`scripts/verify-agent-rail-gates.py` G3 棘轮：总量 ≤ 84 **且**逐点不超 `INJECTION_BASELINE`）——
+第一版实现新增 `onDeliveryHandoff` 回调 ⇒ CI 红：`useAgentObserver` 14/13、`callback_keys` 21/20。
+⇒ 改用**合成事件**复用既有 `handleEvent` 键：`delivery_handoff` 类型在宿主 `handleEvent` 有专属分支
+⇒ **零副作用**（不碰 taskProgress / 不 scrollToBottom / 不触发任务列表轮询），
+且**会话归属检查不被绕过**（判定仍在 `useAgentObserver` 内）。
+⭐ **保留** `handleEvent` 里 `task_list` 分支原有的那条 emit（**响应体流**路径需要）；
+两者都触发时画布侧 `refreshDeliveryExecutions` 是幂等 merge ⇒ 双发无害。
+
+**（4）判据**：`apps/web/src/components/agent/useAgentObserver.deliveryHandoff.test.ts` **5 条**（**行为级**）——
+捕获 `createFollowUpTailListener` 收到的 `onEvent`，喂**真实帧形态**，
+断言宿主 `handleEvent` 收到 `delivery_handoff` **合成帧** ⇒ 咬得住「帧到了但没通知」这一层；
+⛔ 不用静态断言（「源码里含 `delivery_handoff`」**证明不了**生产形态会触发）。
+⇒ 变异自检 **3/3 按预期转红**（M1 删合成调用 ⇒ 2 failed /
+M2 退回原缺陷形态「只有本端回合才处理」⇒ 1 failed / M3 判定恒真 ⇒ 1 failed）。
+
+⚠️ **等价变异留痕**：原拟 M3「去掉 `payload.type === 'task_list'` 检查」是**等价变异**——
+判定函数自带 `Array.isArray` 守卫 ⇒ 非 `task_list` 帧本就没有 `items` ⇒ 行为不变 ⇒ 换成本条「判定恒真」形态。
+
+**（5）诚实边界**：
+- 只补**可见性通道**，不改任何交付语义；不改旁观模式对其它帧的既有语义（仍只处理 5 种帧）。
+- 会话归属检查（`getSessionId() !== sharedChannelSessionId`）**不被绕过**，并有专门判据锁住。
+
 ### 12.2 实施记录
 
 > **分支**：`feat/delivery-repair-executor`（基于 master `e4d2288d`）。

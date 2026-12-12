@@ -3,6 +3,7 @@ import type { CreditTxEvent } from '@lnkpi/shared'
 import { apiUrl } from '@/services/api-base'
 import { connectPointEvents, type PointEventsConnection } from '@/services/points-events'
 import { createFollowUpTailListener, isTurnTerminal } from './follow-up-tail'
+import { shouldNotifyDeliveryExecutionChanged } from './deliveryExecutionSignal'
 import { applyTailVisibility } from './tail-visibility'
 import {
   createSharedSubscription,
@@ -367,6 +368,22 @@ const followUpTail = createFollowUpTailListener({
     // P2：常驻订阅按 session/thread 重建，但 abort 前的在途帧仍可能回调；
     // 只接受归属当前会话的帧，避免旧 run 终态把新会话的 isStreaming 关掉/文案写串。
     if (getSessionId() !== sharedChannelSessionId) return
+    // ⭐⭐ **S-18：交付执行交回信号**（**置于 ownTurn / 旁观分支之前** ⇒ 两种模式都能触发）。
+    //
+    // ⚠️ 排他分派下的事实：`task_list` 只有本端回合（ownTurnViaObserver=true）才进 `handleEvent`；
+    //   旁观模式（**画布页的常态**）会把它静默丢弃 ⇒ 交回帧永远到不了画布。
+    // ⭐ 判定复用 `shouldNotifyDeliveryExecutionChanged`（纯函数，单一口径）⇒ 不新增第二份口径。
+    // ⭐⭐ **不新增 deps 键**：agent rail 的注入契约是**冻结**的（`verify-agent-rail-gates.py`
+    //   G3 棘轮：总量 ≤ 84 且逐点不超 `INJECTION_BASELINE`）⇒ 新增回调键会被门禁挡住
+    //   （CI 实测：`useAgentObserver` 14/13、`callback_keys` 21/20）。
+    //   ⇒ 改用**合成事件**复用既有 `handleEvent` 键：`delivery_handoff` 类型在宿主侧有专属分支
+    //   ⇒ **零副作用**（不碰 taskProgress / 不 scrollToBottom / 不触发任务列表轮询）。
+    if (payload.type === 'task_list') {
+      const items = (payload.data as { items?: ReadonlyArray<{ status?: unknown }> } | undefined)?.items
+      if (shouldNotifyDeliveryExecutionChanged(items)) {
+        handleEvent({ type: 'delivery_handoff', data: { items } })
+      }
+    }
     if (ownTurnViaObserver.value) {
       // 本端回合：全量事件语义（proposal / ask_user / task_* / credit_tx / …）
       handleEvent(payload)
