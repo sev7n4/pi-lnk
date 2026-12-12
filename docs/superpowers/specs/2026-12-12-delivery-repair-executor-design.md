@@ -304,30 +304,41 @@ decideRepair(...) → 拿到 kind === 'repair' 的决策 → 才允许调 repair
 if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_user" : "failed";
 ```
 
-⚠️ 前端 `TaskItemStatus` 词表（`apps/web/src/components/agent/agentTaskProgress.ts:7`）：
-`pending | running | done | failed | needs_user | skipped`，且 **`TERMINAL_STATUSES = ['done','failed','needs_user','skipped']`**。
+⚠️ 前端 `TaskItemStatus` 词表（`apps/web/src/components/agent/agentTaskProgress.ts:1-8`）：
+`pending | running | **retrying** | done | failed | needs_user | skipped`，
+且 **`TERMINAL_STATUSES = ['done','failed','needs_user','skipped']`**（同文件 `:44`）。
 
-⇒ **两个问题**：
+⇒ **一个问题**：
 
-1. **`needs_repair`（系统正在自动修）被映射成 `needs_user`（终态·等你处理）** ⇒ 前端 todo 面板会把「正在自动修复」当成「已结束，等你」⇒ **用户看不到进度、以为卡死或已结束** ⇒ AC-C22 不达标。
-2. **没有「自动修复中」这个状态值** ⇒ 要满足 AC-C23（区分「自动修复中」/「等你操作」）**必须新增一个非终态值**。
+**`needs_repair`（系统正在自动修）被映射成 `needs_user`（终态·等你处理）** ⇒ 前端 todo 面板会把「正在自动修复」当成「已结束，等你」⇒ **用户看不到进度、以为卡死或已结束** ⇒ AC-C22 不达标 + AC-C23 不达标。
 
-### 7.2 本单定死的跨端契约
+### 7.2 本单定死的跨端契约（⭐ 复用既有的 `retrying`，前端词表零改动）
 
 | 执行事务状态 | 失败步 ⇒ 前端任务状态 | 语义 | 是否终态 |
 |---|---|---|---|
-| `needs_repair` | **`repairing`**（新增） | 系统正在自动修复 | ❌ **非终态** |
+| `needs_repair` | **`retrying`**（**既有值**，非新增） | 系统正在自动修复 | ❌ **非终态** |
 | `awaiting_user` | `needs_user`（既有） | 已交回，等你操作 | ✅ 终态 |
 | 其它 | `failed`（既有） | 终态失败 | ✅ 终态 |
 
-⇒ **服务端**（本单 S6）：`deliveryExecutionTaskStatus` 增 `repairing`；`needs_repair` ⇒ `repairing`；`awaiting_user` ⇒ `needs_user`。
-⇒ **前端**（A2-3）：`TaskItemStatus` 词表加 `repairing`（**非** terminal）+ 各状态映射分支（`executionTraceReducer.ts` / `turnChecklistView.ts` / `taskProgressReconcile.ts` / `agentCanvasOutputs.ts` / `turnTimeline.ts`）。
+⇒ **服务端**（本单 S6）：`deliveryExecutionTaskStatus` 增 `awaiting_user` 分支；`needs_repair` ⇒ **`retrying`**（**不再** `needs_user`）。
+⇒ **前端**（A2-3）：**词表零改动** —— `retrying` 已在既有链路上完整可用：
 
-⚠️ **部署顺序硬约束**（用户已拍板「A2-2 与 A2-3 同一次部署」）：
-若 A2-2 先上而前端未加 `repairing` ⇒ 前端遇到**未知状态值** ⇒ todo 面板可能丢项或误判完成 ⇒ **不可接受**。
-⇒ **A2-2 与 A2-3 必须同一次部署**（两者的契约在本单定死，A2-3 只做消费）。
+| 位置 | 现状 |
+|---|---|
+| `agentTaskProgress.ts:1-8` | `TaskItemStatus` 词表**已含** `retrying` |
+| `agentTaskProgress.ts:44` | `TERMINAL_STATUSES` **不含** `retrying` ⇒ **非终态** ✔ |
+| `agentTaskProgress.ts:47-56` | `KNOWN_ITEM_STATUSES` 白名单**已含** `retrying` ✔ |
+| `turnChecklistView.ts:5` | 文案 `retrying: '重试中'` ✔ |
+| `AgentTaskProgressCard.vue:18` | 文案 `retrying: '重试中'` ✔ |
+| `executionTraceReducer.ts:481-483` | `running|retrying` ⇒ 标签「（重试中）」✔ |
+| `agentCanvasOutputs.ts:53-54` | `case 'retrying': return 'running'` ✔ |
 
-⚠️ **本单不引入前端兼容层**（用户已拍板「同一次部署」）⇒ 避免「多一次改动 + 仍有窗口」。
+⚠️ **服务端目前无任何 `retrying` 产出方**（provider 里的 `retrying` 只是日志文本，不是 task status）⇒ **该值有完整的消费链、无生产者** ⇒ 正好由本单补上，无语义冲突。
+
+⭐ **额外收益（范围缩减）**：
+1. **AC-C23 由本单单端满足**（服务端产出 `retrying`，前端已有消费链）⇒ A2-3 剩下的只是「**修复项卡片**（交回选项 UI）」，**进度展示部分已被 `retrying` 覆盖**。
+2. **部署顺序不再是硬约束** —— 前端白名单已含 `retrying`，且 `KNOWN_ITEM_STATUSES` 的注释明确「未知值按 `pending` 渲染」⇒ **即使 A2-2 先上，也不会丢项或误判完成**（`pending` 非终态）⇒ 无「前端不认识新状态」的窗口。
+   ⚠️ 用户已拍板「A2-2 与 A2-3 同一次部署」⇒ 本单**保留该推荐**（一次发版更省事），但**该约束已不再具有风险含义**。
 
 ---
 
@@ -344,7 +355,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | AC-D7 | 适配器拒绝付费动作（抛错 ⇒ 交回，**不派发**） | 单测（隔离用例 + 变异自检） | AC-C3 / AC-C6 |
 | AC-D8 | 交回后事务 `awaiting_user` **在活跃集合**（driver 与 shared 口径一致） | 单测 + **接线断言**（driver 不得自建谓词） | AC-C18 |
 | AC-D9 | `awaiting_user` 态 tick **不派发任何动作**、**不**消耗 `repair#N` | 单测（计数不增 + 无 dispatch） | AC-C17 |
-| AC-D10 | 进度投影：`needs_repair` ⇒ `repairing`（**非** terminal）、`awaiting_user` ⇒ `needs_user` | 单测（逐值断言） | AC-C23 |
+| AC-D10 | 进度投影：`needs_repair` ⇒ **`retrying`**（既有值、**非** terminal）、`awaiting_user` ⇒ `needs_user`；**不得**把 `needs_repair` 映射成 `needs_user` | 单测（逐值断言） | AC-C22 / AC-C23 |
 | AC-D11 | 交回件 `repairOptions` 非空且每项带代价标注（**沿用 A2-1**，本单只验「落库后仍在」） | 单测（结构断言） | AC-C8 |
 | AC-D12 | 自动路径**零新增付费**：积分余额前后相等、`GenerationRecord` 条数不增 | 单测 + 真机取证 | AC-C1 |
 
@@ -366,7 +377,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **R-2 绕过判定层调 `repairDeliveryExecution`** ⇒ 上界失效 ⇒ 无限自愈 | 接线断言 AC-D6（§6.3） |
 | **R-3 prepare 每 tick 重置草稿** ⇒ epoch 无限增长 / 用户确认被反复作废 | prepare **先读草稿状态再决定**（§2.5 表）：只有 `'failed'` 才重置；已是 `pending_confirm` + 正确 `proposalKind` ⇒ 不重置（证据直接给 `true`） |
 | **R-4 交回后永久悬挂**（A2-3 未落地时 `awaiting_user` 常驻活跃集合，每 5s 被访问） | 已知悬挂，**登记在案**（§5.3）；空转但零副作用、零计数消耗 |
-| **R-5 前端不认识 `repairing`** ⇒ todo 面板丢项 | A2-2 与 A2-3 **同一次部署**（§7.2） |
+| **R-5 前端不认识新状态值** ⇒ todo 面板丢项 | ⚠️ **已消解**：复用既有 `retrying`（前端词表/白名单/渲染分支**均已含**）⇒ 无新值可不认识；且白名单注释明确「未知值按 `pending` 渲染」⇒ 即使有未知值也不丢项 |
 | **R-6 自动路径误触 generate 步** ⇒ 烧钱 | 适配器付费闸 + A2-1 的 `autoEligible` 双重拦截（AC-D7 / AC-C3） |
 | **R-7 两处活跃集合口径继续分叉** | driver **改用** shared 的 `isActiveDeliveryExecution`（§5.2） |
 | **回归面** | 触碰 `delivery-runner.service.ts` / `delivery-runner.driver.ts` / `delivery-execution.service.ts` / `pi-events.ts`；**不改** `packages/shared/src/deliveryRepair.ts` / `deliveryRunner.ts` / `deliveryExecution.ts` / `deliveryPlan.ts`（零新字段、零 shared 改动） |
@@ -382,7 +393,7 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **A2-2-2** | 交回迁移 + 活跃集合统一 | server 单测（AC-D8~D9） |
 | **A2-2-3** | 进度投影契约（服务端侧） | server 单测（AC-D10） |
 | **A2-2-4** | 全量回归 + 变异自检（6 项） | 全量 server 测试通过 + 变异按预期转红 |
-| **A2-2-5** | 与 A2-3 **同一次部署**（前端加 `repairing` 词表 + 渲染） | 全量 web 测试通过 + 生产取证 |
+| **A2-2-5** | 与 A2-3 **同一次部署**（前端**词表零改动**；A2-3 只补「修复项卡片」UI） | 全量 web 测试通过 + 生产取证 |
 
 ⚠️ **A2-2-5 的前置**：A2-3 的前端工作必须与本单**同分支或同 PR**（否则无法同一次部署）⇒ 建议**同 PR**。
 
@@ -410,9 +421,14 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | **S-1** | AC-D6 原写「连续 5 次绕过判定层直接调 `repairDeliveryExecution` ⇒ 计数为 5 ⇒ 红灯」 | ⚠️ 那是**测 A2-1 的行为**，不是测 A2-2 的**接线** ⇒ **无法自动发现 A2-2 违规调用** ⇒ 判据形同虚设 | 改为**行为级集成断言**：构造已达上界（`repair#3`）的事务 ⇒ 跑 tick ⇒ 断言零派发 + 计数未增 + 事务已转 `awaiting_user` ⇒ 实现绕过判定层时**真的转红** |
 | **S-2** | §5.2 原写「driver 改用 shared 的 `isActiveDeliveryExecution`」 | ⚠️ 照字面**整段替换** ⇒ 会丢掉 driver 原有的结构校验（`typeof exec.id === 'string' && Array.isArray(exec.steps)`）⇒ **脏数据会被登记进活跃集合** | 明确「**只替换状态谓词那一段**，结构校验原样保留」，并给出改写后代码；AC-D8 补**静态接线断言**（driver 源码不得出现第二份状态字面量比较） |
 | **S-3** | §2.5 / R-3 原写「prepare 只在草稿处于失败终态时触发」 | ⚠️ 措辞把「触发重置」与「产出证据」混为一谈 ⇒ 实施时可能写成「每 tick 无条件重置」⇒ `proposalEpoch` 无限增长 + 用户确认被反复作废 | 给出**四行状态表**（`'failed'` 重置 / `'pending_confirm'`+正确 kind 不重置但证据为 true / `'generating'` 不重置证据 false / 其它 不重置证据 false） |
+| **S-4** | §7 原写「前端 `TaskItemStatus` **没有**『自动修复中』⇒ 需新增 `repairing`」 | ⚠️ **等价物检索不彻底**：前端**早就有** `retrying`（词表 + 白名单 + `turnChecklistView` 文案「重试中」+ `executionTraceReducer` 标签「（重试中）」+ `agentCanvasOutputs` 分支），且**服务端无任何产出方**（provider 里的 `retrying` 只是日志文本）⇒ 让前端加一个**重复状态值**；并据此得出「部署顺序是硬约束」的**错误结论** | 改为**复用既有 `retrying`** ⇒ **前端词表零改动**；AC-D10 改为断言 `retrying`；**部署顺序约束消解**（白名单已含 `retrying`，且注释明确「未知值按 `pending` 渲染」⇒ 不会丢项/误判完成）；A2-3 范围缩减为「修复项卡片」 |
 
 ⭐ **方法论**：规格自审要专门盯「判据是否真能测到它声称要测的东西」——
 S-1 就是一个**判据测不到目标**的典型（测的是被测单元，不是接线）。
+⭐ S-4 补一条：**说「X 不存在」之前，必须把等价物检索做到底** ——
+本轮前三个收获都来自「找到了可复用的既有能力」，S-4 是**漏查了一个已存在但语义不明显的状态值**
+（`retrying` 在词表里，但因「服务端没有产出方」而没引起注意）⇒
+**「没有生产者」不等于「没有消费者」，更不等于「不存在」**。
 ⭐ 与上游 §12.7 同源：**跨阶段的东西必须写进接线断言**，不能靠「实现者记得」。
 
 ### 12.2 实施记录
