@@ -3,6 +3,7 @@ import type { CreditTxEvent } from '@lnkpi/shared'
 import { apiUrl } from '@/services/api-base'
 import { connectPointEvents, type PointEventsConnection } from '@/services/points-events'
 import { createFollowUpTailListener, isTurnTerminal } from './follow-up-tail'
+import { shouldNotifyDeliveryExecutionChanged } from './deliveryExecutionSignal'
 import { applyTailVisibility } from './tail-visibility'
 import {
   createSharedSubscription,
@@ -39,6 +40,21 @@ export interface AgentObserverDeps {
   emitTurnComplete: () => void
   setPoints: (balanceAfter: number) => void
   /**
+   * ⭐⭐ **S-18：交付执行「交回」信号**（画布侧自动可见性的唯一触发点）。
+   *
+   * ⚠️⚠️ **为什么必须有这条独立通道**（2026-12-13 生产 CDP 取证）：
+   * 本监听的 `onEvent` 是**排他分派**——只有 `ownTurnViaObserver === true`（本端回合）
+   * 才走 `handleEvent`（含 `task_list` 分支）；**旁观模式只处理 5 种帧**
+   * （text_delta / canvas_action / turn_settled / credit_tx / 终态），
+   * `task_list` 被**静默丢弃**。
+   * 而「交回」恰恰发生在**回合之外**（交付自愈由 5s tick 驱动）⇒ 画布页恒为旁观模式
+   * ⇒ 交回帧永远进不了 `handleEvent` ⇒ 画布永不自动可见（用户必须手动刷新页面）。
+   *
+   * ⭐ 因此本回调**置于 ownTurn / 旁观分支之前**，两种模式都能触发。
+   * ⭐ 判定复用 `shouldNotifyDeliveryExecutionChanged`（纯函数，单一口径）。
+   */
+  onDeliveryHandoff?: () => void
+  /**
    * ⭐ P1b（事件一等化换读，plan 2026-11-11-sse-event-firstclass-p1b-swap-read.md §1.2）：
    * **拉一次服务端权威历史**——快照重同步（pi buffer 溢出 409）后补断连期缺口。
    * 宿主实现 = 组件 `loadHistory()`（no-store 拉 messages + `agent.loadHistory` 重放，
@@ -71,6 +87,7 @@ export function useAgentObserver(deps: AgentObserverDeps): AgentObserverApi {
     emitTurnComplete,
     setPoints,
     reloadAuthoritativeHistory,
+    onDeliveryHandoff,
   } = deps
   let pointEventsConn: PointEventsConnection | null = null
 
@@ -367,6 +384,17 @@ const followUpTail = createFollowUpTailListener({
     // P2：常驻订阅按 session/thread 重建，但 abort 前的在途帧仍可能回调；
     // 只接受归属当前会话的帧，避免旧 run 终态把新会话的 isStreaming 关掉/文案写串。
     if (getSessionId() !== sharedChannelSessionId) return
+    // ⭐⭐ **S-18：交付执行交回信号**（**置于 ownTurn / 旁观分支之前** ⇒ 两种模式都能触发）。
+    //
+    // ⚠️ 排他分派下的事实：`task_list` 只有本端回合（ownTurnViaObserver=true）才进 `handleEvent`；
+    //   旁观模式（**画布页的常态**）会把它静默丢弃 ⇒ 交回帧永远到不了画布。
+    // ⭐ 判定复用 `shouldNotifyDeliveryExecutionChanged`（纯函数，单一口径）⇒ 不新增第二份口径。
+    if (payload.type === 'task_list') {
+      const items = (payload.data as { items?: ReadonlyArray<{ status?: unknown }> } | undefined)?.items
+      if (shouldNotifyDeliveryExecutionChanged(items)) {
+        onDeliveryHandoff?.()
+      }
+    }
     if (ownTurnViaObserver.value) {
       // 本端回合：全量事件语义（proposal / ask_user / task_* / credit_tx / …）
       handleEvent(payload)

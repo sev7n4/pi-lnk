@@ -2341,6 +2341,12 @@ const observer = useAgentObserver({
   // （loadHistory 内置去重/覆盖）；是否在跑由 composable 守卫（agent.isStreaming /
   // observerTurnActive），此处不重复判。
   reloadAuthoritativeHistory: () => void loadHistory(),
+  // ⭐⭐ **S-18：交付执行交回信号 ⇒ 画布自动可见**。
+  // ⚠️ 这条通道**独立于 ownTurn / 旁观模式**：交回发生在回合之外（5s tick 驱动），
+  //   画布页恒为旁观模式 ⇒ 交回帧进不了 `handleEvent` 的 task_list 分支。
+  // ⭐ 保留 `handleEvent` 里那条 emit（响应体流路径需要）；两者都触发时，
+  //   画布侧 `refreshDeliveryExecutions` 是幂等 merge ⇒ 双发无害。
+  onDeliveryHandoff: () => emit('deliveryExecutionChanged'),
 })
 
 async function reconnectStream() {
