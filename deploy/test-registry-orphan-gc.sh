@@ -29,6 +29,19 @@ ok() { echo "  ok - $*"; }
 
 cleanup() {
   docker rm -f "$CN" >/dev/null 2>&1 || true
+  # ⚠️ 清理本脚本产生的**镜像**：registry 数据目录删了，但镜像还留在 docker 里。
+  #    本脚本每次 build+push 出 `127.0.0.1:<port>/<repo>:{v1,v2}` 两个镜像，
+  #    cleanup 原来只删容器与数据目录 ⇒ **每次运行都泄漏一批镜像**
+  #    （2026-12-12 实测：7 次运行在 CVM 上留下 14 个 testrepo 镜像 / ~212MB，
+  #    与 CVM 根分区长期低于 10GB 清理线直接相关）。
+  #    `testrepo` 是本脚本专用仓库名 ⇒ 按前缀清是安全的。
+  # ⚠️ 清理失败必须完全不影响退出码（同下面的理由）。
+  docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | grep -E "^127\.0\.0\.1:[0-9]+/${REPO}:" \
+    | while IFS= read -r img; do
+        [ -z "$img" ] && continue
+        docker rmi -f "$img" >/dev/null 2>&1 || true
+      done
   # ⚠️ 容器以 root 写入 registry 数据 ⇒ 宿主普通用户（CI runner）**删不掉**
   #    （rm: Permission denied）。而 `set -e` 下 cleanup 返回非 0 ⇒
   #    **整个 job 会被判失败**，哪怕测试主体全过（CI 上就是这样炸的）。

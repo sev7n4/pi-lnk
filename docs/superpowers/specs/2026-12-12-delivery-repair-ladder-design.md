@@ -418,3 +418,46 @@ flowchart TD
 - 附件引用：本文档无 SVG 附件（判据：无真实空间/比例关系）✅
 - Mermaid：非空、首行为受支持类型、节点 ≤12、标签加引号、无 `<br/>`、无 `()` ✅（图 1 = 11 节点 / 图 2 = 7 节点 / 图 3 = 6 节点）
 - 校验命令：`pnpm verify-spec-figures --file docs/superpowers/specs/2026-12-12-delivery-repair-ladder-design.md`
+
+## 12. 实施记录（A2-1，2026-12-12）
+
+### 12.1 落点与范围
+
+| 项 | 内容 |
+|---|---|
+| 新增 | `packages/shared/src/deliveryRepair.ts`（纯函数层：动作清单 / 三重上界 / 判定 / 交回件 / 独立恢复入口） |
+| 新增 | `packages/shared/src/deliveryRepair.test.ts`（48 条断言，覆盖 AC-C1~C23 中属纯函数层的部分） |
+| 新增 | `scripts/delivery-repair-mutation.py`（13 项变异自检） |
+| 修改 | `packages/shared/src/deliveryExecution.ts`：①`DeliveryExecutionState` 增 `awaiting_user`；②`failDeliveryExecution` 由「只合并 `resume#N`」改为「合并 `resume#N` **与** `repair#N`」 |
+| 修改 | `deploy/test-registry-orphan-gc.sh`（治本：cleanup 补镜像清理） |
+| 修改 | `deploy/deploy-remote-build.sh` / `deploy/cvm-recover.sh` / `deploy/deploy-remote.sh`（治本：部署时与 api **同版本**重建 worker） |
+
+**A2-1 严格只改 `packages/shared`**：服务端执行器（A2-2）、前端投影（A2-3）未动 ⇒ 部署后 `awaiting_user` 在生产上**不会出现**（无交回路径）⇒ 无中间态风险。
+
+### 12.2 实施中发现的 3 处缺陷（规格初稿未覆盖，已修）
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| **D-R1** | 重入前置的证据键写成了**动作 kind**（`reentryReady['retry_render']`），而前置条件名是 `reset_draft_status` | 前置永远判为「未就绪」⇒ 自动修复**永不发生**（静默全交回） | 证据键改为**前置条件名**（`ctx.reentryReady[a.reentry]`）；一个前置可服务多个动作 |
+| **D-R2** | 自愈计数若沿用 A1 口径（只读**失败步**的 detail） | 修复后该步被重置为 `pending` ⇒ 计数读丢 ⇒ 上界失效 ⇒ 无限自愈；且按步计数会让「render 修 2 次 + timeline 修 1 次」放行第 5 次 | 计数口径改为**事务级 = 所有步 `repair#N` 之和**（§5.4 的次数上界本就是事务级） |
+| **D-R3** | `failDeliveryExecution` 二次失败时**覆盖** detail ⇒ 抹掉 `repair#N` | 与 A1 的 `resume#N` 同构缺陷 ⇒ 自愈计数归零 ⇒ 上界失效 ⇒ 无限自愈循环 | 改为**合并** `(?:resume\|repair)#\d+` 全部标记 |
+
+> ⭐ D-R3 是 A1 实施时同类缺陷的**再现**：A1 修了 `resume#N`，A2 引入 `repair#N` 后必须同步扩展合并正则。**教训：任何新增的「计数写在既有 detail」的场景，都必须同步审计「失败时会不会覆盖它」。**
+
+### 12.3 变异自检（`scripts/delivery-repair-mutation.py`，13/13 通过）
+
+覆盖 §6「变异自检最低集合」全部 7 项，另加 6 项：去掉 `ask_only` 分支（AC-C2）、去总时长闸（AC-C5）、去单次时长闸（AC-C21）、去指纹守卫（AC-C11）、让 `awaiting_user` 进入自动路径（AC-C17）、失败时覆盖计数（D-R3 回归锁）。
+
+⚠️ **M7 曾逃逸一次**（变异等价陷阱）：原实现里 `retry_export_writeback` 排在 `retry_timeline_create` 之前 ⇒ 「去掉 create 的 `draftNodeId` 拦截」这个变异**不会**让用例转红（create 根本轮不到首选）。
+修法**不是放宽判据**，而是 ①把 `retry_timeline_create` 调到前面（语义：先建草稿、再写回导出参数）②把 AC-C16 的断言从「不等于 create」强化为「**等于** `retry_export_writeback`」⇒ 变异随即按预期转红。
+
+⚠️ 另修脚本自身的一个缺陷：最初写成 `["node", "./node_modules/.bin/vitest", ...]` ⇒ 把 shell 包装器当 JS 执行 ⇒ **零测试执行** ⇒ 判定误报「转红了但非期望用例（实际：[]）」。改为直接执行包装器后正常。
+
+### 12.4 治本项（与 A2-1 搭车同一次部署）
+
+| 问题 | 根因 | 修法 |
+|---|---|---|
+| **CI 每次泄漏 14 个 testrepo 镜像**（2026-12-12 实测 7 次运行留 14 个 / ~212MB，与 CVM 根分区长期低于 10GB 清理线直接相关） | `deploy/test-registry-orphan-gc.sh` 的 `trap cleanup EXIT` 只删容器与 registry 数据目录，**没删镜像** | cleanup 补 `docker images \| grep 127.0.0.1:<port>/testrepo: \| docker rmi -f` |
+| **worker 永远落后 api**（实测落后 2 周、独占 1.8GB 磁盘，且跑不含 A4b/A1 的旧代码） | 三条 compose 路径都只 `up api`，而 `video-timeline-worker` 带 `profiles: ["video-timeline"]` ⇒ 不会被自动纳入 | 三条路径统一：开关为真时 `--profile video-timeline up ... video-timeline-worker`，且 **worker 与 api 共用同一 `LNKPI_API_IMAGE`** ⇒ 版本不可能漂移 |
+
+> ⚠️ 修 `deploy/**` **命中 `deploy.yml` 的 paths include** ⇒ 合并必然触发一次冷构建部署 ⇒ 这正是「与 A2-1 搭车同一次部署」的价值：两次变更一次发版。

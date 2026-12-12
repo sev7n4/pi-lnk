@@ -44,6 +44,11 @@ if [[ -d "${DEPLOY_DIR}/deploy" ]]; then
     log "using image ${LNKPI_API_IMAGE}"
     # 只起 api，避免缺 agent-runtime 镜像时整次 recover 卡住
     docker compose -f deploy/docker-compose.prod.yml up -d --no-build --force-recreate --remove-orphans api 2>/dev/null || true
+    # ⚠️ worker 必须与 api **同版本**重建（否则 recover 后 worker 仍跑旧镜像）。
+    # 与 deploy-remote-build.sh 同一口径：共用 ${LNKPI_API_IMAGE} + profile 显式启用。
+    if [[ "${VIDEO_TIMELINE_RENDER_ENABLED:-false}" == "true" ]]; then
+      docker compose -f deploy/docker-compose.prod.yml --profile video-timeline up -d --no-build --force-recreate video-timeline-worker 2>/dev/null || true
+    fi
   fi
 fi
 

@@ -99,6 +99,20 @@ log "=== Starting container ==="
 # 只起 api：pi-runtime 由 K3s 独立部署（见 docs/ops/RUNBOOK-pi-runtime-deploy.md），不在本 compose 内
 $COMPOSE up -d --no-build --force-recreate --remove-orphans api
 
+# ⚠️⚠️ 视频时间线渲染 worker 必须在**同一次部署**里一起重建。
+# 以前这里只 up api ⇒ worker 永远停在旧镜像：2026-12-12 实测落后 **2 周**
+# （独占 1.8GB 磁盘，且跑的是不含 A4b/A1 的旧代码 ⇒ 渲染行为与主干脱节）。
+# worker 与 api 共用 ${LNKPI_API_IMAGE} ⇒ 版本必然一致，不可能再漂移。
+# ⚠️ `video-timeline-worker` 在 compose 里带 `profiles: ["video-timeline"]`
+#    ⇒ 必须显式 `--profile video-timeline` 才会被纳入。
+# ⚠️ 开关关闭时**不起**（profile 默认不启动），保持既有语义。
+if [[ "${VIDEO_TIMELINE_RENDER_ENABLED:-false}" == "true" ]]; then
+  log "=== Starting video-timeline worker (${LNKPI_API_IMAGE}) ==="
+  $COMPOSE --profile video-timeline up -d --no-build --force-recreate video-timeline-worker
+else
+  log "VIDEO_TIMELINE_RENDER_ENABLED != true ⇒ 跳过 video-timeline-worker（profile 默认不启动）"
+fi
+
 log "=== Port binding ==="
 ss -tlnp | grep ':5100' || true
 docker port lnkpi-api 2>/dev/null || true

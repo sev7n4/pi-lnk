@@ -1,0 +1,513 @@
+/**
+ * A2（交付物 3）· 交付事务失败自愈阶梯 —— **纯函数层**。
+ *
+ * 规格：docs/superpowers/specs/2026-12-12-delivery-repair-ladder-design.md §5 / §6
+ *
+ * ⭐ 本层只回答四个问题，**不执行任何动作**：
+ *   1. 该不该自动修？（`repairPolicy` 语义）
+ *   2. 修哪个动作？（动作清单分类：幂等 / 新增付费 / 是否改变交付语义）
+ *   3. 还能不能修？（三重上界：次数 / 时长 / 成本）
+ *   4. 修不了的话怎么交回？（结构化交回件 + 代价标注）
+ *
+ * ⚠️ 动作的**真实执行**（重置草稿状态、真排 render、真写画布）属 A2-2 服务端执行器。
+ * 本层**不造数**：所有前置条件都要求**正向证据**（例如「草稿已重置」必须显式给出
+ * `reentryReady.reset_draft_status === true`），缺失一律按「未就绪」处理。
+ */
+import type { DeliveryExecution, DeliveryExecutionState, DeliveryExecutionStepKey, DeliveryExecutionStepStatus } from './deliveryExecution'
+import type { DeliveryPlan, DeliveryRepairPolicy } from './deliveryPlan'
+import type { ErrorCode } from './generationDiagnostics'
+
+/** 候选修复动作的种类（规格 §5.3 穷举表，新增动作必须先在 `REPAIR_ACTIONS` 登记）。 */
+export type RepairActionKind =
+	| 'retry_render'
+	| 'retry_export_writeback'
+	| 'retry_timeline_create'
+	| 'retry_trim'
+	| 'resubmit_generate'
+	| 'degrade_spec'
+	| 'degrade_content'
+
+/** 重入前置条件（动作要能重入，外部必须先把状态备好）。 */
+export type RepairReentry = 'reset_draft_status' | 'none'
+
+export interface RepairActionSpec {
+	kind: RepairActionKind
+	label: string
+	/** 幂等锚点：同一个锚点重复触发必须不产生新的副作用。 */
+	idempotencyKey: string
+	/** 幂等？否 ⇒ 只能交回用户点击。 */
+	idempotent: boolean
+	/** 是否新增付费？真 ⇒ 只能交回用户点击。 */
+	addsPayment: boolean
+	/** 是否改变交付语义（D-2 内容降级 = 真）？真 ⇒ 只能交回用户点击。 */
+	altersSemantics: boolean
+	/** 重入前置条件。 */
+	reentry: RepairReentry
+	/** 自动路径是否可执行（= 幂等 + 零付费 + 不改交付语义）。 */
+	autoEligible: boolean
+	/** 代价标注：预计耗时（交回件展示用）。 */
+	estimatedDuration: string
+	/** 代价标注：预期产物（交回件展示用）。 */
+	expectedArtifact: string
+	/** 代价标注：复用通路。 */
+	reusePath: string
+}
+
+/**
+ * ⭐ **动作清单是穷举的**（规格 §5.3 判据纪律）。
+ *
+ * 新增动作必须先在此登记并回答「幂等吗 / 新增付费吗 / 改变交付语义吗 / 重入前置是什么」——
+ * 回答不了 ⇒ 不许进自动路径。
+ */
+export const REPAIR_ACTIONS: readonly RepairActionSpec[] = Object.freeze([
+	{
+		kind: 'retry_render',
+		label: '重试渲染',
+		idempotencyKey: 'draftNodeId + renderQueued',
+		idempotent: true,
+		addsPayment: false,
+		altersSemantics: false,
+		reentry: 'reset_draft_status',
+		autoEligible: true,
+		estimatedDuration: '秒级',
+		expectedArtifact: '成片 mp4',
+		reusePath: '执行器内部',
+	},
+	{
+		kind: 'retry_timeline_create',
+		label: '重试创建时间线草稿',
+		idempotencyKey: 'draftNodeId 存在性',
+		idempotent: true,
+		addsPayment: false,
+		altersSemantics: false,
+		reentry: 'none',
+		autoEligible: true,
+		estimatedDuration: '秒级',
+		expectedArtifact: '时间线草稿节点',
+		reusePath: '执行器内部',
+	},
+	{
+		kind: 'retry_export_writeback',
+		label: '重试导出参数写回',
+		idempotencyKey: 'planDigest + 同参数 edit',
+		idempotent: true,
+		addsPayment: false,
+		altersSemantics: false,
+		reentry: 'none',
+		autoEligible: true,
+		estimatedDuration: '秒级',
+		expectedArtifact: '导出参数已写回草稿节点',
+		reusePath: '执行器内部',
+	},
+	{
+		kind: 'retry_trim',
+		label: '重试裁剪',
+		idempotencyKey: '同参数 edit',
+		idempotent: true,
+		addsPayment: false,
+		altersSemantics: false,
+		reentry: 'none',
+		autoEligible: true,
+		estimatedDuration: '秒级',
+		expectedArtifact: '裁剪后的时间线',
+		reusePath: '执行器内部',
+	},
+	{
+		kind: 'resubmit_generate',
+		label: '重试生成',
+		idempotencyKey: '（无：付费动作不可自动）',
+		idempotent: false,
+		addsPayment: true,
+		altersSemantics: false,
+		reentry: 'none',
+		autoEligible: false,
+		estimatedDuration: '分钟级',
+		expectedArtifact: '重新生成并续跑全链',
+		reusePath: '既有 retryNodeGeneration',
+	},
+	{
+		kind: 'degrade_spec',
+		label: '规格降级（分辨率 / 码率 / 音量）',
+		idempotencyKey: 'planDigest + export',
+		idempotent: true,
+		addsPayment: false,
+		altersSemantics: false,
+		reentry: 'none',
+		autoEligible: true,
+		estimatedDuration: '秒级',
+		expectedArtifact: '降级成片（带降级标注）',
+		reusePath: '执行器内部',
+	},
+	{
+		kind: 'degrade_content',
+		label: '按已有素材降级出片',
+		idempotencyKey: 'planDigest + 降级集合',
+		idempotent: true,
+		addsPayment: false,
+		altersSemantics: true,
+		reentry: 'none',
+		autoEligible: false,
+		estimatedDuration: '秒级',
+		expectedArtifact: '降级成片（内容有缺口，带降级标注）',
+		reusePath: '执行器内部',
+	},
+])
+
+/** 三重上界（规格 §5.4）。次数与 A1 的 `resume#N` **互不计数**。 */
+export const REPAIR_MAX_COUNT = 3
+export const REPAIR_MAX_TOTAL_MS = 10 * 60 * 1000
+export const REPAIR_MAX_SINGLE_MS = 3 * 60 * 1000
+
+/** 自愈计数前缀（写在既有 `detail` 字段 ⇒ 零新字段）。 */
+const REPAIR_COUNT_PREFIX = 'repair#'
+
+/**
+ * 自愈重试次数（**事务级**：所有步的 `repair#N` 之和）。
+ *
+ * ⚠️ 为什么是「所有步之和」而不是「只读失败步」：
+ * 次数上界是**事务级**的（§5.4「自动重试次数 < 3」）——
+ * render 修过 2 次后失败转 timeline 步，timeline 的第 1 次自愈应当是**第 3 次**，
+ * 若按步各自计数就会放行第 4、5 次 ⇒ 上界失效。
+ * 且修复后该步已重置为 `pending`（不再是 failed）⇒ 只读失败步会把计数读丢。
+ *
+ * ⚠️ 只认 `repair#` 前缀 ⇒ A1 的 `resume#N` 绝不会被算进来（AC-C10）。
+ */
+export function deliveryRepairCount(exec: DeliveryExecution): number {
+	let total = 0
+	for (const step of exec.steps) {
+		const detail = step.detail
+		if (!detail) continue
+		const re = new RegExp(`${REPAIR_COUNT_PREFIX}(\\d+)`, 'g')
+		let m: RegExpExecArray | null
+		while ((m = re.exec(detail)) !== null) {
+			const n = Number.parseInt(m[1]!, 10)
+			if (Number.isInteger(n) && n >= 0) total += n
+		}
+	}
+	return total
+}
+
+/**
+ * 事务是否仍受管辖（活跃集合）。
+ *
+ * ⭐ `awaiting_user` **必须**留在活跃集合：交回后事务若被摘除，
+ * 用户选完没人推进 ⇒ 交回形同虚设（AC-C18）。
+ */
+export function isActiveDeliveryExecution(exec: DeliveryExecution): boolean {
+	return exec.state === 'running' || exec.state === 'needs_repair' || exec.state === 'awaiting_user'
+}
+
+/** 某一步对应的「重试类」候选动作（降级动作不在此列，它们不重试该步）。 */
+export function repairActionsForStep(stepKey: DeliveryExecutionStepKey): RepairActionSpec[] {
+	switch (stepKey) {
+		case 'generate':
+			return REPAIR_ACTIONS.filter((a) => a.kind === 'resubmit_generate')
+		case 'timeline':
+			return REPAIR_ACTIONS.filter((a) => a.kind === 'retry_timeline_create' || a.kind === 'retry_export_writeback')
+		case 'trim':
+			return REPAIR_ACTIONS.filter((a) => a.kind === 'retry_trim')
+		case 'render':
+			return REPAIR_ACTIONS.filter((a) => a.kind === 'retry_render')
+		default:
+			return []
+	}
+}
+
+/** 交回件里的单个修复项（必带代价标注）。 */
+export interface RepairOption {
+	kind: RepairActionKind
+	label: string
+	/** 是否新增付费（用户点之前必须知道要花多少）。 */
+	addsPayment: boolean
+	/** 预计耗时。 */
+	estimatedDuration: string
+	/** 预期产物。 */
+	expectedArtifact: string
+	/** 复用通路（执行器内部 / 既有 retryNodeGeneration）。 */
+	reusePath: string
+}
+
+/** 已自动尝试的事实（用户在交回前就发生过自动重试，必须知情）。 */
+export interface AutoTriedFact {
+	action: RepairActionKind
+	attempt: number
+	result: 'failed' | 'succeeded'
+}
+
+/** 结构化交回件（规格 §5.5 契约）。 */
+export interface RepairHandoff {
+	stepKey: DeliveryExecutionStepKey
+	stepStatus: DeliveryExecutionStepStatus
+	failureReason: string
+	errorCode: ErrorCode
+	/** 不得为空（空交回 ⇒ 用户无从下手）。 */
+	repairOptions: RepairOption[]
+	autoTried: AutoTriedFact[]
+	degradedArtifact?: { note: string }
+}
+
+export interface BuildRepairHandoffInput {
+	stepKey: DeliveryExecutionStepKey
+	stepStatus: DeliveryExecutionStepStatus
+	failureReason: string
+	errorCode: ErrorCode
+	repairOptions: RepairOption[]
+	autoTried: AutoTriedFact[]
+	degradedArtifact?: { note: string }
+}
+
+export function buildRepairHandoff(input: BuildRepairHandoffInput): RepairHandoff {
+	return {
+		stepKey: input.stepKey,
+		stepStatus: input.stepStatus,
+		failureReason: input.failureReason,
+		errorCode: input.errorCode,
+		repairOptions: input.repairOptions.slice(),
+		autoTried: input.autoTried.slice(),
+		...(input.degradedArtifact ? { degradedArtifact: input.degradedArtifact } : {}),
+	}
+}
+
+/** 为失败步构造用户可选修复项（规格 §5.6）。 */
+export function buildRepairOptions(
+	stepKey: DeliveryExecutionStepKey,
+	input: { fallbackMaterialAvailable: boolean },
+): RepairOption[] {
+	const options: RepairOption[] = []
+	if (stepKey !== 'generate') {
+		const retryRender = REPAIR_ACTIONS.find((a) => a.kind === 'retry_render')!
+		options.push({
+			kind: retryRender.kind,
+			label: retryRender.label,
+			addsPayment: retryRender.addsPayment,
+			estimatedDuration: retryRender.estimatedDuration,
+			expectedArtifact: retryRender.expectedArtifact,
+			reusePath: retryRender.reusePath,
+		})
+		if (input.fallbackMaterialAvailable) {
+			const degradeContent = REPAIR_ACTIONS.find((a) => a.kind === 'degrade_content')!
+			options.push({
+				kind: degradeContent.kind,
+				label: degradeContent.label,
+				addsPayment: degradeContent.addsPayment,
+				estimatedDuration: degradeContent.estimatedDuration,
+				expectedArtifact: degradeContent.expectedArtifact,
+				reusePath: degradeContent.reusePath,
+			})
+		}
+	}
+	const resubmit = REPAIR_ACTIONS.find((a) => a.kind === 'resubmit_generate')!
+	options.push({
+		kind: resubmit.kind,
+		label: resubmit.label,
+		addsPayment: resubmit.addsPayment,
+		estimatedDuration: resubmit.estimatedDuration,
+		expectedArtifact: resubmit.expectedArtifact,
+		reusePath: resubmit.reusePath,
+	})
+	return options
+}
+
+/** 判定上下文（所有事实由调用方提供，本层不读环境、不造数）。 */
+export interface RepairContext {
+	exec: DeliveryExecution
+	plan: DeliveryPlan
+	policy: DeliveryRepairPolicy
+	/** 当前计划指纹（与 `exec.planDigest` 不符 ⇒ 不得用旧计划执行）。 */
+	currentPlanDigest: string
+	/** 当前时间（ISO）——用于单次时长闸，禁真实等待。 */
+	now: string
+	/** 本事务累计自动修复时长（毫秒）。 */
+	autoElapsedMs: number
+	/** 本次自动动作的开始时间（毫秒闸）。 */
+	singleActionStartedAt?: string
+	/** 该步已有动作在跑（单飞锁）。 */
+	stepInFlight: boolean
+	/** render 是否已排队（幂等防重读侧锚点）。 */
+	renderQueued: boolean
+	/** 是否已有可用素材（D-2 内容降级可用性）。 */
+	fallbackMaterialAvailable: boolean
+	/** 可降的输出参数（D-1 规格降级）。 */
+	degradableSpec?: { resolution?: string; note?: string } | null
+	/** 重入前置的**正向证据**（缺失 ⇒ 未就绪）。键 = 前置条件名。 */
+	reentryReady?: Partial<Record<RepairReentry, boolean>>
+	/** 已落库的草稿节点 id。 */
+	draftNodeId?: string
+	failureReason?: string
+	errorCode?: ErrorCode
+	autoTried?: AutoTriedFact[]
+}
+
+export type RepairDecision =
+	| { kind: 'repair'; action: RepairActionSpec; stepKey: DeliveryExecutionStepKey; reason: string }
+	| { kind: 'degrade'; action: RepairActionSpec; stepKey: DeliveryExecutionStepKey; degradedArtifact: { note: string }; reason: string }
+	| { kind: 'handoff'; handoff: RepairHandoff; reason: string }
+	| { kind: 'noop'; reason: string }
+
+function parseMs(iso: string): number {
+	const t = Date.parse(iso)
+	return Number.isFinite(t) ? t : Number.NaN
+}
+
+/**
+ * ⭐ 自愈判定（规格 §5.1 状态机 + §5.4 三重上界的可执行形式）。
+ *
+ * 判定顺序**不可倒置**（验收按图 1 逐条核对）：
+ * 状态 → 指纹 → 失败步 → 策略 → 上界 → 单飞 → 动作 → 降级 → 交回。
+ */
+export function decideRepair(ctx: RepairContext): RepairDecision {
+	// 1) 只有 needs_repair 事务才需要自愈。
+	//    ⚠️ `awaiting_user` 也走这里 ⇒ 交回后不空转、不消耗计数（AC-C17）。
+	if (ctx.exec.state !== 'needs_repair') {
+		return { kind: 'noop', reason: 'state_not_needs_repair' }
+	}
+	// 2) 计划指纹不符 ⇒ 不得用旧计划执行（AC-C11）。
+	if (ctx.exec.planDigest !== ctx.currentPlanDigest) {
+		return { kind: 'noop', reason: 'plan_changed' }
+	}
+	// 3) 找失败步。
+	const failedStep = ctx.exec.steps.find((s) => s.status === 'failed')
+	if (!failedStep) {
+		return { kind: 'noop', reason: 'no_failed_step' }
+	}
+	const stepKey = failedStep.key
+
+	// 4) ask_only ⇒ 任何失败直接交回（AC-C2）。
+	if (ctx.policy === 'ask_only') {
+		return handoffDecision(ctx, stepKey, 'policy_ask_only')
+	}
+
+	// 5) 三重上界（任一条触发 ⇒ 停止自动路径并交回）。
+	if (deliveryRepairCount(ctx.exec) >= REPAIR_MAX_COUNT) {
+		return handoffDecision(ctx, stepKey, 'repair_count_exhausted')
+	}
+	if (ctx.autoElapsedMs >= REPAIR_MAX_TOTAL_MS) {
+		return handoffDecision(ctx, stepKey, 'repair_time_exhausted')
+	}
+	if (ctx.singleActionStartedAt) {
+		const started = parseMs(ctx.singleActionStartedAt)
+		const now = parseMs(ctx.now)
+		if (Number.isFinite(started) && Number.isFinite(now) && now - started >= REPAIR_MAX_SINGLE_MS) {
+			return handoffDecision(ctx, stepKey, 'single_action_timeout')
+		}
+	}
+
+	// 6) 单飞锁：同一 step 不得并发动作（AC-C12）。
+	if (ctx.stepInFlight) {
+		return { kind: 'noop', reason: 'step_in_flight' }
+	}
+
+	// 7) 选自动动作。
+	const candidates = repairActionsForStep(stepKey).filter((a) => a.autoEligible)
+	const ready = candidates.filter((a) => {
+		// 7a) 重入前置必须已完成（正向证据；缺失 ⇒ 未就绪 ⇒ 不许重试，AC-C15）。
+		// ⚠️ 键是**前置条件**（`a.reentry`）而非动作 kind —— 一个前置可能服务于多个动作。
+		if (a.reentry !== 'none' && ctx.reentryReady?.[a.reentry] !== true) return false
+		// 7b) render 幂等防重：已排队 ⇒ 不重复排（AC-C13）。
+		if (a.kind === 'retry_render' && ctx.renderQueued) return false
+		// 7c) timeline 条件幂等：草稿已落库 ⇒ 不得再创建（AC-C16）。
+		if (a.kind === 'retry_timeline_create' && ctx.draftNodeId) return false
+		// 7d) 反之：草稿未落库 ⇒ 无从写回，只能创建。
+		if (a.kind === 'retry_export_writeback' && !ctx.draftNodeId) return false
+		return true
+	})
+
+	if (ready.length > 0) {
+		return { kind: 'repair', action: ready[0]!, stepKey, reason: 'auto_repair' }
+	}
+
+	// 8) 降级：D-1 规格降级可自动（不改变交付语义）；D-2 内容降级**永不自动**（AC-C20）。
+	if (ctx.degradableSpec && ctx.degradableSpec.note) {
+		const spec = REPAIR_ACTIONS.find((a) => a.kind === 'degrade_spec')!
+		return {
+			kind: 'degrade',
+			action: spec,
+			stepKey,
+			degradedArtifact: { note: ctx.degradableSpec.note },
+			reason: 'degrade_spec',
+		}
+	}
+
+	// 9) 交回是**唯一出口**。
+	return handoffDecision(ctx, stepKey, 'no_auto_action_available')
+}
+
+function handoffDecision(ctx: RepairContext, stepKey: DeliveryExecutionStepKey, reason: string): RepairDecision {
+	const failedStep = ctx.exec.steps.find((s) => s.status === 'failed')
+	const options = buildRepairOptions(stepKey, { fallbackMaterialAvailable: ctx.fallbackMaterialAvailable })
+	const handoff = buildRepairHandoff({
+		stepKey,
+		stepStatus: failedStep?.status ?? 'failed',
+		failureReason: ctx.failureReason ?? failedStep?.detail ?? '步骤执行失败',
+		errorCode: ctx.errorCode ?? 'unknown',
+		repairOptions: options,
+		autoTried: ctx.autoTried ?? [],
+	})
+	return { kind: 'handoff', handoff, reason }
+}
+
+/**
+ * ⭐⭐ **自愈恢复转移：本模块唯一打破步骤单调性的入口**（规格 §5.7）。
+ *
+ * ⚠️⚠️ **不复用 A1 的 `resumeDeliveryExecution`**：
+ * A1 的入口语义是「外部原因消除 ⇒ **零动作**续跑」，已被生产真机验证；
+ * A2 的入口是「内部主动发起修复动作」，守卫语义完全不同 ⇒ 必须独立入口，
+ * 否则任一侧改动都可能破坏另一侧的已验证行为（变更面最小原则）。
+ *
+ * ⭐ 守卫（全部在此函数内，不散落）：
+ * 1. 事务必须处于 `needs_repair`（幂等）；
+ * 2. 目标步必须存在且当前为 `failed`（不打回已完成）；
+ * 3. 次数上界由**调用方的判定层**保证（`decideRepair`），此处只负责计数与状态转移。
+ *
+ * ⭐ 恢复后该步重置为 `pending`（不是 `running`）：
+ * 由既有 `decideRunnerStep` 重新判定，避免误派发。
+ *
+ * ⚠️ **零新字段**：自愈事实写在既有 `detail`（`repair#N` 前缀），
+ * 且**保留** A1 的 `resume#N` ⇒ 两个计数互不污染（AC-C10）。
+ */
+export function repairDeliveryExecution(
+	exec: DeliveryExecution,
+	key: DeliveryExecutionStepKey,
+	now?: string,
+): DeliveryExecution {
+	if (exec.state !== 'needs_repair') return exec
+	const idx = exec.steps.findIndex((s) => s.key === key)
+	if (idx < 0) return exec
+	const current = exec.steps[idx]
+	if (current.status !== 'failed') return exec
+
+	const stamp = now ?? exec.updatedAt
+	const steps = exec.steps.slice()
+	const priorDetail = current.detail ?? ''
+	const prevMatch = new RegExp(`${REPAIR_COUNT_PREFIX}(\\d+)`).exec(priorDetail)
+	const count = (prevMatch ? Number.parseInt(prevMatch[1], 10) : 0) + 1
+	// ⚠️ 保留既有 detail（含 A1 的 `resume#N`），只替换/追加 `repair#N`。
+	const reason = priorDetail.includes(REPAIR_COUNT_PREFIX)
+		? priorDetail.replace(new RegExp(`${REPAIR_COUNT_PREFIX}\\d+`), `${REPAIR_COUNT_PREFIX}${count}`)
+		: `${priorDetail ? `${priorDetail} ` : ''}${REPAIR_COUNT_PREFIX}${count}`
+	steps[idx] = { key, status: 'pending', detail: reason }
+	return { ...exec, state: 'running', steps, updatedAt: stamp }
+}
+
+/**
+ * ⭐ **交回转移**：`needs_repair → awaiting_user`（规格 §5.5，状态迁移）。
+ *
+ * ⚠️ 为什么必须有这个转移：留在 `needs_repair` ⇒ tick 每 5 秒把它当「待自动修复」
+ * 再跑一轮 ⇒ 空转 + 白耗重试计数 + 提前触上界 ⇒ 交回形同虚设。
+ */
+export function handoffDeliveryExecution(
+	exec: DeliveryExecution,
+	key: DeliveryExecutionStepKey,
+	detail?: string,
+	now?: string,
+): DeliveryExecution {
+	if (exec.state !== 'needs_repair') return exec
+	const idx = exec.steps.findIndex((s) => s.key === key)
+	if (idx < 0) return exec
+	const steps = exec.steps.slice()
+	const current = steps[idx]!
+	const priorDetail = current.detail ?? ''
+	const nextDetail = detail ? (priorDetail ? `${priorDetail} ${detail}` : detail) : priorDetail
+	steps[idx] = { key, status: current.status, ...(nextDetail ? { detail: nextDetail } : {}) }
+	return { ...exec, state: 'awaiting_user' as DeliveryExecutionState, steps, updatedAt: now ?? exec.updatedAt }
+}
