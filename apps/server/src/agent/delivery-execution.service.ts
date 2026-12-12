@@ -207,17 +207,24 @@ export class DeliveryExecutionService {
 			return { ok: false, execution: failed, error: 'plan_changed' }
 		}
 
-		let next = advanceDeliveryExecution(
-			execution,
-			input.key,
-			input.status,
-			input.detail,
-			new Date().toISOString(),
-		)
+		const now = new Date().toISOString()
+		let next: DeliveryExecution
 		if (input.status === 'failed') {
-			next = failDeliveryExecution(next, input.key, input.detail, new Date().toISOString())
-		} else if (input.status === 'done') {
-			next = completeDeliveryExecution(next, new Date().toISOString())
+			// ⭐⭐⭐ **顺序：先失败转移（合并标记）→ 再单调推进**（P0 修复，2026-12-12 生产取证）。
+			//
+			// ⚠️⚠️ **旧顺序（advance → fail）是 P0 的直接成因**：
+			//   `advanceDeliveryExecution` 整体替换了 `step.detail` ⇒ `failDeliveryExecution`
+			//   执行「标记合并」时，旧标记（`resume#N` / `repair#N` / `repairAt=`）**已被丢弃**
+			//   ⇒ 合了个空 ⇒ `deliveryRepairCount` 恒 0 ⇒ 三重上界永不触发
+			//   ⇒ 生产实证：事务无限 `running ↔ needs_repair` 震荡，永不交回。
+			// ⇒ 现在：失败转移**先**做（把旧标记合并进新 detail），单调推进只改 status。
+			//   `failDeliveryExecution` 已经把该步置为 `failed` ⇒ 后续单调推进是幂等 no-op。
+			next = failDeliveryExecution(execution, input.key, input.detail, now)
+		} else {
+			next = advanceDeliveryExecution(execution, input.key, input.status, input.detail, now)
+			if (input.status === 'done') {
+				next = completeDeliveryExecution(next, now)
+			}
 		}
 
 		await this.writeExecution(input.sessionId, input.nodeId, next)

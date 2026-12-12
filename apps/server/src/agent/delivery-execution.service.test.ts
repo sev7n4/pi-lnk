@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DeliveryExecutionService } from './delivery-execution.service'
-import { DELIVERY_PLAN_VERSION, deliveryPlanDigest, type DeliveryPlan } from '@lnkpi/shared'
+import { DELIVERY_PLAN_VERSION, deliveryPlanDigest, deliveryRepairCount, type DeliveryExecution, type DeliveryPlan } from '@lnkpi/shared'
 
 /**
  * 交付执行事务（Nest 侧）· 验收锁
@@ -307,5 +307,94 @@ describe('DeliveryExecutionService · 进度投影（AC-B7）', () => {
 		expect(res.ok).toBe(true)
 		const exec = state.nodes.find((n) => n.id === 'v1')?.data.deliveryExecution as { state: string }
 		expect(exec.state).toBe('running')
+	})
+})
+
+/**
+ * ⭐⭐⭐ **P0 回归锁：自愈计数标记在「服务真实组合路径」上存活**（2026-12-12 生产取证）。
+ *
+ * 生产实证（`scripts/prod-delivery-repair-probe.mjs` 真机取证）：
+ *   事务在 `running ↔ needs_repair` 之间**无限震荡**（3 分钟内 22 轮），
+ *   `repair#` 恒为 1、`repairAt=` 每次被刷新 ⇒ 三重上界全部失效 ⇒ 交回永不发生。
+ *
+ * ⚠️⚠️ **本判据为什么必须落在服务层**（而不是 shared 纯函数层）：
+ *   缺陷在**调用方的两段组合**（`advance(failed)` = advance + fail）里，
+ *   纯函数各自单测都是绿的 ⇒ 只测纯函数 = 假绿（与 S-12「import≠调用」同型）。
+ *   ⇒ 这里**直接调服务的 advance/repair**，复刻生产真实序列。
+ */
+describe('P0 · 自愈计数标记在服务真实路径上存活（advance(failed) → repair）', () => {
+	it('三轮失败后仍读得出 repair#3 与 repairAt=（否则次数/时长上界失效 ⇒ 无限重试）', async () => {
+		const { service, state } = fakeDeps([withPlan()])
+		const started = await service.start({ sessionId: 's1', userId: 'u1', nodeId: 'v1' })
+		expect(started.ok).toBe(true)
+
+		for (let round = 1; round <= 3; round++) {
+			const failed = await service.advance({
+				sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline', status: 'failed', detail: 'unknown_node:X',
+			})
+			expect(failed.ok).toBe(true)
+			const repaired = await service.repair({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline' })
+			expect(repaired.ok, `第 ${round} 轮修复必须成功`).toBe(true)
+		}
+
+		// 第四次失败：此刻 detail 必须仍带着前 3 轮的计数与起点
+		await service.advance({
+			sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline', status: 'failed', detail: 'unknown_node:X',
+		})
+		const exec = state.nodes.find((n) => n.id === 'v1')?.data.deliveryExecution as DeliveryExecution
+		const detail = exec.steps.find((s) => s.key === 'timeline')?.detail ?? ''
+		expect(detail, 'repair#N 必须逐轮累积到 3').toContain('repair#3')
+		expect(detail, '自动修复起点必须保留').toContain('repairAt=')
+		expect(detail, '失败原因必须保留').toContain('unknown_node:X')
+		expect(deliveryRepairCount(exec), '事务级计数必须为 3').toBe(3)
+	})
+
+	it('repairAt= 起点只写一次（起点被刷新 ⇒ 总时长上界永不触发）', async () => {		const { service, state } = fakeDeps([withPlan()])
+		await service.start({ sessionId: 's1', userId: 'u1', nodeId: 'v1' })
+		await service.advance({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline', status: 'failed', detail: 'unknown_node:X' })
+		await service.repair({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline' })
+		const first = (state.nodes.find((n) => n.id === 'v1')?.data.deliveryExecution as DeliveryExecution)
+			.steps.find((s) => s.key === 'timeline')?.detail ?? ''
+
+		await service.advance({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline', status: 'failed', detail: 'unknown_node:X' })
+		await service.repair({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline' })
+		const second = (state.nodes.find((n) => n.id === 'v1')?.data.deliveryExecution as DeliveryExecution)
+			.steps.find((s) => s.key === 'timeline')?.detail ?? ''
+
+		const stampOf = (d: string) => /repairAt=(\S+)/.exec(d)?.[1] ?? null
+		expect(stampOf(first)).not.toBeNull()
+		expect(stampOf(second), '起点不得被刷新').toBe(stampOf(first))
+	})
+})
+
+/**
+ * ⭐ **跨步计数判据**（M1 专用变异自检锚点，2026-12-12 生产取证）。
+ *
+ * 规格 §5.4：「自动重试次数是**事务级**的（所有步的 `repair#N` 之和）」——
+ * ⭐ 规格原文示例：「render 修过 2 次后失败转 timeline 步，timeline 的第 1 次自愈应当是**第 3 次**」。
+ *
+ * ⚠️⚠️ **为什么这条必须存在**：若「单调推进」把**已完成步**上的 `repair#N` 一起抹掉，
+ *   事务级计数就会**跨步丢失** ⇒ 后续步的修复次数被少算 ⇒ **上界被突破**
+ *   （规格要的第 3 次，实际放行了第 5 次）⇒ 仍然是无界重试。
+ *   ⇒ 判据必须跨步（先在 render 步积累计数并完成，再在 timeline 步失败并读事务级计数）。
+ */
+describe('P0 · 跨步计数：已完成步上的 repair#N 必须留存（否则事务级上界被突破）', () => {
+	it('render 步修 2 次后完成，timeline 步再失败时事务级计数仍为 2', async () => {
+		const { service, state } = fakeDeps([withPlan()])
+		await service.start({ sessionId: 's1', userId: 'u1', nodeId: 'v1' })
+
+		for (let round = 1; round <= 2; round++) {
+			await service.advance({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'render', status: 'failed', detail: '渲染失败' })
+			const repaired = await service.repair({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'render' })
+			expect(repaired.ok).toBe(true)
+		}
+		// render 步修复成功 ⇒ 事务推进到完成该步
+		const done = await service.advance({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'render', status: 'done' })
+		expect(done.ok).toBe(true)
+
+		// timeline 步失败：事务级计数必须**包含** render 步那 2 次
+		await service.advance({ sessionId: 's1', userId: 'u1', nodeId: 'v1', key: 'timeline', status: 'failed', detail: 'unknown_node:X' })
+		const exec = state.nodes.find((n) => n.id === 'v1')?.data.deliveryExecution as DeliveryExecution
+		expect(deliveryRepairCount(exec), '已完成步上的计数必须留存').toBe(2)
 	})
 })

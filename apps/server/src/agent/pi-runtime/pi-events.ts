@@ -729,7 +729,11 @@ export function deliveryExecutionTaskEvents(execution: {
 					...(DELIVERY_EXECUTION_ACTIVE_FORMS[s.key]
 						? { activeForm: DELIVERY_EXECUTION_ACTIVE_FORMS[s.key] }
 						: {}),
-					...(s.detail ? { errorHint: s.detail } : {}),
+					// ⭐ **errorHint 只对失败步下发**（P0 修复的配套，2026-12-12 生产取证）：
+					//   `step.detail` 现在会**保留**自愈计数标记（`repair#N` / `repairAt=`），
+					//   这些标记对「已完成的步」是历史事实而非错误提示
+					//   ⇒ 无条件下发会让前端把「已完成」的任务显示成带错误提示（用户误判）。
+					...(s.status === "failed" && s.detail ? { errorHint: s.detail } : {}),
 				})),
 			},
 		},

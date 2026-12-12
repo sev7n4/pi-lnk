@@ -268,43 +268,57 @@ export function buildRepairHandoff(input: BuildRepairHandoffInput): RepairHandof
 	}
 }
 
-/** 为失败步构造用户可选修复项（规格 §5.6）。 */
+/** 动作规格 ⇒ 交回选项（逐字段搬运，不二次加工）。 */
+function toRepairOption(action: RepairActionSpec): RepairOption {
+	return {
+		kind: action.kind,
+		label: action.label,
+		addsPayment: action.addsPayment,
+		estimatedDuration: action.estimatedDuration,
+		expectedArtifact: action.expectedArtifact,
+		reusePath: action.reusePath,
+	}
+}
+
+/**
+ * 为失败步构造用户可选修复项（规格 §5.6）。
+ *
+ * ⭐⭐ **S-15 修复（2026-12-12 生产取证）：选项必须与失败步对齐**。
+ *
+ * ⚠️⚠️ **旧实现的缺陷**：对**所有**非 generate 步都塞 `retry_render`（+ 可选 degrade_content），
+ *   而**执行器真能做的动作**是按步分化的（`repairActionsForStep`）：
+ *   timeline → `retry_timeline_create` / `retry_export_writeback`；trim → `retry_trim`；
+ *   render → `retry_render`；generate → `resubmit_generate`。
+ *   ⇒ 旧实现会让「timeline 失败」的交回卡片给出「重试渲染」——**选项与可执行动作错配**
+ *   ⇒ 用户点了没反应（正是 A2-3 要消灭的「悬挂」形态）。
+ *
+ * ⭐ **口径纪律**：本步候选**取自 `repairActionsForStep(stepKey)`**——与自动路径
+ *   （`decideRepair` 第 7 步）**同一份动作清单** ⇒ 卡片上的每个选项 = 执行器真能做的事。
+ *
+ * ⭐ **跨步选项**（与本步无关，故单列）：
+ *   - `degrade_content`（D-2 按已有素材降级出片）：改变交付语义 ⇒ 只能交回用户点选；
+ *     仅当画布上存在其它可用素材时才有意义（`fallbackMaterialAvailable`）。
+ *   - `resubmit_generate`（重试生成）：**新增付费** ⇒ 自动路径永不执行；
+ *     人工点选时由**既有** `retryNodeGeneration` 通路兑现（禁新建重试通路）。
+ */
 export function buildRepairOptions(
 	stepKey: DeliveryExecutionStepKey,
 	input: { fallbackMaterialAvailable: boolean },
 ): RepairOption[] {
 	const options: RepairOption[] = []
-	if (stepKey !== 'generate') {
-		const retryRender = REPAIR_ACTIONS.find((a) => a.kind === 'retry_render')!
-		options.push({
-			kind: retryRender.kind,
-			label: retryRender.label,
-			addsPayment: retryRender.addsPayment,
-			estimatedDuration: retryRender.estimatedDuration,
-			expectedArtifact: retryRender.expectedArtifact,
-			reusePath: retryRender.reusePath,
-		})
-		if (input.fallbackMaterialAvailable) {
-			const degradeContent = REPAIR_ACTIONS.find((a) => a.kind === 'degrade_content')!
-			options.push({
-				kind: degradeContent.kind,
-				label: degradeContent.label,
-				addsPayment: degradeContent.addsPayment,
-				estimatedDuration: degradeContent.estimatedDuration,
-				expectedArtifact: degradeContent.expectedArtifact,
-				reusePath: degradeContent.reusePath,
-			})
-		}
+	// ① 本步的真实候选（付费项单独在 ③ 统一追加 —— 它的语义是跨步的「重跑全链」）
+	for (const action of repairActionsForStep(stepKey)) {
+		if (action.kind === 'resubmit_generate') continue
+		options.push(toRepairOption(action))
 	}
+	// ② D-2 内容降级（跨步）：只在真有可用素材时出现
+	if (input.fallbackMaterialAvailable) {
+		const degradeContent = REPAIR_ACTIONS.find((a) => a.kind === 'degrade_content')!
+		options.push(toRepairOption(degradeContent))
+	}
+	// ③ 付费项：重试生成（跨步）
 	const resubmit = REPAIR_ACTIONS.find((a) => a.kind === 'resubmit_generate')!
-	options.push({
-		kind: resubmit.kind,
-		label: resubmit.label,
-		addsPayment: resubmit.addsPayment,
-		estimatedDuration: resubmit.estimatedDuration,
-		expectedArtifact: resubmit.expectedArtifact,
-		reusePath: resubmit.reusePath,
-	})
+	options.push(toRepairOption(resubmit))
 	return options
 }
 
