@@ -333,7 +333,11 @@ if (stepStatus === "failed") return executionState === "needs_repair" ? "needs_u
 | `executionTraceReducer.ts:481-483` | `running|retrying` ⇒ 标签「（重试中）」✔ |
 | `agentCanvasOutputs.ts:53-54` | `case 'retrying': return 'running'` ✔ |
 
-⚠️ **服务端目前无任何 `retrying` 产出方**（provider 里的 `retrying` 只是日志文本，不是 task status）⇒ **该值有完整的消费链、无生产者** ⇒ 正好由本单补上，无语义冲突。
+⚠️ **`retrying` 是「已声明但从不产出」的值**（全链路核实）：
+- **服务端无任何 `retrying` 产出方** —— `packages/agent/src/tools/*-provider.ts` 里的 `retrying` 只是**日志文本**（`"... retrying in ${delayMs}ms"`），不是 task status；
+- **前端亦无任何地方主动 SET `retrying`** —— 只在词表（`agentTaskProgress.ts:4`）与白名单（`:50`）里**声明**，其余全是**消费**分支。
+
+⇒ 该值**有完整的消费链、无任何生产者** ⇒ 正好由本单补上 ⇒ **无生产者冲突、无语义混淆、不与任何既有场景抢用**。
 
 ⭐ **额外收益（范围缩减）**：
 1. **AC-C23 由本单单端满足**（服务端产出 `retrying`，前端已有消费链）⇒ A2-3 剩下的只是「**修复项卡片**（交回选项 UI）」，**进度展示部分已被 `retrying` 覆盖**。
