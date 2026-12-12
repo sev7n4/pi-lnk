@@ -3,10 +3,21 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# ⚠️ 与 deploy-remote-build.sh 同口径：worker 的启停开关在 .env 里。
+#    放在变量校验**之前** source ⇒ .env 不会覆盖脚本要求的 IMAGE_TAG/TCR_*（.env 里也没有这些键）。
+if [[ -f .env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .env
+  set +a
+fi
 IMAGE_TAG="${IMAGE_TAG:?set IMAGE_TAG to git commit sha}"
 TCR_REGISTRY="${TCR_REGISTRY:?set TCR_REGISTRY e.g. ccr.ccs.tencentyun.com}"
 TCR_NAMESPACE="${TCR_NAMESPACE:?set TCR_NAMESPACE e.g. lnkpi}"
 IMAGE_REPO="${TCR_REGISTRY}/${TCR_NAMESPACE}/lnkpi-api"
+# ⚠️ worker 与 api 必须用**同一个镜像**（compose 里 worker 的 image 取 ${LNKPI_API_IMAGE}）
+#    ⇒ 否则 worker 会退回默认的 `lnkpi-api:local`（不存在）而启动失败。
+export LNKPI_API_IMAGE="${IMAGE_REPO}:${IMAGE_TAG}"
 
 COMPOSE="docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.prod.images.yml"
 
@@ -32,6 +43,18 @@ done
 
 # 只起 api；agent-runtime 不走 TCR 自动部署
 TCR_REGISTRY="$TCR_REGISTRY" TCR_NAMESPACE="$TCR_NAMESPACE" IMAGE_TAG="$IMAGE_TAG" $COMPOSE up -d --no-build api
+
+# ⚠️⚠️ 视频时间线渲染 worker 必须与 api **同一次部署**里一起重建。
+# 以前这里只 up api ⇒ worker 永远停在旧镜像（2026-12-12 实测落后 2 周、
+# 独占 1.8GB 磁盘，且跑的是不含 A4b/A1 的旧代码）。
+# 与 deploy-remote-build.sh / cvm-recover.sh 同一口径：共用 ${LNKPI_API_IMAGE} + profile 显式启用。
+if [[ "${VIDEO_TIMELINE_RENDER_ENABLED:-false}" == "true" ]]; then
+  echo "=== Starting video-timeline worker (${LNKPI_API_IMAGE}) ==="
+  TCR_REGISTRY="$TCR_REGISTRY" TCR_NAMESPACE="$TCR_NAMESPACE" IMAGE_TAG="$IMAGE_TAG" \
+    $COMPOSE --profile video-timeline up -d --no-build --force-recreate video-timeline-worker
+else
+  echo "VIDEO_TIMELINE_RENDER_ENABLED != true ⇒ 跳过 video-timeline-worker（profile 默认不启动）"
+fi
 
 echo "等待健康检查..."
 for i in 1 2 3 4 5 6 7 8 9 10; do

@@ -19,7 +19,15 @@
 import type { DeliveryPlan } from './deliveryPlan'
 
 /** 事务状态：执行中 / 已完成 / 需修复。 */
-export type DeliveryExecutionState = 'running' | 'completed' | 'needs_repair'
+/**
+ * 事务状态。
+ *
+ * ⭐ `awaiting_user`（A2 / 交付物 3，2026-12-12 拍板 D-c1）：**交回待用户**态。
+ * 交回时事务必须离开 `needs_repair` ⇒ 否则 tick 每 5 秒把它当「待自动修复」
+ * 再跑一轮 ⇒ 空转 + 白耗重试计数 + 提前触上界 ⇒ 交回形同虚设。
+ * 该态**仍属活跃集合**（`isActiveDeliveryExecution`）⇒ 用户选完后同一 tick 继续推进。
+ */
+export type DeliveryExecutionState = 'running' | 'completed' | 'needs_repair' | 'awaiting_user'
 
 /** 事务步骤键。 */
 export type DeliveryExecutionStepKey = 'generate' | 'timeline' | 'trim' | 'render'
@@ -158,11 +166,13 @@ export function failDeliveryExecution(
 	const steps = exec.steps.slice()
 	if (idx >= 0) {
 		const previous = exec.steps[idx].detail ?? ''
-		const marker = /resume#\d+/.exec(previous)
-		const merged =
-			marker && !(detail ?? '').includes(marker[0])
-				? `${detail ?? ''} ${marker[0]}`.trim()
-				: detail
+		// ⚠️ 计数标记必须**合并**而非覆盖：
+		// 恢复计数 `resume#N`（A1）与自愈计数 `repair#N`（A2）都写在这一字段里，
+		// 若失败时被新 detail 覆盖 ⇒ 计数归零 ⇒ 上界失效 ⇒ 可能无限恢复/自愈循环。
+		const markers = previous.match(/(?:resume|repair)#\d+/g) ?? []
+		const incoming = detail ?? ''
+		const kept = markers.filter((m) => !incoming.includes(m))
+		const merged = kept.length > 0 ? [incoming, ...kept].join(' ').trim() : detail
 		const next: DeliveryExecutionStep = { key, status: 'failed' }
 		if (merged !== undefined) next.detail = merged
 		steps[idx] = next

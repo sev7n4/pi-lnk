@@ -278,7 +278,7 @@ ec=$?
 if [[ "$ec" == "0" ]] && grep -q "env:LNKPI_API_IMAGE=lnkpi-api:goodimg" "$STUB_LOG" && ! grep -q "lnkpi-api:badimg" "$STUB_LOG"; then
   pass "12 last-good 优先：回滚锚定上次成功镜像（goodimg），忽略时间更新的坏镜像（badimg）"
 else
-  fail "12 last-good 优先：回滚目标选错（exit=${ec}，见 $STUB_LOG）"
+  fail "12 last-good 优先：回滚目标选错（exit=${ec}，见 ${STUB_LOG}）"
 fi
 
 # ── 13 last-good == IMAGE_TAG（就是本次）⇒ 忽略，回退 prev_tag ────────────────
@@ -298,7 +298,7 @@ ec=$?
 if [[ "$ec" == "0" ]] && grep -q "env:LNKPI_API_IMAGE=lnkpi-api:goodimg" "$STUB_LOG"; then
   pass "13 last-good 指向本次镜像：被忽略并回退 prev_tag（goodimg）"
 else
-  fail "13 last-good 指向本次镜像：未正确回退（exit=${ec}，见 $STUB_LOG）"
+  fail "13 last-good 指向本次镜像：未正确回退（exit=${ec}，见 ${STUB_LOG}）"
 fi
 
 # ── 14 last-good 指向的镜像已不存在 ⇒ 回退 prev_tag ─────────────────────────
@@ -318,7 +318,7 @@ ec=$?
 if [[ "$ec" == "0" ]] && grep -q "env:LNKPI_API_IMAGE=lnkpi-api:goodimg" "$STUB_LOG"; then
   pass "14 last-good 镜像已不存在：回退 prev_tag（goodimg）"
 else
-  fail "14 last-good 镜像已不存在：未回退（exit=${ec}，见 $STUB_LOG）"
+  fail "14 last-good 镜像已不存在：未回退（exit=${ec}，见 ${STUB_LOG}）"
 fi
 
 # ── 15 两个候选都不可用 ⇒ 跳过（exit 2），不盲目回滚 ─────────────────────────
@@ -338,7 +338,7 @@ ec=$?
 if [[ "$ec" == "2" ]] && ! grep -q "^docker compose" "$STUB_LOG"; then
   pass "15 无可用回滚目标：exit 2 跳过且未盲目 compose up"
 else
-  fail "15 无可用回滚目标：应跳过（exit=${ec}，见 $STUB_LOG）"
+  fail "15 无可用回滚目标：应跳过（exit=${ec}，见 ${STUB_LOG}）"
 fi
 
 # ── 11 接线断言：deploy-remote-build.sh 必须真的调用回滚原语 ──────────────────

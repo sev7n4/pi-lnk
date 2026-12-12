@@ -99,6 +99,20 @@ log "=== Starting container ==="
 # 只起 api：pi-runtime 由 K3s 独立部署（见 docs/ops/RUNBOOK-pi-runtime-deploy.md），不在本 compose 内
 $COMPOSE up -d --no-build --force-recreate --remove-orphans api
 
+# ⚠️⚠️ 视频时间线渲染 worker 必须在**同一次部署**里一起重建。
+# 以前这里只 up api ⇒ worker 永远停在旧镜像：2026-12-12 实测落后 **2 周**
+# （独占 1.8GB 磁盘，且跑的是不含 A4b/A1 的旧代码 ⇒ 渲染行为与主干脱节）。
+# worker 与 api 共用 ${LNKPI_API_IMAGE} ⇒ 版本必然一致，不可能再漂移。
+# ⚠️ `video-timeline-worker` 在 compose 里带 `profiles: ["video-timeline"]`
+#    ⇒ 必须显式 `--profile video-timeline` 才会被纳入。
+# ⚠️ 开关关闭时**不起**（profile 默认不启动），保持既有语义。
+if [[ "${VIDEO_TIMELINE_RENDER_ENABLED:-false}" == "true" ]]; then
+  log "=== Starting video-timeline worker (${LNKPI_API_IMAGE}) ==="
+  $COMPOSE --profile video-timeline up -d --no-build --force-recreate video-timeline-worker
+else
+  log "VIDEO_TIMELINE_RENDER_ENABLED != true ⇒ 跳过 video-timeline-worker（profile 默认不启动）"
+fi
+
 log "=== Port binding ==="
 ss -tlnp | grep ':5100' || true
 docker port lnkpi-api 2>/dev/null || true
@@ -132,7 +146,7 @@ p.providerChannel.update({ where: { id: 'platform' }, data: { baseUrl: url } })
       if /usr/local/sbin/lnkpi-service-guard.sh --verify >>"$LOG_FILE" 2>&1; then
         log "service-guard --verify: api/matting/segment 全部在位"
       else
-        log "WARN: service-guard --verify 未通过（详情 $LOG_FILE），cron 将继续 reconcile"
+        log "WARN: service-guard --verify 未通过（详情 ${LOG_FILE}），cron 将继续 reconcile"
       fi
     else
       log "WARN: /usr/local/sbin/lnkpi-service-guard.sh 未安装，跳过服务齐全性门禁（见 docs/ops/RUNBOOK-service-guard.md）"
@@ -169,7 +183,7 @@ PREV_TAG="${prev_tag:-}" IMAGE_TAG="$IMAGE_TAG" \
 if [[ -f "$ROLLBACK_MARKER" ]]; then
   log "!!! 已自动回滚到 lnkpi-api:${prev_tag}（服务已恢复，但本次部署仍判失败）"
 else
-  log "!!! 自动回滚未成功，需人工介入（marker: $ROLLBACK_MARKER）"
+  log "!!! 自动回滚未成功，需人工介入（marker: ${ROLLBACK_MARKER}）"
 fi
 set_status failed
 docker logs lnkpi-api --tail 40 2>&1 || true

@@ -29,6 +29,19 @@ ok() { echo "  ok - $*"; }
 
 cleanup() {
   docker rm -f "$CN" >/dev/null 2>&1 || true
+  # ⚠️ 清理本脚本产生的**镜像**：registry 数据目录删了，但镜像还留在 docker 里。
+  #    本脚本每次 build+push 出 `127.0.0.1:<port>/<repo>:{v1,v2}` 两个镜像，
+  #    cleanup 原来只删容器与数据目录 ⇒ **每次运行都泄漏一批镜像**
+  #    （2026-12-12 实测：7 次运行在 CVM 上留下 14 个 testrepo 镜像 / ~212MB，
+  #    与 CVM 根分区长期低于 10GB 清理线直接相关）。
+  #    `testrepo` 是本脚本专用仓库名 ⇒ 按前缀清是安全的。
+  # ⚠️ 清理失败必须完全不影响退出码（同下面的理由）。
+  docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | grep -E "^127\.0\.0\.1:[0-9]+/${REPO}:" \
+    | while IFS= read -r img; do
+        [ -z "$img" ] && continue
+        docker rmi -f "$img" >/dev/null 2>&1 || true
+      done
   # ⚠️ 容器以 root 写入 registry 数据 ⇒ 宿主普通用户（CI runner）**删不掉**
   #    （rm: Permission denied）。而 `set -e` 下 cleanup 返回非 0 ⇒
   #    **整个 job 会被判失败**，哪怕测试主体全过（CI 上就是这样炸的）。
@@ -50,7 +63,7 @@ command -v python3 >/dev/null 2>&1 || fatal "无 python3"
 #   文件会与 entrypoint 打架；而且 config 里一旦缺 `http.addr`，registry 会
 #   监听**随机端口**（实测日志 "listening on [::]:42197"）⇒ 端口映射失效。
 #   环境变量由 entrypoint 正常生成完整配置，两个坑都避开。
-echo "== 启动隔离 registry（$CN, 端口 $PORT）=="
+echo "== 启动隔离 registry（$CN, 端口 ${PORT}）=="
 docker run -d --name "$CN" -p "127.0.0.1:${PORT}:5000" \
   -v "$DATA/data:/var/lib/registry" \
   -e REGISTRY_STORAGE_DELETE_ENABLED=true \
@@ -186,7 +199,7 @@ echo "== 判据 2：min-age 保护（排除正在 push 的中间态）=="
 PLAN_AGED=$(python3 "$PRUNER" --mode plan --v2-dir "$V2_DIR" --repo "$REPO" \
   --base "$BASE" --min-age-sec 3600)
 CAND_AGED=$(echo "$PLAN_AGED" | sed -n 's/^CANDIDATES=//p')
-[ "$CAND_AGED" = "0" ] || fatal "min-age=3600 时不应选中刚写入的候选（实际 $CAND_AGED）"
+[ "$CAND_AGED" = "0" ] || fatal "min-age=3600 时不应选中刚写入的候选（实际 ${CAND_AGED}）"
 ok "min-age 门槛生效（3600s 时候选数=0）"
 
 # ── 判据 3：apply ⇒ 备份 + DELETE 成功，存活镜像完好 ──────────────────────
@@ -198,7 +211,7 @@ echo "$APPLY_OUT" | sed 's/^/  /'
 DELETED=$(echo "$APPLY_OUT" | sed -n 's/^DELETED=//p')
 DELETE_FAILED=$(echo "$APPLY_OUT" | sed -n 's/^DELETE_FAILED=//p')
 [ "${DELETED:-0}" -ge 1 ] || fatal "应至少删除 1 个孤儿 revision（实际 ${DELETED:-0}）"
-[ "$DELETE_FAILED" = "0" ] || fatal "删除不应失败（实际失败 $DELETE_FAILED）"
+[ "$DELETE_FAILED" = "0" ] || fatal "删除不应失败（实际失败 ${DELETE_FAILED}）"
 [ -s "$BKDIR/digests.txt" ] || fatal "备份清单缺失"
 ok "孤儿 revision 已删除，备份清单已生成"
 
@@ -210,7 +223,7 @@ ok "孤儿 revision 已删除，备份清单已生成"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' \
   -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
   "${BASE}/v2/${REPO}/manifests/v1")
-[ "$CODE" = "200" ] || fatal "存活版本 v1 的 manifest 应仍 200（实际 $CODE）"
+[ "$CODE" = "200" ] || fatal "存活版本 v1 的 manifest 应仍 200（实际 ${CODE}）"
 ok "存活版本 v1 的 manifest 仍 200"
 
 # ── 判据 4：plain GC ⇒ 僵尸层被回收，存活层仍在 ──────────────────────────
@@ -230,8 +243,8 @@ done
 
 BLOB_BYTES_AFTER=$(du -sk "$V2_DIR/blobs" | cut -f1)
 REV_COUNT_AFTER=$(count_revs)
-echo "  revision 数 $REV_COUNT_BEFORE → $REV_COUNT_AFTER；blobs ${BLOB_BYTES_BEFORE}KB → ${BLOB_BYTES_AFTER}KB"
-[ "$REV_COUNT_AFTER" -lt "$REV_COUNT_BEFORE" ] || fatal "revision 数应下降（$REV_COUNT_BEFORE → $REV_COUNT_AFTER）"
+echo "  revision 数 $REV_COUNT_BEFORE → ${REV_COUNT_AFTER}；blobs ${BLOB_BYTES_BEFORE}KB → ${BLOB_BYTES_AFTER}KB"
+[ "$REV_COUNT_AFTER" -lt "$REV_COUNT_BEFORE" ] || fatal "revision 数应下降（$REV_COUNT_BEFORE → ${REV_COUNT_AFTER}）"
 # ⭐ 精确断言：**v2 独占的层必须被回收**（这才是「回收」的本质），
 #   而 **v1 的层必须完好**（这才是「不误伤」的本质）。
 python3 - "$V2_DIR" "$DATA/layers.json" <<'ASSERT_PY'
@@ -260,7 +273,7 @@ ok "v2 独占层已回收、v1 层完好"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' \
   -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
   "${BASE}/v2/${REPO}/manifests/v1")
-[ "$CODE" = "200" ] || fatal "GC 后存活版本 v1 的 manifest 应仍 200（实际 $CODE）"
+[ "$CODE" = "200" ] || fatal "GC 后存活版本 v1 的 manifest 应仍 200（实际 ${CODE}）"
 ok "GC 后存活版本 v1 仍可拉取"
 
 # 僵尸的 revision 目录已消失

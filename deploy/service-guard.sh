@@ -186,7 +186,7 @@ for svc in $SERVICES; do
             fi
             reset_count "$svc"
           else
-            log "WATCH: $svc unhealthy $n/$UNHEALTHY_LIMIT（未达阈值，不动作）"
+            log "WATCH: $svc unhealthy $n/${UNHEALTHY_LIMIT}（未达阈值，不动作）"
           fi
           ;;
       esac
@@ -195,7 +195,7 @@ for svc in $SERVICES; do
       # 中间态：别插手，避免与 docker 自己的动作打架
       SUMMARY="$SUMMARY $svc:$status"
       record_metric "$svc" 0
-      log "SKIP: $svc 处于中间态 $status，本轮不动作"
+      log "SKIP: $svc 处于中间态 ${status}，本轮不动作"
       if [ "$MODE" = verify ]; then FAILED=1; fi
       ;;
     exited | dead | *)
