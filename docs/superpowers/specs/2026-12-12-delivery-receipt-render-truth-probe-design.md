@@ -296,13 +296,22 @@ if (proposeActions.length > 0) {
 门禁：`services/pi-runtime` 全量 **2283/2283 通过**；`tsc --noEmit` 通过；
 `verify:details` / `verify-tool-contract` / `verify-tool-tiering` 全通过。
 
-### 10.5 行为变化（生产复测须盯的两点）
+### 10.5 行为变化（生产复测须盯的三点）
 
 1. ⭐ **提议节点的 `status:'pending_confirm'` 现在会实时到画布**（此前阻塞分支下前端从未收到该状态，
    节点一直显示 draft）。这是**事实对齐**（节点此刻确实待确认），但属**可观测行为变化**，复测时须确认
    节点状态显示与确认卡不打架。
+   - ⭐ **方向与既有修复一致（不是新副作用）**：`apps/web/src/composables/useCanvasActions.ts` 的
+     `deriveProposeConfirmAnchor` 注释明写「覆盖『update_node{pending_confirm} 随 tool_result 迟到』的整个
+     窗口期（**2026-10-29 生产事故：等待期节点恒 draft ⇒ 确认面 / 磁贴提议内容全部消失**）」⇒ 前端早就
+     期待这条动作，2026-10-29 的补救是加 `'part'` 锚兜底；本单让该动作**提前到达**（等回 2026-10-29 事故前的
+     预期时序），`'status'` 锚在等待期即可用。
+   - 连带影响：画布节点组件（`CanvasNodeImage/Audio/Video`）的待确认态会真实显示；选区批量生成会把待确认
+     节点判为 `pending_confirm` 阻断（此前是 draft 不阻断）——语义更正确（待确认节点本就不该被批量生成）。
 2. 收据渲染**仍受两个既有闸门约束**：提议卡未折叠（`proposalFolded(nodeId)` 为假）+ `deliveryPlan`
    通过 `validateDeliveryPlan`。§7.2 的「Auto 授权下一闪即逝」**第二重问题不在本单范围**。
+3. **无副作用面**：本单只动 runtime 工具层，不改 Nest / 前端 / 落库 / 计费；`mergeNodeData` 键级 merge 幂等，
+   守卫 1/2 挡住对终态节点的状态回写；重连重放会再投一次但不产生二次效果。
 
 ### 10.6 部署提醒（⛔ 不随 api 部署自动上线）
 
