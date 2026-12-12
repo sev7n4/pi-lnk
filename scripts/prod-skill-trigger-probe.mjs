@@ -26,7 +26,12 @@
  *   LNKPI_CONTROL_SKILL                   对照 skill 名（默认 drama-motion-video）
  *   LNKPI_TARGET_MESSAGE                  目标消息（默认真实用户口气的带货视频需求）
  *   LNKPI_CONTROL_MESSAGE                 对照消息（默认真实用户口气的短剧镜头需求）
- *   LNKPI_ROUNDS                          每个 arm 的轮数（默认 4，最小 2）
+ *   LNKPI_ROUNDS                          每个 arm 的轮数（默认 4，最小 1）
+ *   LNKPI_ARMS                           只跑指定 arm（默认 target,control）。
+ *                                        ⭐ 单 arm ⇒ 整个 invocation 只有一条用户消息
+ *                                        ⇒ 无 one-at-a-time 排队、无轮间上下文污染、样本独立。
+ *                                        这是 2026-12-12 缺陷单的 M2 修法，
+ *                                        见 docs/superpowers/specs/2026-12-12-skill-trigger-probe-window-alignment-defect.md
  *   LNKPI_CDP_PORT / LNKPI_SHOT_DIR / LNKPI_SSH_HOST / LNKPI_API_CONTAINER  可选
  */
 import { spawn, execFileSync } from 'node:child_process'
@@ -50,7 +55,11 @@ const cfg = {
   control: process.env.LNKPI_CONTROL_SKILL ?? 'drama-motion-video',
   targetMsg: process.env.LNKPI_TARGET_MESSAGE ?? '帮我做一条抖音带货视频，30 秒左右，卖一款不锈钢保温杯，要有分镜',
   controlMsg: process.env.LNKPI_CONTROL_MESSAGE ?? '做一段短剧镜头，雨夜街道上的长镜头，12 秒',
-  rounds: Math.max(2, Number(process.env.LNKPI_ROUNDS ?? 4)),
+  // ⭐ M2：单 arm 模式下 rounds 必须能取 1（一条消息 = 一个样本）。
+  rounds: Math.max(1, Number(process.env.LNKPI_ROUNDS ?? 4)),
+  // ⭐ M2（2026-12-12 缺陷单 §3）：只跑指定 arm（如 LNKPI_ARMS=target）。
+  //   单 arm ⇒ 一会话一消息 ⇒ 无排队、无轮间污染、样本独立。
+  arms: (process.env.LNKPI_ARMS ?? 'target,control').split(',').map((s) => s.trim()).filter(Boolean),
   cdpPort: Number(process.env.LNKPI_CDP_PORT ?? 9223),
   shotDir: process.env.LNKPI_SHOT_DIR ?? '/tmp/lnkpi-skill-probe-shots',
   sshHost: process.env.LNKPI_SSH_HOST ?? 'deploy-cvm',
@@ -168,18 +177,46 @@ function serverToolCalls(canvasSessionId) {
   return { names, loaded }
 }
 
-async function waitAssistantMessage(sessionId, afterCount) {
+async function waitAssistantMessage(sessionId, seenIds) {
   const deadline = Date.now() + cfg.pollLimitMs
   while (Date.now() < deadline) {
     const r = await apiJson(`/api/agent/chat/user/messages?sessionId=${sessionId}&threadId=${sessionId}`)
     const list = Array.isArray(r.json?.data) ? r.json.data : Array.isArray(r.json) ? r.json : []
     const assistants = list.filter((m) => (m.role ?? m.author) === 'assistant')
-    if (assistants.length > afterCount) {
-      return { ok: true, count: assistants.length, last: assistants[assistants.length - 1] }
+    // ⭐ M1（2026-12-12 缺陷单 §3）：判「本轮有新回复」必须用 **id 差集**，不能用计数。
+    //   计数法（assistants.length > afterCount）在上一轮超时后会立刻把**上一轮的旧消息**
+    //   当成本轮新回复 ⇒ 本轮测量窗口在真实处理完成前就关闭 ⇒ 真实命中被读成未命中（假阴性）。
+    const fresh = assistants.filter((m) => m.id && !seenIds.has(m.id))
+    // 无论是否等到，都把当前全集并入 seenIds —— 否则下一轮仍会把旧消息当新的。
+    for (const m of assistants) if (m.id) seenIds.add(m.id)
+    if (fresh.length > 0) {
+      return { ok: true, count: assistants.length, timedOut: false, last: fresh[fresh.length - 1] }
     }
     await sleep(3000)
   }
-  return { ok: false, count: afterCount }
+  return { ok: false, count: 0, timedOut: true }
+}
+
+/**
+ * ⭐ M1 配套（缺陷单 §3 末段）：确认**本轮用户消息确实被 runtime 接收**（落库）。
+ *
+ * 为什么必须有：若消息没被接收 ⇒ 不会有任何工具调用 ⇒ `hit=false`，
+ * 这与「模型确实没加载该 skill」**不可区分**（假阴性）。
+ * 只有「消息已落库 + 窗口内无该 skill 的 load_skill」才是有效的否定结论。
+ */
+async function waitUserMessage(sessionId, text, seenIds) {
+  const needle = text.slice(0, 24)
+  const deadline = Date.now() + cfg.pollLimitMs
+  while (Date.now() < deadline) {
+    const r = await apiJson(`/api/agent/chat/user/messages?sessionId=${sessionId}&threadId=${sessionId}`)
+    const list = Array.isArray(r.json?.data) ? r.json.data : Array.isArray(r.json) ? r.json : []
+    const users = list.filter((m) => (m.role ?? m.author) === 'user')
+    const fresh = users.filter((m) => m.id && !seenIds.has(m.id) && String(m.content ?? '').includes(needle))
+    for (const m of users) if (m.id) seenIds.add(m.id)
+    if (fresh.length > 0) return { ok: true, id: fresh[0].id }
+    await sleep(2000)
+  }
+  return { ok: false }
 }
 
 async function sendMessage(cdp, text) {
@@ -235,18 +272,25 @@ async function main() {
     console.log(`[chrome] kind=${chrome.kind} api=${chrome.api}`)
     const cdp = await openCanvasTab(chrome.api, canvasSessionId)
 
-    let assistantCount = 0
+    // ⭐ M1：用 **id 集合**记「已见过的消息」，不再用计数（计数法会把旧消息当新回复）。
+    const seenAssistantIds = new Set()
+    const seenUserIds = new Set()
+    // ⭐ M2（2026-12-12 缺陷单 §3）：支持只跑一个 arm ⇒ **整个 invocation 只有一条用户消息**。
+    //   同会话多条消息会让后一条在 runtime 的 one-at-a-time 下**排队** ⇒ 测量窗口错位。
+    //   一会话一消息是唯一无需猜测 turn 状态就能保证样本独立的口径。
     const arms = [
       { name: 'target', skill: cfg.target, msg: cfg.targetMsg },
       { name: 'control', skill: cfg.control, msg: cfg.controlMsg },
-    ]
+    ].filter((a) => cfg.arms.includes(a.name))
 
     for (const arm of arms) {
       for (let i = 1; i <= cfg.rounds; i++) {
         const before = serverToolCalls(canvasSessionId)
         const sent = await sendMessage(cdp, arm.msg)
-        const replied = sent.ok ? await waitAssistantMessage(canvasSessionId, assistantCount) : { ok: false }
-        if (replied.ok) assistantCount = replied.count
+        // ⭐ M1 配套：先确认消息**确实被 runtime 接收**（落库），否则「无工具调用」
+        //   与「模型没加载该 skill」不可区分（假阴性）。
+        const received = sent.ok ? await waitUserMessage(canvasSessionId, arm.msg, seenUserIds) : { ok: false }
+        const replied = received.ok ? await waitAssistantMessage(canvasSessionId, seenAssistantIds) : { ok: false, timedOut: false }
         await sleep(2500)
         const after = serverToolCalls(canvasSessionId)
         const newNames = after.names.slice(before.names.length)
@@ -257,15 +301,20 @@ async function main() {
           round: i,
           skill: arm.skill,
           sent: sent.ok,
+          received: received.ok,
           replied: replied.ok,
+          replyTimedOut: !!replied.timedOut,
           tools: newNames,
           loaded: newLoaded,
           hit,
-          invalid: !sent.ok || !replied.ok,
+          // ⭐ M3（缺陷单 §3）：「消息没送达」才不可判定；「回复超时」不是无效样本
+          //   —— 路由判据（加载了哪个 skill）由服务端事件差值决定，与回复是否落库无关。
+          invalid: !sent.ok || !received.ok,
         }
         results.push(row)
         console.log(
-          `[${arm.name} ${i}/${cfg.rounds}] hit=${hit} sent=${sent.sent ?? sent.typed} replied=${replied.ok} ` +
+          `[${arm.name} ${i}/${cfg.rounds}] hit=${hit} sent=${sent.sent ?? sent.typed} received=${received.ok} ` +
+          `replied=${replied.ok}${replied.timedOut ? '(timeout)' : ''} ` +
           `tools=${JSON.stringify(newNames)} loaded=${JSON.stringify(newLoaded)}`,
         )
         await shot(cdp, `${arm.name}-${i}.png`)
@@ -304,13 +353,16 @@ async function main() {
     const n = rows.length
     const hits = rows.filter((r) => r.hit).length
     const invalid = rows.filter((r) => r.invalid).length
-    summary[arm] = { n, hits, invalid, rate: n ? hits / n : 0 }
+    const replyTimedOut = rows.filter((r) => r.replyTimedOut).length
+    summary[arm] = { n, hits, invalid, replyTimedOut, rate: n ? hits / n : 0 }
   }
   console.log('\n===== 汇总（小样本，必须带 n 读）=====')
   console.log(JSON.stringify(summary, null, 2))
   console.log(
     `\n判读纪律：n=${summary.target.n} 的通过率不是概率结论（n<12 只作方向信号）；` +
-    `对照 arm 若也接近 0，先怀疑链路/系统提示词，而不是目标 skill 的描述。`,
+    `对照 arm 若也接近 0，先怀疑链路/系统提示词，而不是目标 skill 的描述。` +
+    `\ninvalid = 消息未送达/未被 runtime 接收（样本不可判定）；replyTimedOut = 回复未在窗口内落库，` +
+    `但路由判据（hit）由服务端事件差值决定，不受影响。`,
   )
   const outPath = join(cfg.shotDir, 'summary.json')
   writeFileSync(outPath, JSON.stringify({ cfg, results, summary }, null, 2))

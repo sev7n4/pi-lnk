@@ -15,6 +15,7 @@
     "test:chrome-lifecycle": "node --test scripts/lib/chrome-lifecycle.test.mjs scripts/lib/chrome-clone-audit.test.mjs",
     "test:server:changed": "pnpm --filter @lnkpi/server exec vitest run --changed origin/master",
     "test:runtime": "pnpm --filter @pi-lnk/pi-runtime test",
+    "probe:skill-trigger": "node scripts/prod-skill-trigger-probe.mjs",
     "verify-contract": "npx tsx scripts/verify-contract.ts",
     "verify-tool-contract": "npx tsx scripts/verify-tool-contract.ts",
     "verify-tool-tiering": "npx tsx scripts/verify-tool-tiering.ts",
