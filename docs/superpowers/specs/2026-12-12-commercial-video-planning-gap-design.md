@@ -202,4 +202,9 @@ ls packages/shared/src/canvas/recipes/
   但收据区整体未渲染）⇒ 仍**仅**由单元测试覆盖。
 - ⛔ **待产品/架构决策**：修法候选（推荐「零新增通道」方案）与 Auto 授权下收据可见窗口的第二重问题，
   见 `2026-12-12-delivery-receipt-render-truth-probe-design.md` §4 / §7.2。**本单不擅自改行为。**
+- ✅ **修复已实施（2026-12-12，方案 A）**：经用户授权，按「零新增通道」方案落地 —— runtime 阻塞分支在
+  `waitForUser` **之前**经既有 `onUpdate`（B-6）通道下发一次提议时刻动作（含 `deliveryPlan`）⇒ 前端 store
+  不再缺该字段 ⇒ 提议卡收据区在**正常交互路径下**即可渲染。
+  落点/通道核验/单测/复测判据见 `2026-12-12-delivery-receipt-render-truth-probe-design.md` **§10**。
+  ⚠️ 上线不走 api 部署：`services/pi-runtime/**` 不在 `deploy.yml` paths 内 ⇒ 须另走 `runtime-deploy.yml`。
 
