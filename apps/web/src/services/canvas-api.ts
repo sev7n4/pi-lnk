@@ -42,4 +42,13 @@ export const canvasApi = {
       sessionId,
       nodeId,
     }),
+  /**
+   * A2-3：用户在交回卡片上点选修复项 ⇒ 事务重新武装（`awaiting_user → running`）。
+   *
+   * ⭐ **只允许零付费重试动作**（与服务端 DTO 白名单同款）⇒ 前端侧也不存在付费入口。
+   * ⚠️ 失败响应体带 `data.reason`（`option_not_executable` / `option_not_in_handoff` / …）
+   * ⇒ 调用方可给出**精确**提示，而不是一律「操作失败」（用户点了没反应）。
+   */
+  rearmDeliveryExecution: (sessionId: string, nodeId: string, choiceKind: string) =>
+    api.post('/agent/delivery-execution/rearm', { sessionId, nodeId, choiceKind }),
 }

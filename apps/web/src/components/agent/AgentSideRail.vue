@@ -21,6 +21,7 @@ import SkillPickSheet from '@/components/agent/SkillPickSheet.vue'
 import ConnectorSheet from '@/components/agent/ConnectorSheet.vue'
 import SkillDiscoverPanel from '@/components/skills/SkillDiscoverPanel.vue'
 import { applyPiUserMessageEvent } from '@/components/agent/queueBubbleSync'
+import { shouldNotifyDeliveryExecutionChanged } from '@/components/agent/deliveryExecutionSignal'
 import AgentRefStrip from '@/components/agent/AgentRefStrip.vue'
 import AgentSelectionBindingChip from '@/components/agent/AgentSelectionBindingChip.vue'
 import AgentAssetPicker from '@/components/agent/AgentAssetPicker.vue'
@@ -223,6 +224,15 @@ const emit = defineEmits<{
   generateNode: [nodeId: string]
   /** Phase 2b: cancel propose → clear pending_confirm on canvas node */
   clearProposeGeneration: [nodeId: string]
+  /**
+   * ⭐⭐ **A2-3：交付执行事务状态变化**（`task_list` 帧里出现 `dexec:` 项时触发）。
+   *
+   * ⚠️ 为什么需要它：服务端写 `node.data.deliveryExecution` **不广播画布 SSE**
+   * ⇒ 前端只能靠回拉才知道交回件已落库 ⇒ 回合外交回在对话侧完全不可见（悬挂 1）。
+   * ⇒ 这里复用**既有**的 `task_list` 帧（`deliveryExecutionTaskEvents` 的投影，id 前缀 `dexec:`）
+   * 作为「画布数据变了」的信号 ⇒ **服务端零新增通道**。
+   */
+  deliveryExecutionChanged: []
   /** arrange_nodes 工具：agent 触发自动排列（grid / along_edges / align / distribute），CanvasPage 应用布局 */
   arrangeNodes: [payload: {
     nodeIds: string[]
@@ -3118,6 +3128,13 @@ function handleEvent(event: { type: string; data: unknown }) {
         taskProgress.value,
         event as Parameters<typeof applyTaskEvent>[1],
       )
+      // ⭐⭐ **A2-3：交付执行事务的「交回」信号**（判定在纯函数里，可单测）。
+      //
+      // ⚠️ **只在交回态（`needs_user`）时通知**：自愈期间 tick 每 5s 一帧、每帧都带交付执行项
+      //   ⇒ 无条件通知 ⇒ 画布每秒被回拉数次（`GET /sessions/:id`）⇒ 无谓负载。
+      if (shouldNotifyDeliveryExecutionChanged(taskProgress.value.items)) {
+        emit('deliveryExecutionChanged')
+      }
       if (event.type === 'task_update') {
         const data = event.data as {
           recordId?: string

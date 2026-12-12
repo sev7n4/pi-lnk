@@ -54,6 +54,7 @@ import {
   useNodeGeneration,
 } from '@/composables/useNodeGeneration'
 import { useSelectionGenerate } from '@/composables/useSelectionGenerate'
+import { useDeliveryHandoff } from '@/composables/useDeliveryHandoff'
 import { isFeatureOn } from '@/composables/useFeatureFlag'
 import { type CompositionRunGroup } from '@/composables/compositionRunGroup'
 import { studioApi } from '@/services/studio-api'
@@ -70,6 +71,7 @@ import {
 import { NODE_GENERATION_STATUS, isDockGenerateBusy, isNodeGenerating, isPendingConfirmNode, NODE_PENDING_CONFIRM_STATUS } from '@/constants/dockStudio'
 import { nodeHasUsableOutput, shouldApplyGenerationPoll } from '@/utils/generationPollGate'
 import CanvasNodePrompt from '@/components/canvas/CanvasNodePrompt.vue'
+import DeliveryRepairCard from '@/components/canvas/DeliveryRepairCard.vue'
 import NodeRenderer from '@/components/canvas/NodeRenderer.vue'
 import NodePanelDock from '@/components/canvas/NodePanelDock.vue'
 import DockStudioToolbar from '@/components/canvas/DockStudioToolbar.vue'
@@ -161,6 +163,7 @@ import { useDebouncedNodePatch } from '@/composables/useDebouncedNodePatch'
 import {
   CANVAS_MULTI_SELECT_ACTIVE_KEY,
   MOBILE_NODE_TOGGLE_SELECT_KEY,
+  CANVAS_DELIVERY_REPAIR_OPEN_KEY,
   CANVAS_GROUP_RESIZE_KEY,
   CANVAS_NODE_ADD_AGENT_KEY,
   CANVAS_NODE_CANCEL_KEY,
@@ -301,6 +304,24 @@ const nodes = ref<EditableFlowNode[]>([])
 const edges = ref<CanvasEdge[]>([])
 const compositionRunGroup = ref<CompositionRunGroup | null>(null)
 const lastKnownCompositionRunGroup = ref<CompositionRunGroup | null>(null)
+
+/**
+ * ⭐⭐ **A2-3：交付事务交回件的画布侧可见性**（消除「悬挂 1」：用户零感知）。
+ *
+ * ⚠️⚠️ **为什么必须挂在画布侧、而不是对话回合侧**：
+ * 2026-12-12 生产取证 —— 交付自愈是**跨分钟**的（自动重试 3 次 + 上界），
+ * 而任务清单卡片是 **turn 绑定**（且 `AgentTaskProgressCard` 已被移除，两处测试断言「不得复生」）
+ * ⇒ **回合外交回在对话侧永远不可见** ⇒ 事务常驻活跃集合、用户完全不知道发生了什么。
+ *
+ * ⭐ **事实源是画布 SSOT**（`node.data.deliveryExecution.handoff`，服务端唯一写者）
+ * ⇒ 刷新页面即可恢复可见性（不依赖任何易失的进度事件）。
+ */
+const { handoffs: deliveryHandoffs } = useDeliveryHandoff(nodes)
+/** 当前打开修复卡片的节点（null = 未打开）。 */
+const repairCardNodeId = ref<string | null>(null)
+const activeRepairEntry = computed(
+  () => deliveryHandoffs.value.find((h) => h.nodeId === repairCardNodeId.value) ?? null,
+)
 
 /** 受控模式：:nodes + apply-default=false，由 onNodesChange 落地变更，避免内部/外部状态互相覆盖 */
 const flowNodes = computed(() => nodes.value as unknown as Node[])
@@ -5493,6 +5514,77 @@ function dismissNodeFailure(nodeId: string) {
   void saveCanvas()
 }
 provide(CANVAS_NODE_DISMISS_FAILURE_KEY, dismissNodeFailure)
+// A2-3：节点上的「需你处理」徽标 ⇒ 打开页面级修复卡片。
+// ⚠️ **只开卡片、不动视口**：徽标点击是「就地展开」，抢视口会打断用户正在做的事
+//    （定位节点由画布级提示条的条目点击承担）。
+provide(CANVAS_DELIVERY_REPAIR_OPEN_KEY, (nodeId: string) => {
+  repairCardNodeId.value = nodeId
+})
+
+/**
+ * ⭐⭐ **A2-3：局部刷新「交付执行事务」字段**（不整页重拉画布）。
+ *
+ * ⚠️ 为什么只改这一个字段：整页 `loadSession()` 会重置画布状态（`canvasLoadState='loading'`
+ * ⇒ 期间整份保存被守卫拦住）⇒ 会打断用户正在做的编辑。
+ * ⇒ 只把服务端的 `deliveryExecution` 合并进本地节点，其余字段一律保留。
+ *
+ * ⛔ **安全前提（已核实）**：画布数据唯一落库通道是 `PATCH /sessions/:id/canvas`，
+ * 该通道**剥离** `CLIENT_FORBIDDEN_NODE_DATA_KEYS`（含 `deliveryExecution`）
+ * ⇒ 前端在内存里改这个字段**绝不会写回库**（服务端是唯一写者）。
+ */
+async function refreshDeliveryExecutions() {
+  if (!sessionId.value) return
+  try {
+    const { data } = await api.get<{
+      data: {
+        canvasData?: {
+          nodes?: Array<{ id: string; data?: Record<string, unknown> | null }>
+        }
+      }
+    }>(`/sessions/${sessionId.value}`)
+    const serverNodes = data.data.canvasData?.nodes ?? []
+    const byId = new Map<string, unknown>()
+    for (const n of serverNodes) {
+      if (n.data && 'deliveryExecution' in n.data) byId.set(n.id, n.data.deliveryExecution)
+    }
+    if (byId.size === 0) return
+    nodes.value = nodes.value.map((n) => {
+      const exec = byId.get(n.id)
+      if (exec === undefined) return n
+      const cur = (n.data as Record<string, unknown> | undefined)?.deliveryExecution
+      if (JSON.stringify(cur) === JSON.stringify(exec)) return n
+      return {
+        ...n,
+        data: { ...((n.data ?? {}) as Record<string, unknown>), deliveryExecution: exec },
+      }
+    })
+  } catch {
+    /* 刷新失败不打断用户（下次 SSE 帧或刷新页面会再试） */
+  }
+}
+
+/** 打开修复卡片（`locate=true` 时同时定位节点）。 */
+function openRepairCard(nodeId: string, locate = false) {
+  repairCardNodeId.value = nodeId
+  if (locate) void focusNodeById(nodeId)
+}
+
+/** 修复卡片：重新武装成功 ⇒ 关闭卡片 + 拉最新事务态。 */
+async function onRepairDone() {
+  repairCardNodeId.value = null
+  await refreshDeliveryExecutions()
+}
+
+/** 修复卡片：失败 ⇒ 保留卡片（让用户看到精确原因并重试）。 */
+function onRepairFailed(_reason: string) {
+  /* 卡片内已就地展示原因；这里不额外弹 toast（避免双重提示） */
+}
+
+/** 待处理节点的标题（提示条用；找不到时退化为「节点」）。 */
+function repairNodeTitle(nodeId: string): string {
+  const node = nodes.value.find((n) => n.id === nodeId) as { title?: unknown } | undefined
+  return typeof node?.title === 'string' && node.title ? node.title : '节点'
+}
 // PR1「让 Agent 诊断」：诊断抽屉按钮 → 预填 composer（不自动发送，等用户显式发送）
 provide(CANVAS_AGENT_DIAGNOSE_KEY, (info) => {
   const reason = info.errorCode
@@ -6290,6 +6382,49 @@ onUnmounted(() => {
 
         <!-- 2026-10-26 规格收敛 v2（D7）：PC 项目面板已退场（切换项目 = 返回创作首页）。 -->
 
+        <!-- ⭐⭐ A2-3：交付待处理提示条（消除「悬挂 1」：回合外交回用户零感知）。
+             为什么必须有它：交付自愈跨分钟发生，而任务清单是 turn 绑定 ⇒ 对话侧看不到；
+             且节点可能在视口外 ⇒ 只有画布级提示条能保证「待办一定可见」。 -->
+        <div
+          v-if="deliveryHandoffs.length"
+          class="absolute left-1/2 top-3 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border px-3 py-1.5 text-xs"
+          style="background: var(--lnk-surface-sunken); border-color: var(--lnk-border-subtle); color: var(--lnk-text-primary);"
+          data-test="delivery-handoff-banner"
+        >
+          <span class="font-semibold">{{ deliveryHandoffs.length }} 个交付待处理</span>
+          <button
+            v-for="h in deliveryHandoffs"
+            :key="h.nodeId"
+            type="button"
+            class="underline"
+            data-test="delivery-handoff-banner-item"
+            @click="openRepairCard(h.nodeId, true)"
+          >{{ repairNodeTitle(h.nodeId) }}</button>
+        </div>
+
+        <!-- ⭐ A2-3：修复项卡片（页面级浮层 —— 节点内联展开会被节点的固定尺寸裁掉）。 -->
+        <div
+          v-if="activeRepairEntry"
+          class="fixed bottom-4 right-4 z-[70] w-[340px] max-w-[calc(100vw-2rem)]"
+          data-test="delivery-repair-panel"
+        >
+          <button
+            type="button"
+            class="absolute -top-7 right-0 rounded border px-2 py-0.5 text-[11px]"
+            style="background: var(--lnk-surface-sunken); border-color: var(--lnk-border-subtle); color: var(--lnk-text-muted);"
+            data-test="delivery-repair-close"
+            @click="repairCardNodeId = null"
+          >关闭</button>
+          <DeliveryRepairCard
+            :session-id="sessionId ?? ''"
+            :node-id="activeRepairEntry.nodeId"
+            :handoff="activeRepairEntry.handoff"
+            :options="activeRepairEntry.options"
+            @done="onRepairDone"
+            @failed="onRepairFailed"
+          />
+        </div>
+
         <RefineCanvasBack
           v-if="refinePanelNode"
           class="absolute left-3 top-3 z-[50]"
@@ -6659,6 +6794,7 @@ onUnmounted(() => {
         @expanded-change="onAgentExpandedChange"
         @generate-node="handleAgentGenerateNode"
         @clear-propose-generation="handleClearProposeGeneration"
+        @delivery-execution-changed="refreshDeliveryExecutions"
         :can-open="canOpenAgentPanel"
       />
     </div>

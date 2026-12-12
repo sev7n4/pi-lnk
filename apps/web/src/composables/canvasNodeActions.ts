@@ -192,3 +192,15 @@ export type CanvasGroupResizeFn = (
 ) => void
 export const CANVAS_GROUP_RESIZE_KEY: InjectionKey<Ref<CanvasGroupResizeFn | null>> =
   Symbol('canvasGroupResize')
+
+/**
+ * A2-3：节点上的「交付交回件」⇒ 打开修复项卡片。
+ *
+ * ⭐ 为什么走页面级回调而不是组件内直接渲染卡片：
+ * 节点容器尺寸固定（width/height）且可能裁剪溢出 ⇒ 卡片内联展开会被裁掉或撑破布局
+ * ⇒ 卡片由**页面级浮层**承载，节点只负责「徽标 + 请求打开」。
+ */
+export type CanvasDeliveryRepairOpenFn = (nodeId: string) => void
+export const CANVAS_DELIVERY_REPAIR_OPEN_KEY: InjectionKey<CanvasDeliveryRepairOpenFn> = Symbol(
+  'canvasDeliveryRepairOpen',
+)

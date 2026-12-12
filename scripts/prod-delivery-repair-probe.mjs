@@ -244,6 +244,16 @@ async function sampleDom(cdp) {
           title: title ? title.textContent.replace(/\\s+/g, ' ').trim() : null,
         };
       });
+      // ⭐ A2-3：交付修复卡片（画布侧，非 turn 绑定）
+      const banner = document.querySelector('[data-test="delivery-handoff-banner"]');
+      const badges = [...document.querySelectorAll('[data-testid="node-delivery-repair-badge"]')];
+      const panel = document.querySelector('[data-test="delivery-repair-panel"]');
+      const options = [...document.querySelectorAll('[data-test^="delivery-repair-option-"]')].map((el) => ({
+        kind: el.getAttribute('data-test').replace('delivery-repair-option-', ''),
+        label: (el.querySelector('.rc-option-label') || el).textContent.replace(/\\s+/g, ' ').trim(),
+      }));
+      const reasonEl = document.querySelector('[data-test="delivery-repair-reason"]');
+      const triedEl = document.querySelector('[data-test="delivery-repair-autotried"]');
       return {
         href: location.href,
         bodyTextLen: bodyText.length,
@@ -251,6 +261,15 @@ async function sampleDom(cdp) {
         checklistItems: items,
         hasRetryLabel: bodyText.indexOf('重试中') >= 0,
         hasNeedsUserLabel: bodyText.indexOf('需你处理') >= 0,
+        // ⭐ A2-3 画布侧可见性
+        handoffBannerPresent: !!banner,
+        handoffBannerText: banner ? banner.textContent.replace(/\\s+/g, ' ').trim() : null,
+        repairBadgeCount: badges.length,
+        repairPanelPresent: !!panel,
+        repairOptionKinds: options.map((o) => o.kind),
+        repairOptionLabels: options.map((o) => o.label),
+        repairReason: reasonEl ? reasonEl.textContent.replace(/\\s+/g, ' ').trim() : null,
+        repairAutoTried: triedEl ? triedEl.textContent.replace(/\\s+/g, ' ').trim() : null,
         frames: Array.isArray(window.__lnkpiProbeFrames) ? window.__lnkpiProbeFrames.slice(-200) : [],
         frameTotal: Array.isArray(window.__lnkpiProbeFrames) ? window.__lnkpiProbeFrames.length : 0,
         fetchUrls: Array.isArray(window.__lnkpiProbeFetchUrls) ? window.__lnkpiProbeFetchUrls.slice(0, 5) : [],
@@ -440,6 +459,22 @@ async function main() {
     out.domDuringNeedsRepair = domDuringNeedsRepair
     out.domDuringAwaitingUser = domDuringAwaitingUser
 
+    // ---- ⑦-0 交回后**不刷新**页面：验证 SSE 自动刷新是否把交回件刷进画布 ----
+    //    （区分「自动可见」与「必须手动刷新才可见」——这是 A2-3 的核心口径）
+    try {
+      await sleep(10000)
+      const domAuto = await sampleDom(cdp)
+      out.domAfterHandoffAuto = domAuto
+      console.log('[dom-auto] ' + JSON.stringify({
+        banner: domAuto.handoffBannerPresent,
+        badges: domAuto.repairBadgeCount,
+        frames: domAuto.frames.slice(-10),
+      }))
+    } catch (e) {
+      out.domAfterHandoffAuto = { error: String(e.message) }
+      console.log('[dom-auto] 失败：' + e.message)
+    }
+
     // ---- ⑦ 交回后再刷一次页面：看画布 SSOT 有了之后 UI 有没有提示 ----
     try {
       await cdp.send('Page.reload', { ignoreCache: true })
@@ -458,7 +493,70 @@ async function main() {
       console.log('[dom-reload] 失败：' + e.message)
     }
 
-    // ---- ⑧ 结论 ----
+    // ---- ⑧ A2-3 交互闭环（UI CDP 用户行为级）：点徽标 → 出卡片 → 点选项 → 事务重新武装 ----
+    out.interaction = { steps: [] }
+    try {
+      // ⑧-1 点「需你处理」徽标（没有徽标则退化为点画布级提示条条目）
+      const clickedRaw = await withTimeout(
+        cdp.evalJs(`JSON.stringify((() => {
+          const badge = document.querySelector('[data-testid="node-delivery-repair-badge"]');
+          if (badge) { badge.click(); return { via: 'badge' } }
+          const item = document.querySelector('[data-test="delivery-handoff-banner-item"]');
+          if (item) { item.click(); return { via: 'banner-item' } }
+          return { via: 'none' }
+        })())`),
+        20000,
+        'clickBadge',
+      )
+      out.interaction.clicked = JSON.parse(clickedRaw)
+      await sleep(2500)
+      const domPanel = await sampleDom(cdp)
+      out.interaction.afterBadgeClick = {
+        panelPresent: domPanel.repairPanelPresent,
+        optionKinds: domPanel.repairOptionKinds,
+        optionLabels: domPanel.repairOptionLabels,
+        reason: domPanel.repairReason,
+        autoTried: domPanel.repairAutoTried,
+      }
+      await shot(cdp, 'repair-card.png')
+
+      // ⑧-2 点第一个**可执行**选项 ⇒ 服务端应把事务重新武装（awaiting_user → running）
+      const optionKind = (domPanel.repairOptionKinds || [])[0] ?? null
+      if (optionKind) {
+        await withTimeout(
+          cdp.evalJs(`(() => {
+            const el = document.querySelector('[data-test="delivery-repair-option-${optionKind}"]');
+            if (!el) return 'no-button';
+            el.click();
+            return 'clicked';
+          })()`),
+          20000,
+          'clickOption',
+        )
+        const states = []
+        let rearmed = null
+        for (let i = 0; i < 20; i++) {
+          await sleep(1200)
+          const s = await sampleServerExecution(sessionId, anchorNodeId)
+          states.push(s.exec?.state ?? null)
+          rearmed = s
+          if (s.exec?.state === 'running') break
+        }
+        out.interaction.afterOptionClick = {
+          optionKind,
+          observedStates: states,
+          finalState: rearmed?.exec?.state ?? null,
+          steps: rearmed?.exec?.steps ?? null,
+          handoffCleared: !rearmed?.exec?.handoff,
+        }
+        await shot(cdp, 'after-rearm.png')
+      }
+    } catch (e) {
+      out.interaction.error = String(e && e.message ? e.message : e)
+      console.log('[interaction] 失败：' + e.message)
+    }
+
+    // ---- ⑨ 结论 ----
     const finalServer = await sampleServerExecution(sessionId, anchorNodeId)
     out.finalServer = finalServer
     const dom = out.domDuringAwaitingUser ?? out.domDuringNeedsRepair ?? {}
@@ -489,6 +587,22 @@ async function main() {
       ),
       // ── SSE 帧通道 ──
       nonHeartbeatFramesSeen: frames,
+      // ── ⭐ A2-3：画布侧可见性 + 用户行为闭环 ──
+      autoVisibleBanner: out.domAfterHandoffAuto?.handoffBannerPresent ?? false,
+      autoVisibleBadges: out.domAfterHandoffAuto?.repairBadgeCount ?? 0,
+      autoVisibleFrames: (out.domAfterHandoffAuto?.frames ?? []).filter((f) => f !== 'heartbeat'),
+      afterReloadBanner: out.domAfterReload?.handoffBannerPresent ?? false,
+      afterReloadBannerText: out.domAfterReload?.handoffBannerText ?? null,
+      afterReloadBadges: out.domAfterReload?.repairBadgeCount ?? 0,
+      clickedVia: out.interaction?.clicked?.via ?? null,
+      cardPanelPresent: out.interaction?.afterBadgeClick?.panelPresent ?? false,
+      cardOptionKinds: out.interaction?.afterBadgeClick?.optionKinds ?? [],
+      cardOptionLabels: out.interaction?.afterBadgeClick?.optionLabels ?? [],
+      cardReason: out.interaction?.afterBadgeClick?.reason ?? null,
+      cardAutoTried: out.interaction?.afterBadgeClick?.autoTried ?? null,
+      rearmFinalState: out.interaction?.afterOptionClick?.finalState ?? null,
+      rearmObservedStates: out.interaction?.afterOptionClick?.observedStates ?? [],
+      rearmHandoffCleared: out.interaction?.afterOptionClick?.handoffCleared ?? false,
       // ── 合成结论 ──
       userVisibleRepairState:
         !!(dom.hasRetryLabel || dom.hasNeedsUserLabel) ||
