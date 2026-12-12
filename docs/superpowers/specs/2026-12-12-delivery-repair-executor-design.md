@@ -920,3 +920,28 @@ timeline 步再失败时事务级计数仍为 2 ⇒ 否则**已完成步上的�
 #### 12.3.5 部署影响
 
 改 `apps/server/**` + `apps/web/**` + `packages/shared/**` ⇒ **命中 `deploy.yml` paths ⇒ 触发冷构建**（20–25min，吃 2–3GB）。
+
+#### 12.3.6 ⭐ 旁路门禁登记：`pc-canvas-legacy-scope` V2 快照（2026-12-13，CI 49009671975 首跑红）
+
+**（1）失败面**：CI job「Verify spec figures」→「Verify pc canvas legacy scope (NO_MERGE ratchet)」`FAIL V2 行数漂移: CanvasPage.vue`。
+其余 V1/V3/V4/V5/V6/V7 全 PASS ⇒ **失败面只有一处，且只在 `CanvasPage.vue` 一项**（逐项比对：其余 9 项 `lines` 漂移均为 0、`prod_refs` 无漂移）。
+
+**（2）根因**：V2 判据 = 「manifest 登记的 `lines` **必须等于**真实计算值」⇒ A2-3 把交回件宿主接进画布页（`refreshDeliveryExecutions` + `useDeliveryHandoff` + 提示条 + 浮层）⇒ `CanvasPage.vue` 6922 → **7058 行（+136）** ⇒ 快照漂移。
+
+**（3）处置：只改 `inventory[CanvasPage.vue].lines` 一个字段**（6922 → 7058）。
+
+⛔ **不得用 `--emit-manifest` 整体覆盖 fixture** —— 实测 `--emit-manifest` 会连带重算 `append_only_prefix_bytes` / `append_only_prefix_sha256`
+（母规格在 master 上已**只追加**增长 34217 → 37706 字节 ⇒ **不是本次改动造成的**），
+而这两个字段的语义是「**历史只追加前缀**的字节数与其 sha256」（V5 用它校验「母规格 §1–§15.8 字节级不变」），
+改成当前全长 ⇒ `tail` 为空 ⇒ V5「缺少 §15.9 状态回填」必红
+⇒ **整体覆盖等于把一个 V2 失败换成一个 V5 失败**。
+
+**（4）护栏强度未被削弱**（逐项声明）：未改动 `protected` 名单 / `verdict`（仍 `NO_MERGE`）/ `delete_targets`（仍 `[]`）/
+判据逻辑（V1–V7 源码一行未动）/ `pc-visual-baseline.json` / `append_only_prefix_*`。
+
+**（5）变异自检**（证明 V2 仍咬得住，不是我改弱的判据）：`CanvasPage.vue` 追加 1 行 ⇒ `FAIL V2`（exit 1）⇒ 还原（md5 逐字节一致）⇒ `VERDICT ALL_PASS NO_MERGE_NO_DELETE_TARGET`。
+
+**（6）护栏语义澄清**：`CanvasPage.vue` **不在** `protected` 名单内（`protected` = 四个 legacy 组件 + `NodeRenderer` + `MobileNodeTile` + `NodeTileView`），
+它属 `CONSUMERS`（消费方页面）⇒ 本次属「**快照需同步登记**」的正常路径。
+母规格 §15.9(4) 的「不得修改 fixture」限定在「**若将来以产品需求驱动重启合并**」的条件句内；
+本单既未合并任何 legacy 组件、也未删除任何代码 ⇒ **不落在该条件句内**。
