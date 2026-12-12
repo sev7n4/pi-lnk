@@ -188,11 +188,13 @@ if (narrow) {
 - **L3-1**：`observeToolsetGateNarrow` 扩展为**带维度**：`kind`（narrow/restore）× `outcome`
   （`applied` / `noop`）。**`restoredCount === 0`（或 removed 为空导致未实际还原）不得计 `restore` 成功**，
   改计 `noop`——消掉「空转也打 restore」的假绿。
-- **L3-2**：新增**异常态探测**：`state_mismatch` =「**解锁后写工具仍不在声明集**」——
-  判据 = 还原时目标集与当前集**零差异**（空转）**且** `base ∩ gated ≠ ∅`（该会话本应有 gated 写工具）。
-  ⚠️ 「base ∩ gated ≠ ∅」这一附加条件是必需的：纯读会话（本就无 gated 工具）还原必然零差异，
-  不加此条件会把它误报成事故 ⇒ 异常指标即刻变成噪音 ⇒ 又一次「假绿变假红」。
-  这是本次事故的直接信号（生产 seq=12520 即此形态），现状下完全不可见。
+- **L3-2**：新增**异常态探测**：`state_mismatch` =「**写盘之后写工具仍不在声明集**」——
+  判据 = 还原写盘**后**重读 lane，若 `base ∩ gated` 中仍有工具不在声明集 ⇒ 打点。
+  ⚠️ **判据方向是关键**：初版写成「零差异 **且** `base ∩ gated ≠ ∅`」，但零差异 ⇒ `current == desired`
+  ⇒ `desired ⊇ base` ⇒ `current` 已含全部 gated 工具 ⇒ **声明集是完整的** ⇒ 该判据**方向反了**
+  （会在声明集完整时误报，而真正的异常形态反而打不出来）⇒ 已改为「**写盘后仍缺**」。
+  ⚠️ 「写盘后仍缺」是**可达**的：vendor 可能因 `activeToolNames ⊆ config.tools` 校验或白名单收敛
+  裁掉写工具 ⇒ 写盘「成功」但写工具仍不可见 ⇒ 正是本次事故形态 ⇒ 必须可观测。
   另设 `everNarrowed` 记账位区分「门禁摘过工具后的恢复」与「纯读会话本来就无 gated 工具」——
   只有前者才播报恢复事件（避免每轮注入噪音）。
 - **L3-3**：指标**不得**引入高基数标签（沿用既有 Map + 有限 key 范式）。
@@ -290,10 +292,11 @@ sequenceDiagram
    ③ 还原幂等且零偏差**不写盘**；
    ④ 披露在 pending 态注入「临时不可用」、在解锁态注入「已恢复 + 清单」（互斥成对）；
    ⑤ 过期披露被过滤（pending 态不过滤）；
-   ⑥ 指标：空转计 `noop` 不计 `restore`；`state_mismatch` 可观测；零样本不渲染数据行。
-2. **变异自检**（本单新增硬门禁）：8 个变异各改**一个变量**，目标判据必须**转红**——
+   ⑥ 指标：空转计 `noop` 不计 `restore`；`state_mismatch` 可观测（写盘后仍缺 gated 工具 ⇒ 打点；
+   正常还原 ⇒ 零告警）；零样本不渲染数据行。
+2. **变异自检**（本单新增硬门禁）：9 个变异各改**一个变量**，目标判据必须**转红**——
    M1 窄化覆写记账 / M2 还原退回记账依赖 / M3 outcome 恒 applied / M4 异常态不计数 /
-   M5 压缩纪律句缺失 / M6 解锁态不注入 / M7 过期不过滤 / M8 恢复编造计数。
+   M4b 去掉写盘后校验 / M5 压缩纪律句缺失 / M6 解锁态不注入 / M7 过期不过滤 / M8 恢复编造计数。
    脚本：`~/.workbuddy/probes/l0_l2_l3_l4_mutation_check.py`（须挂信号处理器 + 每次改完**回读验证**，
    防 SIGTERM 半途 ⇒ 变异残留 ⇒ 后续结论错）。
 3. **回归**：`services/pi-runtime` 全量 `node --test` 绿；`pnpm typecheck` 绿。
@@ -312,7 +315,7 @@ sequenceDiagram
    短路而**因错误原因通过**。
    而生产覆写发生在 **after_tool**（`propose_plan` 终态触发，无短路）⇒ 判据已全部改打 after_tool 路径
    （`toolset-restore.test.ts` 头部注释已写明该理由）。
-2. **变异自检 8/8 转红** ⇒ 判据确实咬住缺陷（非「跑过了」当证据）。
+2. **变异自检 9/9 转红** ⇒ 判据确实咬住缺陷（非「跑过了」当证据）。
 3. **既有测试的适配**：`registerPlanGateHooks` 新增**必填** `base` ⇒ 5 个既有测试文件共 15 处调用点
    需补权威面（`plan-gate-wiring.test.ts` 8 / `session-manager.plan-gate.test.ts` 4 /
    `toolset-heal.test.ts` 1 / `turn-budget.integration.test.ts` 1 / `index.ts` 1 生产接线）。
@@ -320,6 +323,13 @@ sequenceDiagram
 4. **既有语义不得被改动**：D4「合并加回」（窄化窗口内 tool_search 激活的延迟工具不丢）由既有
    `B-1 还原保护 tool_search 激活` 用例钉住 ⇒ 还原目标集实现为
    `computeRestore(current, computeRestored(base, activated))`（**合并**，非纯替换）。
+5. **第二处判据自身缺陷（方向反了）**：初版 `state_mismatch` 判据 = 「还原**零差异** 且
+   `base ∩ gated ≠ ∅`」。推演发现**方向反了**：零差异 ⇒ `current == desired` ⇒ `desired ⊇ base`
+   ⇒ `current` 已含全部 gated 工具 ⇒ **声明集是完整的** ⇒ 该条件命中时恰恰**没有事故**
+   ⇒ ①会在声明集完整时误报（指标变噪音）②真正的异常形态（「写盘成功但写工具仍不可见」）**打不出来**。
+   ⇒ 改为「**写盘之后**重读 lane，仍缺 `base ∩ gated` ⇒ 打点」，并补 `L0-5`（vendor 裁剪写工具 ⇒ 必须打点）
+   与 `L0-5 b`（正常还原 ⇒ 零告警，防「假绿变假红」）。
+   ⭐ 教训：**判据的方向也要推演**——「看起来能触发」不等于「触发时代表的问题成立」。
 
 ## 8. 风险与回滚
 

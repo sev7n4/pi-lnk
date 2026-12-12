@@ -215,23 +215,34 @@ async function applyToolsetOverlay(
 			const added = desired.filter((n) => !current.includes(n));
 			if (added.length === 0) {
 				// 零偏差 ⇒ 不写盘（cache 零扰动）。
-				// ⚠️ 但「解锁后写工具仍不在声明集」正是生产事故形态（空转还原）——
-				// 该会话本应有 gated 工具（base ∩ gated ≠ ∅）却零差异 ⇒ 打异常信号。
-				const gatedBase = baseNames.filter((n) => PLAN_GATED_TIERS.has(tiers.get(n) ?? ""));
-				if (gatedBase.length > 0) {
-					metrics.observeToolsetGateAnomaly?.("state_mismatch");
-				}
+				// ⚠️ 此处**不打** state_mismatch：零偏差 ⇒ current == desired ⇒ desired ⊇ base
+				// ⇒ current 已含 base ∩ gated ⇒ **写工具都在**（声明集完整）⇒ 打点即假警报。
+				// 真正的异常（「解锁了但写工具仍不可见」）只可能出现在**写盘之后**——见下方校验。
 				if (wasNarrowed) markToolsetRestored(planKey, []);
 				setToolsetNarrow(planKey, false, []);
 				metrics.observeToolsetGateNarrow?.("restore", 0);
 				return;
 			}
 			await lane.setActiveTools(desired, context);
+			// L3 异常态校验（**写盘后**）：vendor 可能因 `activeToolNames ⊆ config.tools`
+			// 校验或白名单收敛而**裁掉**写工具 ⇒ 写盘「成功」但声明集仍缺 gated 工具
+			// ⇒ 这就是「用户已确认、写工具却不可见」的真异常 ⇒ 必须可观测。
+			// ⚠️ 判据方向：不是「零差异」，而是「**写完之后仍缺**」——前者恒不成立（见上）。
+			const after = await lane.getActiveTools(context);
+			const stillMissing = baseNames.filter(
+				(n) => PLAN_GATED_TIERS.has(tiers.get(n) ?? "") && !after.includes(n),
+			);
+			if (stillMissing.length > 0) {
+				metrics.observeToolsetGateAnomaly?.("state_mismatch");
+			}
 			if (wasNarrowed) markToolsetRestored(planKey, added);
 			setToolsetNarrow(planKey, false, []);
 			metrics.observeToolsetGateNarrow?.("restore", added.length);
 		}
 	} catch (err) {
+		// fail-open：声明集是优化不是正确性（before_tool 拦截仍在）。
+		// ⚠️ 但**还原**失败 = 写工具没回来 ⇒ 正是本次事故形态 ⇒ 必须可观测。
+		if (!narrow) metrics.observeToolsetGateAnomaly?.("state_mismatch");
 		process.stderr.write(
 			`[plan-gate] toolset overlay ${narrow ? "narrow" : "restore"} 失败（fail-open，before_tool 拦截仍在）：` +
 				`${err instanceof Error ? err.message : String(err)}\n`,

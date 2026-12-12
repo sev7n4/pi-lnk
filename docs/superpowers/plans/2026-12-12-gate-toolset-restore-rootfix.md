@@ -110,7 +110,10 @@
 - `observeToolsetGateNarrow(kind, restoredCount?)`：`restoredCount === 0` ⇒ 计 `noop`，否则 `applied`；
   第二参省略 ⇒ 按 `applied` 计（**向后兼容**既有调用）。Prometheus 行：`{kind="…",outcome="…"}`（`kind` 标签保留，契约不破）。
 - 新增异常态计数：`observeToolsetGateAnomaly(kind)`，kind ∈ `state_mismatch`
-  （判据 = 还原零偏差 **且** `base ∩ gated ≠ ∅`——纯读会话还原必然零偏差，不加此条件会变噪音）。
+  （判据 = **写盘之后**重读 lane，`base ∩ gated` 仍有工具不在声明集 ⇒ 打点）。
+  ⚠️ 初版判据写成「零差异 + base∩gated≠∅」**方向反了**（零差异 ⇒ 声明集反而是完整的 ⇒ 误报），
+  真正的异常形态打不出来 ⇒ 已改为「写盘后仍缺」，并加判据 `L0-5`（vendor 裁剪写工具 ⇒ 必须打点）
+  与 `L0-5 b`（正常还原 ⇒ 零告警）。
 - Prometheus 行沿用既有 `Map` + 有限 key 范式（**不引入高基数标签**）。
 
 ### 2.7 `compaction-summary.ts`（L4）
@@ -120,13 +123,13 @@
 
 ## 阶段 3 · 验证（已执行）
 
-- [x] `services/pi-runtime` 全量 `node --test` 绿：**2310 pass / 0 fail**（含新增 27 项）
+- [x] `services/pi-runtime` 全量 `node --test` 绿：**2312 pass / 0 fail**（含新增 29 项；`# cancelled 0` / `# skipped 0` ⇒ 无用例被取消掩盖）
 - [x] `services/pi-runtime` typecheck 绿（`tsc --noEmit` exit 0）
 - [x] `pnpm verify-spec-figures` 绿（本规格 2 张 Mermaid 图已登记图号与图注 ⇒ **0 错误**）
 - [x] 变更自审：declared set 写点仍唯一
       （`grep -rn setActiveTools services/pi-runtime/src --include="*.ts" | grep -v test`
       ⇒ `plan-gate-wiring.ts` 3 处 + `session-manager.ts:3554`（子代理白名单收敛，**既有**、不同上下文）；新增的 `getBaseToolNames()` 是**只读**访问器）
-- [x] 变异自检 **8/8 按预期转红**（脚本 `~/.workbuddy/probes/l0_l2_l3_l4_mutation_check.py`）
+- [x] 变异自检 **9/9 按预期转红**（脚本 `~/.workbuddy/probes/l0_l2_l3_l4_mutation_check.py`）
 - [x] 提交 + push + 开 PR + 盯 CI 全绿
 - [ ] **合并/部署/生产取证需用户单独授权**
 
@@ -146,10 +149,20 @@
 | M2 | 还原改回 `computeRestore(current, 记账.removed)`（还原绑回进程内存态） | L0-2 / L0-2b / L0-2c |
 | M3 | `outcome` 恒 `applied`（空转也计成功＝生产假绿） | L3-1 |
 | M4 | `observeToolsetGateAnomaly` 不计数 | L3-2 |
+| M4b | 去掉写盘后校验（真异常形态打不出来＝死指标） | L0-5 |
 | M5 | 删压缩纪律句 | L4-1 |
 | M6 | 解锁态不注入「已恢复」（披露不对称） | L2-a c |
 | M7 | 去掉过期披露过滤 | L2-b |
 | M8 | 恢复编造计数「18 次」 | L2-c |
+
+### 3.3 实施期第二处「判据自身缺陷」（方向反了 ⇒ 会误报 + 打不出真异常）
+
+初版 `state_mismatch` 判据 = 「还原**零差异** 且 `base ∩ gated ≠ ∅`」。
+推演发现**方向反了**：零差异 ⇒ `current == desired` ⇒ `desired ⊇ base` ⇒ `current` 已含全部 gated 工具
+⇒ **声明集是完整的** ⇒ 该条件命中时恰恰是**没有事故** ⇒ ① 会在声明集完整时误报（指标变噪音）
+② 真正的异常形态（「写盘成功但写工具仍不可见」）**打不出来**。
+⇒ 改为「**写盘之后**重读 lane，仍缺 `base ∩ gated` ⇒ 打点」，并补两条判据：
+`L0-5`（vendor 裁剪写工具 ⇒ 必须打点）与 `L0-5 b`（正常还原 ⇒ 零告警，防假绿变假红）。
 
 ### 3.3 既有测试的适配（`base` 必填 ⇒ 15 处调用点补权威面）
 

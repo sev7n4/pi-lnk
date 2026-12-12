@@ -43,12 +43,21 @@ const TIERS = new Map<string, string | undefined>([
 function setup(
 	key: string,
 	initial: string[],
-	opts?: { base?: string[]; activated?: string[] },
+	opts?: {
+		base?: string[];
+		activated?: string[];
+		/** 模拟 vendor 拒绝/裁剪：写盘时被剔除的工具名（`activeToolNames ⊆ config.tools` 校验等）。 */
+		clipRejected?: string[];
+		/** 异常态打点收集器（`observeToolsetGateAnomaly` 的 kind）。 */
+		anomalies?: string[];
+	},
 ) {
 	let current = [...initial];
 	const applied: string[][] = [];
 	const base = opts?.base ?? initial;
 	const activated = opts?.activated ?? [];
+	const clipRejected = new Set(opts?.clipRejected ?? []);
+	const anomalies = opts?.anomalies ?? [];
 	const handlers = new Map<string, (...args: never[]) => Promise<unknown>>();
 	const harness = {
 		hooks: {
@@ -60,14 +69,20 @@ function setup(
 			getActiveTools: async () => [...current],
 			setActiveTools: async (names: string[]) => {
 				applied.push([...names]);
-				current = [...names];
+				current = names.filter((n) => !clipRejected.has(n));
 			},
 		}),
 	} as unknown as AgentHarness<LnkpiToolContext>;
 	registerPlanGateHooks(harness, {
 		planKey: key,
 		tiers: TIERS,
-		metrics: { observePlanGateBlocked() {}, observeToolsetGateNarrow() {} } as never,
+		metrics: {
+			observePlanGateBlocked() {},
+			observeToolsetGateNarrow() {},
+			observeToolsetGateAnomaly(kind: string) {
+				anomalies.push(kind);
+			},
+		} as never,
 		base: () => base,
 		activated: () => activated,
 	});
@@ -243,8 +258,45 @@ test("L0-4 activated 为空 ⇒ 还原集 = base（不引入模型自报、不�
 	resetPlanState(key);
 });
 
-/* ===== 纯函数层：computeRestored ===== */
+/* ===== L3 异常态可观测：写盘后仍缺 gated 工具 ===== */
 
+test("L0-5 写盘后校验：vendor 裁掉写工具 ⇒ 打 state_mismatch（真异常才可观测）", async () => {
+	const key = "l0-anomaly";
+	resetPlanState(key);
+	const anomalies: string[] = [];
+	const s = setup(key, ["write_a", "gen_a", "read_a"], {
+		base: ["write_a", "gen_a", "read_a"],
+		activated: [],
+		// 模拟 vendor 拒绝裁剪（activeToolNames ⊆ config.tools 校验 / 白名单收敛）
+		clipRejected: ["write_a", "gen_a"],
+		anomalies,
+	});
+	await s.runAfterTool({ plan: { decision: "timeout" } });
+	await s.runAfterTool({ plan: { decision: "execute" } });
+	assert.deepEqual(
+		anomalies,
+		["state_mismatch"],
+		"写盘后写工具仍不在声明集 ⇒ 必须打异常信号（用户已确认却写不了）",
+	);
+	resetPlanState(key);
+});
+
+test("L0-5 b 正常还原 ⇒ 不得误报 state_mismatch（声明集完整时零告警）", async () => {
+	const key = "l0-no-false-alarm";
+	resetPlanState(key);
+	const anomalies: string[] = [];
+	const s = setup(key, ["write_a", "gen_a", "read_a"], {
+		base: ["write_a", "gen_a", "read_a"],
+		activated: [],
+		anomalies,
+	});
+	await s.runAfterTool({ plan: { decision: "timeout" } });
+	await s.runAfterTool({ plan: { decision: "execute" } });
+	assert.deepEqual(anomalies, [], "正常还原后声明集完整 ⇒ 零告警（否则指标即噪音）");
+	resetPlanState(key);
+});
+
+/* ===== 纯函数层：computeRestored ===== */
 test("computeRestored：base ∪ activated 去重保序，base 序在前", () => {
 	assert.deepEqual(computeRestored(["a", "b"], ["b", "c"]), ["a", "b", "c"]);
 	assert.deepEqual(computeRestored([], ["x"]), ["x"]);
