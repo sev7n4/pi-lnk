@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { DELIVERY_PLAN_VERSION, deliveryPlanDigest, type DeliveryExecution, type DeliveryPlan } from '@lnkpi/shared'
+import {
+	DELIVERY_PLAN_VERSION,
+	deliveryPlanDigest,
+	type DeliveryExecution,
+	type DeliveryPlan,
+	type RepairHandoff,
+} from '@lnkpi/shared'
 import { DELIVERY_EXECUTION_KEY } from './delivery-execution.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
 
@@ -85,6 +91,8 @@ function fakeDeps(nodes: Node[]) {
 	}
 	const advances: Array<{ key: string; status: string; detail?: string }> = []
 	const resumes: Array<{ key: string }> = []
+	const repairs: Array<{ key: string }> = []
+	const handoffs: Array<{ key: string; detail?: string }> = []
 	/**
 	 * ⭐ 替身必须**忠实落盘**（真实 `resume`/`advance` 都写回 `node.data.deliveryExecution`）
 	 * ⇒ 否则第二 tick 读到的仍是旧事务 ⇒ 测的是替身缺陷，不是产品行为。
@@ -122,10 +130,54 @@ function fakeDeps(nodes: Node[]) {
 			writeExec(next)
 			return { ok: true, execution: next }
 		},
+		/**
+		 * ⭐ A2-2 自愈入口的替身：**忠实实现** `repairDeliveryExecution` 的语义
+		 * （失败步 → pending、state → running、`repair#N` 计数 +1）。
+		 * ⚠️ 必须落盘 ⇒ 否则下一 tick 读到的仍是旧事务 ⇒ 测的是替身缺陷，不是产品行为。
+		 */
+		repair: async (i: { key: string }) => {
+			repairs.push(i)
+			const current = JSON.parse(session.canvasData) as typeof canvas
+			const node = current.nodes.find((n) => n.id === 'anchor')
+			const execValue = node?.data[DELIVERY_EXECUTION_KEY] as DeliveryExecution | undefined
+			if (!execValue) return { ok: false, execution: null, error: 'no_execution' }
+			const prev = execValue.steps.find((s) => s.key === i.key)
+			const priorDetail = prev?.detail ?? ''
+			const prevMatch = /repair#(\d+)/.exec(priorDetail)
+			const count = (prevMatch ? Number.parseInt(prevMatch[1]!, 10) : 0) + 1
+			const next: DeliveryExecution = {
+				...execValue,
+				state: 'running',
+				steps: execValue.steps.map((s) =>
+					s.key === i.key
+						? { key: s.key, status: 'pending' as const, detail: `${priorDetail ? `${priorDetail} ` : ''}repair#${count}` }
+						: s,
+				),
+			}
+			writeExec(next)
+			return { ok: true, execution: next }
+		},
+		/**
+		 * ⭐ A2-2 交回入口的替身：`needs_repair → awaiting_user`（状态迁移，步不变）。
+		 */
+		handoff: async (i: { key: string; detail?: string; handoff?: RepairHandoff }) => {
+			handoffs.push(i)
+			const current = JSON.parse(session.canvasData) as typeof canvas
+			const node = current.nodes.find((n) => n.id === 'anchor')
+			const execValue = node?.data[DELIVERY_EXECUTION_KEY] as DeliveryExecution | undefined
+			if (!execValue) return { ok: false, execution: null, error: 'no_execution' }
+			const next: DeliveryExecution = {
+				...execValue,
+				state: 'awaiting_user',
+				...(i.handoff ? { handoff: i.handoff } : {}),
+			}
+			writeExec(next)
+			return { ok: true, execution: next }
+		},
 	}
 	const runner = new DeliveryRunnerService(prisma as never, tools as never, timelines as never, execution as never)
 	const tick = () => runner.tick({ sessionId: 's1', userId: 'u1', nodeId: 'anchor' })
-	return { runner, tick, starts, createCalls, advances, resumes }
+	return { runner, tick, starts, createCalls, advances, resumes, repairs, handoffs }
 }
 
 const anchorNode = (execValue: DeliveryExecution, p = plan()): Node => ({
@@ -161,6 +213,12 @@ describe('T2 · needs_repair 事务的恢复接线', () => {
 		expect(d.starts).toEqual([])
 		expect(d.advances).toEqual([])
 		expect(r.decision).toEqual({ kind: 'noop' })
+		// ⭐⭐ S-13：`generate` 步**不在 A2 的域**（唯一候选动作付费 ⇒ `autoEligible: false`）
+		// ⇒ A2 既不修复、**也不交回** ⇒ 事务留在 `needs_repair` ⇒ **A1 仍能按画布事实复活**
+		// ⇒ ⛔ 若这里出现 handoff ⇒ A1 的复活路径被永久关闭（`decideRunnerResume` 只认 needs_repair）
+		// ⇒ 用户手动重试成功后事务永远停在 awaiting_user ⇒ 交付永远不完成。
+		expect(d.repairs).toEqual([])
+		expect(d.handoffs).toEqual([])
 	})
 
 	it('AC-4：计划指纹变化 ⇒ 不恢复（fail-closed）', async () => {
@@ -171,7 +229,7 @@ describe('T2 · needs_repair 事务的恢复接线', () => {
 		expect(d.starts).toEqual([])
 	})
 
-	it('AC-6：失败步不是 generate（timeline 失败）⇒ 不恢复（不可由画布事实判定）', async () => {
+	it('AC-6：失败步不是 generate（timeline 失败）⇒ A1 不恢复（不可由画布事实判定），但 A2 接管自愈', async () => {
 		const e = repairedExec({
 			steps: [
 				{ key: 'generate', status: 'done' },
@@ -183,6 +241,10 @@ describe('T2 · needs_repair 事务的恢复接线', () => {
 		await d.tick()
 		expect(d.resumes).toEqual([])
 		expect(d.starts).toEqual([])
+		// ⭐ A2-2：`timeline` 步**在 A2 的域内**（有 autoEligible 动作）⇒ 失败步被重置为可执行态
+		// ⇒ 下一 tick 由既有 `decideRunnerStep` 正常推进（不新造推进逻辑）。
+		expect(d.repairs).toEqual([expect.objectContaining({ key: 'timeline' })])
+		expect(d.handoffs).toEqual([])
 	})
 
 	it('AC-5：恢复次数达上界 ⇒ 不恢复', async () => {
@@ -197,6 +259,9 @@ describe('T2 · needs_repair 事务的恢复接线', () => {
 		await d.tick()
 		expect(d.resumes).toEqual([])
 		expect(d.starts).toEqual([])
+		// ⭐ S-13：`generate` 步不在 A2 的域 ⇒ A2 不动作（更不交回）⇒ 事务留在 needs_repair。
+		expect(d.repairs).toEqual([])
+		expect(d.handoffs).toEqual([])
 	})
 
 	it('恢复写回失败（execution.resume 返回 ok=false）⇒ 不推进、不派发', async () => {

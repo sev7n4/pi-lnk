@@ -16,6 +16,13 @@ export * from './deliveryPlan'
 export * from './deliveryPlanReceipt'
 export * from './deliveryExecution'
 export * from './deliveryRunner'
+// ⭐⭐ A2-1 的自愈阶梯纯函数层（2026-12-12）。
+// ⚠️⚠️ **这行出口曾被漏掉** ⇒ `decideRepair` / `repairDeliveryExecution` /
+// `handoffDeliveryExecution` 等在**包外完全不可见** —— A2-1 的单测直接 import 源文件
+// ⇒ 本地全绿，但服务端 `import { decideRepair } from '@lnkpi/shared'` 报
+// `decideRepair is not a function` ⇒ **「本地测试绿 ≠ 集成可用」**。
+// ⇒ A2-2 接线时才发现（规格 S-12）⇒ 「零 shared 改动」承诺由此不成立。
+export * from './deliveryRepair'
 export * from './freeTextConfirmIntent'
 export * from './canvas/selectionDigest'
 export * from './canvas/duplicateSubgraph'

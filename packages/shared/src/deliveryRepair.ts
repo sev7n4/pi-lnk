@@ -447,6 +447,32 @@ function handoffDecision(ctx: RepairContext, stepKey: DeliveryExecutionStepKey, 
 }
 
 /**
+ * ⭐⭐ 给失败步的 `detail` 追加 `repairAt=<ISO>`（**只追加一次** ⇒ 幂等）。
+ *
+ * ⚠️ 为什么幂等是硬要求：每次都追加 ⇒ 起点被刷新 ⇒ `autoElapsedMs` 恒为 0
+ * ⇒ 总时长上界（`REPAIR_MAX_TOTAL_MS`）**永不触发**。
+ *
+ * ⭐ **为什么放在 shared（而不是服务层私有函数）**：
+ * 服务层实现 + 测试替身各写一份 ⇒ 替身会与生产**漂移** ⇒
+ * 「去掉幂等」这种变异**测不出来** ⇒ 判据假绿（本轮变异自检 M4 实证）。
+ * ⇒ 纯函数下沉到 shared ⇒ 生产与替身**共用同一份** ⇒ 变异必红。
+ */
+export function ensureRepairAt(
+	exec: DeliveryExecution,
+	key: DeliveryExecutionStepKey,
+	now: string,
+): DeliveryExecution {
+	const idx = exec.steps.findIndex((s) => s.key === key)
+	if (idx < 0) return exec
+	const current = exec.steps[idx]!
+	const prior = current.detail ?? ''
+	if (prior.includes('repairAt=')) return exec
+	const steps = exec.steps.slice()
+	steps[idx] = { ...current, detail: `${prior ? `${prior} ` : ''}repairAt=${now}` }
+	return { ...exec, steps }
+}
+
+/**
  * ⭐⭐ **自愈恢复转移：本模块唯一打破步骤单调性的入口**（规格 §5.7）。
  *
  * ⚠️⚠️ **不复用 A1 的 `resumeDeliveryExecution`**：
@@ -486,7 +512,10 @@ export function repairDeliveryExecution(
 		? priorDetail.replace(new RegExp(`${REPAIR_COUNT_PREFIX}\\d+`), `${REPAIR_COUNT_PREFIX}${count}`)
 		: `${priorDetail ? `${priorDetail} ` : ''}${REPAIR_COUNT_PREFIX}${count}`
 	steps[idx] = { key, status: 'pending', detail: reason }
-	return { ...exec, state: 'running', steps, updatedAt: stamp }
+	// ⚠️⚠️ **必须清掉过期的交回件**（A2-2）：事务回到 `running` ⇒ 旧的 `handoff` 已失效
+	// ⇒ 不清 ⇒ 前端会同时看到「正在自动修复」与一张过期的修复卡片 ⇒ **两个真相源**。
+	const { handoff: _staleHandoff, ...rest } = exec
+	return { ...rest, state: 'running', steps, updatedAt: stamp }
 }
 
 /**
