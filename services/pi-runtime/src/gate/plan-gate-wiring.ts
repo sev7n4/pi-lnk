@@ -17,7 +17,7 @@ import type { AgentHarness, Context, JsonValue } from "@earendil-works/pi-agent-
 import type { LnkpiToolContext } from "../tools/types.js";
 import type { Metrics } from "../metrics.js";
 import { getTodoState } from "../tools/todo.js";
-import { planGateEnabled } from "../runtime-config.js";
+import { planGateEnabled, planToolsetNarrowEnabled } from "../runtime-config.js";
 import {
 	consumePlanExecutionSignal,
 	shouldBlockForPlan,
@@ -27,6 +27,7 @@ import {
 	markToolsetRestored,
 	consumeEverNarrowed,
 	getToolsetNarrow,
+	planGateBlockReason,
 	PLAN_GATED_TIERS,
 } from "./plan-gate.js";
 import {
@@ -297,8 +298,8 @@ export function registerPlanGateHooks(
 		metrics.observePlanGateBlocked(event.toolName);
 		return {
 			block: {
-				reason:
-					"方案待用户确认：请先用 propose_plan 征得用户确认（或与用户澄清下一步），确认前不写画布、不调生成。",
+				// L1：reason 按「是否真被物理摘除」分支——窄化回滚态说「已移除」，L1 常态说「仍在列表」。
+				reason: planGateBlockReason({ narrowed: getToolsetNarrow(planKey).narrowed }),
 			},
 		};
 	});
@@ -315,20 +316,28 @@ export function registerPlanGateHooks(
 		const decision = (event.details as { plan?: { decision?: unknown } } | undefined)?.plan
 			?.decision;
 		if (typeof decision !== "string" || !PLAN_DECISIONS.has(decision)) return undefined;
-		await applyToolsetOverlay(
-			harness,
-			context,
-			resolveKey(),
-			decision !== "execute",
-			tiers,
-			metrics,
-			faces,
-		);
+		// ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md）：动态窄化**默认下线**。
+		// 声明集恒定 ⇒ 能力门禁只由 before_tool 承担（fail-closed）⇒ 写工具不会因
+		// 记账/还原出错而永久不可见（结构性根治）。窄化开关 on 时走旧路径（回滚态）。
+		if (planToolsetNarrowEnabled()) {
+			await applyToolsetOverlay(
+				harness,
+				context,
+				resolveKey(),
+				decision !== "execute",
+				tiers,
+				metrics,
+				faces,
+			);
+		}
 		return undefined;
 	});
 	// - before_run（跨 run 态收敛）：覆盖 seedPlanState resume 播种、keep/timeout 跨 run
 	//   持续。幂等：pending 与收缩态一致时跳过（防重复差分/重复打点）。
+	//   ⭐ L1：窄化默认下线 ⇒ 声明集恒定 ⇒ **无收敛目标** ⇒ 直接早退；
+	//   窄化开关 on（回滚态）时行为与 L0 逐字节一致。
 	harness.hooks.on("before_run", async (_event, context) => {
+		if (!planToolsetNarrowEnabled()) return undefined;
 		const planKey = resolveKey();
 		const pending = isPlanPending(planKey);
 		const { narrowed } = getToolsetNarrow(planKey);
