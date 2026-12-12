@@ -37,6 +37,17 @@ interface PlanSessionState {
 	/** L0：曾发生过窄化（记账位）。还原时读即清——用于区分「本次还原值得播报」
 	 *  （曾被门禁摘过工具）与「纯读会话本来就无 gated 工具」（后者不是恢复事件）。 */
 	everNarrowed: boolean;
+	/**
+	 * L1（spec 2026-12-13-gate-before-tool-only-design.md）：**门禁解除**一次性信号。
+	 *
+	 * L1 下工具**从未被移除**（声明集恒定）⇒ 旧的「已恢复工具」信号（`restoredTools`）
+	 * 恒不产生 ⇒ 模型在 execute 之后收不到任何「现在可以写了」的告知 ⇒ 会继续守着
+	 * 「写工具被挡住」的旧认知绕路。故本信号承载**门禁状态翻转**这一事实。
+	 *
+	 * 置位点唯一：`markPlanDecision(key, "execute")`（execute 是**唯一**解锁路径）。
+	 * `seedPlanState`（resume 播种）**不**置位——那是跨 run 播种，不是「用户刚确认」。
+	 */
+	unblocked?: boolean;
 }
 
 const store = new Map<string, PlanSessionState>();
@@ -64,9 +75,23 @@ export function markPlanDecision(key: string, decision: PlanDecision): void {
 	if (decision === "execute") {
 		s.pending = false;
 		s.executedThisRun = true;
+		// L1：门禁解除信号——execute 是唯一解锁路径 ⇒ 此处是唯一置位点。
+		// 披露层据此对称告知模型「门禁已解除，现在可以直接调用」。
+		s.unblocked = true;
 	} else {
 		s.pending = true;
 	}
+}
+
+/**
+ * L1：消费「门禁解除」一次性信号。返回 false = 无待播报事件。
+ * 消费即清（防每轮重复注入膨胀上下文）。
+ */
+export function consumeUnblockSignal(key: string): boolean {
+	const s = stateFor(key);
+	if (!s.unblocked) return false;
+	s.unblocked = false;
+	return true;
 }
 
 export function seedPlanState(key: string, decision: PlanDecision): void {
@@ -90,8 +115,13 @@ export function resetPlanState(key: string): void {
 	store.delete(key);
 }
 
-/** B-1 声明集收缩记账（plan §2-D1）：收缩/还原完成后由 wiring 回写；
- *  before_run/after_tool 幂等判定读这里。removed 传 undefined = 保持原名单（只翻状态位）。 */
+/**
+ * B-1 声明集收缩记账（plan §2-D1）：收缩/还原完成后由 wiring 回写；
+ *  before_run/after_tool 幂等判定读这里。removed 传 undefined = 保持原名单（只翻状态位）。
+ *
+ * ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md）：**仅窄化回滚态使用**。
+ * L1 默认（`PI_RUNTIME_PLAN_TOOLSET_NARROW=off`）下动态窄化路径不可达 ⇒ 本记账恒空。
+ */
 export function setToolsetNarrow(key: string, narrowed: boolean, removed?: string[]): void {
 	const s = stateFor(key);
 	s.toolsetNarrowed = narrowed;
@@ -168,6 +198,35 @@ export function shouldBlockForPlan(toolName: string, tier: string | undefined, k
 	if (!isPlanPending(key)) return false;
 	if (PLAN_EXEMPT_TOOLS.has(toolName)) return false;
 	return PLAN_GATED_TIERS.has(tier ?? "");
+}
+
+/**
+ * L1：`before_tool` 阻断的 reason code（spec 2026-12-13-gate-before-tool-only-design.md §8）。
+ *
+ * 措辞纪律（对齐 Claude Code reason code 范式，E7）：
+ * ① **说清为何被拒**——门禁在，工具被挡住；
+ * ② **说清工具还在不在**——L1 常态下工具**仍在模型列表**（并未被移除）；
+ * ③ **说清如何恢复**——等用户点「开始执行」或重新 propose_plan；
+ * ④ **承诺恢复时告知**——避免模型守着失效认知绕路。
+ *
+ * ⭐ 必须按 `narrowed` 分支：窄化回滚态下工具**确实**被物理摘除 ⇒ 若也说「仍在列表」就是**说谎**
+ * （模型会去找一个它其实调不到的工具）。禁造数：不得出现任何编造的次数。
+ */
+export function planGateBlockReason(opts: { narrowed: boolean }): string {
+	if (opts.narrowed) {
+		return (
+			"方案待用户确认：写画布与生成类工具当前被门禁挡住" +
+			"（它们已被临时从你的可用工具列表移除，确认后会重新出现）。" +
+			"请等待用户在确认卡点点「开始执行」，或重新 propose_plan 提交方案征求确认；" +
+			"确认后会在此告知你。"
+		);
+	}
+	return (
+		"方案待用户确认：写画布与生成类工具当前被门禁挡住" +
+		"（工具仍在你的可用工具列表里，只是此刻调用会被拒绝，确认后即可直接调用）。" +
+		"请等待用户在确认卡点点「开始执行」，或重新 propose_plan 提交方案征求确认；" +
+		"确认后会在此告知你。"
+	);
 }
 
 /** transcript 反向扫描最后一条 propose_plan 的 decision。

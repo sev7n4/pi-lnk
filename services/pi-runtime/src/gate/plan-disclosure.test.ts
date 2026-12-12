@@ -1,6 +1,11 @@
 /**
  * plan-pending 状态披露纯函数测试（spec 2026-12-07-plan-gate-state-disclosure-design.md）。
- * 判据：仅当 pending 且工具集被收缩时产出状态消息；其余零注入（防长上下文膨胀）。
+ *
+ * ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md §4.2）**显式推翻**旧判据
+ * 「pending=true 但未收缩 ⇒ 零注入」：L1 下工具**不再被物理摘除**（声明集恒定），
+ * `narrowed` 恒 false ⇒ 若仍按「未收缩 ⇒ 不注入」，模型将**完全收不到**「为何被拒」
+ * 的说明（门禁在挡、却无任何解释）⇒ 认知反而更差。
+ * ⇒ 新判据：pending ⇒ 一律注入；措辞按 `narrowed` 分支（摘除语义 vs 阻断语义）。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,12 +29,13 @@ test("pending=false ⇒ 零注入", () => {
 	);
 });
 
-test("pending=true 但未收缩 ⇒ 零注入", () => {
-	assert.equal(
-		buildPlanDisclosure({ pending: true, narrowed: false }),
-		undefined,
-		"工具集未被门禁收缩时不注入",
-	);
+test("L1：pending=true 但未收缩 ⇒ 注入「被门禁挡住」语义（非零注入）", () => {
+	const msg = buildPlanDisclosure({ pending: true, narrowed: false });
+	assert.ok(msg, "L1 下工具未被移除，但模型仍需知道为何被拦");
+	assert.ok(msg.includes(DISCLOSURE_MARKER), "含幂等 marker");
+	assert.ok(msg.includes("门禁"), "说明被门禁挡住");
+	assert.ok(!msg.includes("移除"), "L1 常态不得说「移除」——工具并未被移除");
+	assert.ok(msg.includes("不要反复搜索"), "直接堵住本次事故的 18 次 tool_search 行为");
 });
 
 test("被移除名单可选展示：给出具体工具名帮助模型定位", () => {

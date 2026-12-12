@@ -538,15 +538,30 @@ describe("tool_search miss 诚实性（plan-pending 披露，spec 2026-12-07）"
 	const textOf = (res: { content: Array<{ type: string; text?: string }> }) =>
 		res.content[0].type === "text" ? (res.content[0].text ?? "") : "";
 
-	it("pending=true miss ⇒ 文案点名常驻工具被门禁临时隐藏 + tool_search 无法找回", async () => {
+	it("pending=true miss（窄化回滚态 narrowed=true）⇒ 文案点名常驻工具被门禁临时隐藏 + tool_search 无法找回", async () => {
 		const loader = createLoadToolsTool([pendingTool], undefined, {
-			getGateState: () => ({ pending: true }),
+			getGateState: () => ({ pending: true, narrowed: true }),
 		});
 		const res = await execute(loader, "upsert_media_node", { sessionId: "s1" });
 		const text = textOf(res);
 		assert.match(text, /常驻工具/);
 		assert.match(text, /临时从工具列表移除|临时不可用/);
 		assert.match(text, /tool_search.{0,12}无法找回/);
+		assert.match(text, /upsert_media_node/);
+	});
+
+	it("⭐ L1：pending=true miss（narrowed 缺省 = L1 常态）⇒ 不得说「临时移除/无法找回」", async () => {
+		// L1 下常驻工具**从未被物理摘除**（只是被门禁挡住）⇒ 说「临时隐藏/搜不到」是**错的**
+		//（会让模型误判平台没有该工具——正是生产事故的认知断链）。
+		const loader = createLoadToolsTool([pendingTool], undefined, {
+			getGateState: () => ({ pending: true }),
+		});
+		const text = textOf(await execute(loader, "upsert_media_node", { sessionId: "s1b" }));
+		assert.doesNotMatch(text, /临时从工具列表移除/, "L1 常态下工具未被移除");
+		assert.doesNotMatch(text, /无法找回/, "L1 常态下工具本来就在列表里，不需要找回");
+		assert.match(text, /本来就在/, "必须说明工具本来就在可用列表里");
+		assert.match(text, /不需要/, "必须说明不需要搜索");
+		assert.match(text, /常驻工具/);
 		assert.match(text, /upsert_media_node/);
 	});
 

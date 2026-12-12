@@ -421,6 +421,12 @@ export class Metrics {
 	 *  动机：生产 metrics `narrow=1/restore=2` 全绿，而实际 seq=12520 的「还原」是
 	 *  空转写回（写回值与窄化态逐字节相同）⇒ 空转也计 restore 成功 ⇒ 监控失明。
 	 *  `restoredCount` 省略（无第二参）⇒ 兼容旧调用，按 applied 计。
+	 *
+	 *  ⭐ L1（spec 2026-12-13-gate-before-tool-only-design.md）：窄化**默认下线**
+	 *  （`PI_RUNTIME_PLAN_TOOLSET_NARROW=off`）⇒ 本指标在 L1 常态下**恒为 0 / 不渲染**，
+	 *  这是**正常态**而非「指标未生效」⇒ 告警口径须改为：
+	 *  ① L1 下的主力门禁指标是 `pi_runtime_plan_gate_blocked_total`（阻断次数）；
+	 *  ② 本指标非 0 ⇒ 说明**窄化回滚态**被开启（人为回滚），需人工确认是否预期。
 	 */
 	observeToolsetGateNarrow(kind: "narrow" | "restore", restoredCount?: number): void {
 		const outcome = restoredCount === 0 ? "noop" : "applied";
