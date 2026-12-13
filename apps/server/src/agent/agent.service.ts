@@ -61,6 +61,10 @@ import { outOfTurnMetrics } from './out-of-turn-metrics'
 import {
   SessionEventBus,
   type TurnSettledBusEvent,
+  type DeliveryExecutionBusEvent,
+  type TurnAckBusEvent,
+  type TurnNotSubmittedBusEvent,
+  type UserUtteranceBusEvent,
 } from '../points/session-event-bus.service'
 import { ZodError } from 'zod'
 import { AgentCanvasToolsService } from './agent-canvas-tools.service'
@@ -1668,7 +1672,7 @@ export class AgentService implements OnModuleInit {
 
   async *runEventStream(
     sessionKey: string,
-    opts?: { lastEventId?: string; signal?: AbortSignal },
+    opts?: { lastEventId?: string; signal?: AbortSignal; sessionId?: string },
   ): AsyncGenerator<AgentStreamEvent> {
     const piUrl = this.getPiRuntimeUrl()
     // 维护态（PI_RUNTIME_MODE=off / 未配 URL）：旁听无处可挂，直接空流。
@@ -1676,6 +1680,35 @@ export class AgentService implements OnModuleInit {
     if (!piUrl) return
     const client = this.createPiRuntimeClient(piUrl)
     const queue: AgentStreamEvent[] = []
+    // ── G-4 路由键归一：总线事件的**订阅键集**（见规格 2026-12-13-sse-bus-session-route-key-design.md）──
+    //
+    // ⚠️⚠️ **为什么需要两个键**（2026-12-13 生产取证）：
+    //   · 订阅侧本方法的键 = `sessionKey` = controller 传的 `threadId?.trim() || sessionId`；
+    //   · 而总线 emit 侧的键**口径不统一**：`delivery_execution` / `credit_tx` /
+    //     `turn_settled` / `turn_ack` 用 **api sessionId**；`turn_not_submitted` 两路混用
+    //     （`baseThreadId` / api sessionId）；`user_utterance` 用 **threadKey**。
+    //   ⇒ 只要「重跑」把会话切到 pi fork 分支线程（`threadId ≠ sessionId`，且刷新后**持久化**）
+    //     ⇒ api sessionId 口径的事件**精确键匹配失败 ⇒ 事件 100% 丢弃**（总线无回放、无模糊匹配）
+    //     ⇒ 旁听端/多端看不到交付交回（G-4 症状），用户**必须手动刷新**。
+    //
+    // ⭐ **订阅侧双键、emit 侧零改动** ⇒ 零回归面：
+    //   · `threadId === sessionId` 时键集退化为单键 ⇒ 行为与改前**逐字节一致**；
+    //   · emit 侧每个事件只经**一个**键发出 ⇒ 双键键集中至多命中一个 ⇒ **不会产生重复帧**；
+    //   · `opts.sessionId` 缺省时退化为原行为（内部探针等非前端调用点不受影响）。
+    const routeKeys: string[] = (() => {
+      const sid = opts?.sessionId?.trim()
+      return sid && sid !== sessionKey ? [sessionKey, sid] : [sessionKey]
+    })()
+    /** 按路由键集逐键订阅，返回聚合退订函数（键相同只订一次 ⇒ 不重复）。 */
+    const subscribeByRoute = <T>(
+      subscribe: (key: string, fn: (ev: T) => void) => () => void,
+      fn: (ev: T) => void,
+    ): (() => void) => {
+      const unsubs = routeKeys.map((key) => subscribe(key, fn))
+      return () => {
+        for (const u of unsubs) u()
+      }
+    }
     let notify: (() => void) | null = null
     let finished = false
     // ── 统一事件通道 P0（spec 2026-11-04-unified-channel-event-projection-design）──
@@ -1690,10 +1723,13 @@ export class AgentService implements OnModuleInit {
     // 直接推入本方法既有 queue（主循环已会 yield），退订在 finally。
     let creditUnsub: (() => void) | undefined
     if (process.env.CREDIT_TX === 'on' && this.eventBus) {
-      creditUnsub = this.eventBus.subscribeSession(sessionKey, (ev: CreditTxEvent['data']) => {
-        queue.push({ type: 'credit_tx', data: ev } as unknown as AgentStreamEvent)
-        notify?.()
-      })
+      creditUnsub = subscribeByRoute<CreditTxEvent['data']>(
+        (key, fn) => this.eventBus!.subscribeSession(key, fn),
+        (ev) => {
+          queue.push({ type: 'credit_tx', data: ev } as unknown as AgentStreamEvent)
+          notify?.()
+        },
+      )
     }
     // ── S-17 补桥：交付执行事务状态 → task_list 帧（**回合外也必须能到**）──
     // ⚠️⚠️ **为什么不能只靠 streamFromPiRuntime 里那份桥**（2026-12-13 生产 CDP 取证）：
@@ -1709,26 +1745,32 @@ export class AgentService implements OnModuleInit {
     //   主路径 threadId===sessionId ⇒ 一致（与 turn_settled 补桥同款既有约束，不在此单修）。
     let deliveryExecutionUnsub: (() => void) | undefined
     if (typeof this.eventBus?.subscribeSessionDeliveryExecution === 'function') {
-      deliveryExecutionUnsub = this.eventBus.subscribeSessionDeliveryExecution(sessionKey, (ev) => {
-        const { sessionId: _routeKey, ...rest } = ev
-        for (const task of deliveryExecutionTaskEvents(rest)) {
-          queue.push(task as unknown as AgentStreamEvent)
-        }
-        // ⚠️ **必须唤醒**：主循环阻塞在 `await new Promise(resolve => notify = resolve)`，
-        //   不唤醒则帧要等下一次自然事件才被 drain（实测：交回后 10s 内零帧到达）。
-        notify?.()
-      })
+      deliveryExecutionUnsub = subscribeByRoute<DeliveryExecutionBusEvent>(
+        (key, fn) => this.eventBus!.subscribeSessionDeliveryExecution(key, fn),
+        (ev) => {
+          const { sessionId: _routeKey, ...rest } = ev
+          for (const task of deliveryExecutionTaskEvents(rest)) {
+            queue.push(task as unknown as AgentStreamEvent)
+          }
+          // ⚠️ **必须唤醒**：主循环阻塞在 `await new Promise(resolve => notify = resolve)`，
+          //   不唤醒则帧要等下一次自然事件才被 drain（实测：交回后 10s 内零帧到达）。
+          notify?.()
+        },
+      )
     }
     // turn_settled 补桥：streamConversation 结算块在 drain 模式下 emit（见
     // streamOpts.bridgeSettledToBus），本通道订阅注入。剥掉路由用 sessionId 再下发
     // （键不出现纪律：与重放通道的 executionEvents data 契约一致）。
     let settledUnsub: (() => void) | undefined
     if (this.eventBus) {
-      settledUnsub = this.eventBus.subscribeSessionTurnSettled(sessionKey, (ev) => {
-        const { sessionId: _routeKey, ...data } = ev
-        queue.push({ type: 'turn_settled', data } as unknown as AgentStreamEvent)
-        notify?.()
-      })
+      settledUnsub = subscribeByRoute<TurnSettledBusEvent>(
+        (key, fn) => this.eventBus!.subscribeSessionTurnSettled(key, fn),
+        (ev) => {
+          const { sessionId: _routeKey, ...data } = ev
+          queue.push({ type: 'turn_settled', data } as unknown as AgentStreamEvent)
+          notify?.()
+        },
+      )
     }
     // P3 G1：turn_ack / turn_not_submitted 补桥订阅（streamConversation drain 模式 emit）。
     // 剥掉路由用 sessionId 再下发（与 settled 补桥同口径）。两订阅共用一个退订聚合。
@@ -1738,16 +1780,22 @@ export class AgentService implements OnModuleInit {
     let turnAckUnsub: (() => void) | undefined
     if (this.eventBus) {
       const unsubs: Array<() => void> = [
-        this.eventBus.subscribeSessionTurnAck(sessionKey, (ev) => {
-          const { sessionId: _routeKey, ...data } = ev
-          queue.push({ type: 'turn_ack', data } as unknown as AgentStreamEvent)
-          notify?.()
-        }),
-        this.eventBus.subscribeSessionTurnNotSubmitted(sessionKey, (ev) => {
-          const { sessionId: _routeKey, ...data } = ev
-          queue.push({ type: 'turn_not_submitted', data } as unknown as AgentStreamEvent)
-          notify?.()
-        }),
+        subscribeByRoute<TurnAckBusEvent>(
+          (key, fn) => this.eventBus!.subscribeSessionTurnAck(key, fn),
+          (ev) => {
+            const { sessionId: _routeKey, ...data } = ev
+            queue.push({ type: 'turn_ack', data } as unknown as AgentStreamEvent)
+            notify?.()
+          },
+        ),
+        subscribeByRoute<TurnNotSubmittedBusEvent>(
+          (key, fn) => this.eventBus!.subscribeSessionTurnNotSubmitted(key, fn),
+          (ev) => {
+            const { sessionId: _routeKey, ...data } = ev
+            queue.push({ type: 'turn_not_submitted', data } as unknown as AgentStreamEvent)
+            notify?.()
+          },
+        ),
       ]
       turnAckUnsub = () => {
         for (const u of unsubs) u()
@@ -1761,17 +1809,20 @@ export class AgentService implements OnModuleInit {
     // 旧实例都缺本方法 ⇒ 缺省即退化（不接桥），不得让旁听流生成器崩溃。
     let utteranceUnsub: (() => void) | undefined
     if (typeof this.eventBus?.subscribeSessionUserUtterance === 'function') {
-      utteranceUnsub = this.eventBus.subscribeSessionUserUtterance(sessionKey, (ev) => {
-        const { sessionId: _routeKey, ...data } = ev
-        const type =
-          ev.kind === 'queued'
-            ? 'user_utterance_queued'
-            : ev.kind === 'consumed'
-              ? 'user_utterance_consumed'
-              : 'user_utterance_stuck'
-        queue.push({ type, data } as unknown as AgentStreamEvent)
-        notify?.()
-      })
+      utteranceUnsub = subscribeByRoute<UserUtteranceBusEvent>(
+        (key, fn) => this.eventBus!.subscribeSessionUserUtterance(key, fn),
+        (ev) => {
+          const { sessionId: _routeKey, ...data } = ev
+          const type =
+            ev.kind === 'queued'
+              ? 'user_utterance_queued'
+              : ev.kind === 'consumed'
+                ? 'user_utterance_consumed'
+                : 'user_utterance_stuck'
+          queue.push({ type, data } as unknown as AgentStreamEvent)
+          notify?.()
+        },
+      )
     }
     const unsubscribe = client.streamEvents(
       sessionKey,
@@ -3820,12 +3871,20 @@ export class AgentService implements OnModuleInit {
     // node.data.deliveryExecution（DB 权威）兜底。
     const deliveryExecutionUnsub = (() => {
       if (typeof this.eventBus?.subscribeSessionDeliveryExecution !== 'function') return undefined
-      return this.eventBus.subscribeSessionDeliveryExecution(sessionKey, (ev) => {
-        const { sessionId: _routeKey, ...rest } = ev
-        for (const task of deliveryExecutionTaskEvents(rest)) {
-          creditQueue.push(task as unknown as AgentStreamEvent)
-        }
-      })
+      // ── G-4 路由键归一：emit 键 = api sessionId，订阅键需覆盖 {sessionKey, sessionId} ──
+      // （spec 2026-12-13-sse-bus-session-route-key-design.md §5）
+      const routeKeys = sessionKey === sessionId ? [sessionKey] : [sessionKey, sessionId]
+      const unsubs = routeKeys.map((key) =>
+        this.eventBus!.subscribeSessionDeliveryExecution(key, (ev) => {
+          const { sessionId: _routeKey, ...rest } = ev
+          for (const task of deliveryExecutionTaskEvents(rest)) {
+            creditQueue.push(task as unknown as AgentStreamEvent)
+          }
+        }),
+      )
+      return () => {
+        for (const u of unsubs) u()
+      }
     })()
     // 可观测性专项 ④ + P1 skillId 转接：文本 /skill 命令优先，dock skillId 兜底；未知名 fail-soft 原文发送。
     // listSkills 仅在可能需要校验时调用（有命令或有 skillId/skillIds），失败降级 null（fail-soft）
