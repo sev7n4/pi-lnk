@@ -237,3 +237,85 @@ describe('applyTimelineOps（双通道共享 reducer，服务端 edit 与浮层�
     expect(r.timeline!.tracks.find((x) => x.nodeId === 'v1')!.sourceOutSec).toBe(2)
   })
 })
+
+/**
+ * G-1b · `replace_source`（刷新轨道素材指针）。
+ *
+ * 规格：docs/superpowers/specs/2026-12-13-delivery-material-replace-execution-design.md §5.1。
+ *
+ * ⭐⭐ **为什么这条 op 必需**（回代码核实的事实）：轨道的 `url` 是**创建时的快照**
+ * （`timelines.create` 把 `node.data.url` 拷贝进轨道）⇒ 用户换了源节点素材后，
+ * 已建成的时间线仍指向旧素材 ⇒ 重渲仍是旧画面。
+ */
+describe('applyTimelineOps · replace_source（G-1b 刷新轨道素材）', () => {
+  const sources = [
+    { nodeId: 'v1', type: 'video', title: '新镜头1', url: '/api/uploads/u1/new-v1.mp4' },
+    { nodeId: 'i1', type: 'image', title: '新图1', url: '/api/uploads/u1/new-i1.png' },
+  ]
+
+  it('AC-D27-a · 轨道的 url / title 刷新为**当前画布源节点**的值', () => {
+    const t = base()
+    const r = applyTimelineOps(t, [{ op: 'replace_source', node_id: 'v1' }], { sources })
+    expect(r.ok).toBe(true)
+    const track = r.timeline!.tracks.find((x) => x.nodeId === 'v1')!
+    expect(track.url).toBe('/api/uploads/u1/new-v1.mp4')
+    expect(track.title).toBe('新镜头1')
+    // 其余轨道不受影响
+    expect(r.timeline!.tracks.find((x) => x.nodeId === 'i1')!.url).toBe('/api/uploads/u1/b.png')
+  })
+
+  it('AC-D27-b · ⛔ **不动**裁剪 / 顺序 / 时长（保住用户编辑意图）', () => {
+    const t = base()
+    const before = structuredClone(t)
+    const r = applyTimelineOps(t, [{ op: 'replace_source', node_id: 'v1' }], { sources })
+    expect(r.ok).toBe(true)
+    const track = r.timeline!.tracks.find((x) => x.nodeId === 'v1')!
+    const orig = before.tracks.find((x) => x.nodeId === 'v1')!
+    expect(track.durationSec).toBe(orig.durationSec)
+    expect(track.sourceInSec).toBe(orig.sourceInSec)
+    expect(track.sourceOutSec).toBe(orig.sourceOutSec)
+    expect(track.startSec).toBe(orig.startSec)
+    expect(track.durationEstimated).toBe(orig.durationEstimated)
+    expect(r.timeline!.trackOrder).toEqual(before.trackOrder)
+    expect(r.timeline!.clipCount).toBe(before.clipCount)
+    expect(r.timeline!.export).toEqual(before.export)
+  })
+
+  it('AC-D27-c · ⛔ fail-closed：轨道不存在 / 画布无该节点 ⇒ 报错（不静默跳过）', () => {
+    const t = base()
+    expect(applyTimelineOps(t, [{ op: 'replace_source', node_id: 'nope' }], { sources }).error).toBe('unknown_track:nope')
+    expect(applyTimelineOps(t, [{ op: 'replace_source', node_id: 'i1' }], { sources: [] }).error).toBe('unknown_source_node')
+    // ⛔ 失败 ⇒ 不得产出半份时间线
+    const failed = applyTimelineOps(t, [{ op: 'replace_source', node_id: 'nope' }], { sources })
+    expect(failed.timeline).toBeUndefined()
+  })
+
+  it('AC-D27-d · 幂等：同一素材重复刷新 = 同值（重复调用无副作用）', () => {
+    const t = base()
+    const once = applyTimelineOps(t, [{ op: 'replace_source', node_id: 'v1' }], { sources })
+    const twice = applyTimelineOps(once.timeline!, [{ op: 'replace_source', node_id: 'v1' }], { sources })
+    expect(twice.ok).toBe(true)
+    expect(twice.timeline!.tracks.find((x) => x.nodeId === 'v1')!.url).toBe(
+      once.timeline!.tracks.find((x) => x.nodeId === 'v1')!.url,
+    )
+  })
+
+  it('AC-D27-e · ⛔ 不触发渲染提议（replace_source ≠ request_render）', () => {
+    const r = applyTimelineOps(base(), [{ op: 'replace_source', node_id: 'v1' }], { sources })
+    expect(r.ok).toBe(true)
+    expect(r.requestsRender).toBe(false)
+  })
+
+  it('AC-D27-f · ⭐ 源节点**无标题** ⇒ 保留轨道原标题（不得把镜头名抹成空串）', () => {
+    const t = base()
+    const r = applyTimelineOps(
+      t,
+      [{ op: 'replace_source', node_id: 'v1' }],
+      { sources: [{ nodeId: 'v1', type: 'video', title: '', url: '/api/uploads/u1/new-v1.mp4' }] },
+    )
+    expect(r.ok).toBe(true)
+    const track = r.timeline!.tracks.find((x) => x.nodeId === 'v1')!
+    expect(track.url).toBe('/api/uploads/u1/new-v1.mp4')
+    expect(track.title, '源节点无标题 ⇒ 轨道原标题必须保留').toBe('镜头1')
+  })
+})

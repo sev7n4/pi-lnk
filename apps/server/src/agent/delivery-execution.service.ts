@@ -23,6 +23,8 @@ import {
 import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
 import { SessionEventBus } from '../points/session-event-bus.service'
+import { VideoTimelineService } from './video-timeline.service'
+import { PersistRemoteService } from '../assets/persist-remote.service'
 
 /**
  * 交付执行事务（服务端以计划驱动）。
@@ -71,6 +73,21 @@ export const DELIVERY_EXECUTION_KEY = 'deliveryExecution'
 export class DeliveryExecutionService {
 	constructor(
 		private readonly prisma: PrismaService,
+		/**
+		 * ⭐⭐ **时间线服务**（G-1b）：「替换素材」需要刷新轨道素材指针。
+		 *
+		 * ⚠️ **不成环**：`VideoTimelineService` 只依赖 `PrismaService` / `MediaService` /
+		 * `PersistRemoteService` ⇒ **叶子服务** ⇒ 与本服务互注不产生 Nest 实例化环
+		 * （本文件顶部注记的成环风险只针对 `AgentCanvasToolsService`）。
+		 */
+		private readonly timelines: VideoTimelineService,
+		/**
+		 * ⭐⭐ **素材持久化服务**（G-1b）：素材回写源节点（**既有通路，零付费**）。
+		 *
+		 * ⚠️ 同上：`PersistRemoteService` 依赖 `PrismaService` / `MediaService` /
+		 * `StorageAdapter` ⇒ 叶子服务 ⇒ 不成环。
+		 */
+		private readonly persist: PersistRemoteService,
 		/**
 		 * ⭐ **可选注入**：进度投影是**增强**而非事务正确性的一部分
 		 * （事务 SSOT 在 `node.data.deliveryExecution`，DB 权威）⇒ bus 缺失时降级为
@@ -476,6 +493,155 @@ export class DeliveryExecutionService {
 
 		const result = rearmDeliveryExecution(execution, input.choiceKind, new Date().toISOString())
 		// ⭐ 守卫拒绝（选项不合法 / 步不是 failed / 不可执行）⇒ 不写盘、不投影（幂等）
+		if (!result.ok) {
+			return { ok: false, execution, error: 'rearm_rejected', reason: result.reason }
+		}
+
+		const written = await this.writeExecution(input.sessionId, input.nodeId, result.execution)
+		if (!written) return { ok: false, execution: null, error: 'canvas_write_failed' }
+
+		this.emitProgress(input.sessionId, input.nodeId, result.execution)
+		return { ok: true, execution: result.execution }
+	}
+
+	/**
+	 * ⭐⭐ **G-1b · 「替换素材」**（零付费）：用户上传新素材替换某个 clip 的素材
+	 * ⇒ 刷新时间线轨道素材指针 ⇒ 草稿重置 ⇒ 事务重新武装 ⇒ 下一 tick 用新素材重渲。
+	 *
+	 * ⚠️ **为什么整条链放在服务端一次完成**（而不是前端分两次调）：
+	 * 素材回写与轨道刷新之间若留客户端空窗 ⇒ runner 的 tick 可能抢先用**旧**素材渲染
+	 * ⇒ 用户换完素材看到的仍是旧画面。
+	 * ⇒ 收进一次调用后，中途事务处于 `awaiting_user`（runner **不会**派发 render）
+	 * ⇒ 无空窗、无竞态。
+	 *
+	 * ⛔ **零付费**：本方法不触发任何生成（素材由用户上传；重渲沿用既有 render 通路）。
+	 * ⛔ **不改 `nodeId`** ⇒ 计划指纹不变 ⇒ 事务无需重建。
+	 */
+	async replaceMaterial(input: {
+		sessionId: string
+		userId: string
+		nodeId: string
+		replaceNodeId: string
+		url: string
+	}): Promise<{
+		ok: boolean
+		execution: DeliveryExecution | null
+		error?: string
+		reason?: string
+	}> {
+		const session = await this.ownedSession(input.sessionId, input.userId)
+		const canvas = parseCanvas(session.canvasData)
+		const node = canvas.nodes.find((n) => n.id === input.nodeId)
+		if (!node) throw new NotFoundException('节点不存在')
+
+		const execution = this.readExecution(node)
+		if (!execution) return { ok: false, execution: null, error: 'no_execution' }
+		if (execution.state !== 'awaiting_user') {
+			return { ok: false, execution, error: 'not_rearmable' }
+		}
+		const handoff = execution.handoff
+		if (!handoff) return { ok: false, execution, error: 'no_handoff' }
+
+		// ⭐⭐ **fail-closed**：目标必须在本交回件声明的「可替换素材节点」集合里
+		// （口径在服务端判定层；禁本端另算口径 ⇒ 禁前端自造）。
+		if (!(handoff.replaceableNodeIds ?? []).includes(input.replaceNodeId)) {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'node_not_replaceable' }
+		}
+
+		const plan = this.readPlan(node)
+		const digest = plan ? deliveryPlanDigest(plan) : null
+		if (!digest || !deliveryExecutionPlanMatches(execution, digest)) {
+			const failedStepKey =
+				execution.handoff?.stepKey ??
+				execution.steps.find((s) => s.status === 'failed')?.key ??
+				'render'
+			const failed = failDeliveryExecution(
+				execution,
+				failedStepKey,
+				'计划已变更，需重新确认',
+				new Date().toISOString(),
+			)
+			await this.writeExecution(input.sessionId, input.nodeId, failed)
+			this.emitProgress(input.sessionId, input.nodeId, failed)
+			return { ok: false, execution: failed, error: 'plan_changed' }
+		}
+
+		// 源节点必须在画布上、类型合法（时间线只认 image / video / audio）
+		const source = canvas.nodes.find((n) => n.id === input.replaceNodeId)
+		if (!source) {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'source_node_missing' }
+		}
+		const kind =
+			source.type === 'image' || source.type === 'video' || source.type === 'audio' ? source.type : null
+		if (!kind) {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'unsupported_source_type' }
+		}
+
+		const draftNodeId = execution.draftNodeId
+		if (!draftNodeId) {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'draft_node_missing' }
+		}
+
+		// ① **素材回写源节点**（既有通路 `persistRemote` + `rewriteNodeUrl`；零付费）
+		let persistedUrl: string
+		try {
+			const persisted = await this.persist.persistRemote({
+				userId: input.userId,
+				url: input.url,
+				kind,
+				label: String(source.data?.title ?? ''),
+				sessionId: input.sessionId,
+				sourceNodeId: input.replaceNodeId,
+				replaceNodeUrl: true,
+			})
+			persistedUrl = persisted.persistedUrl
+		} catch {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'material_persist_failed' }
+		}
+
+		// ⭐⭐ **回写是否真的生效**：`rewriteNodeUrl` 遇 `stagedActions` 会**退让**（skip）
+		// ⇒ 节点 url 没变 ⇒ 若不校验 ⇒ 轨道刷新到旧 url ⇒ 用户「点了没反应」。
+		// ⇒ 显式回读画布核对（比对 `persistedUrl`，精确而非「变了没」）。
+		const afterCanvas = parseCanvas(
+			(await this.prisma.session.findFirst({ where: { id: input.sessionId, userId: input.userId } }))
+				?.canvasData,
+		)
+		const afterUrl = String(
+			afterCanvas.nodes.find((n) => n.id === input.replaceNodeId)?.data?.url ?? '',
+		)
+		if (afterUrl !== persistedUrl) {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'material_write_skipped' }
+		}
+
+		// ② **刷新轨道素材指针**（原地；`sources` 取当前画布 url ⇒ 就是刚写进去的新 url）
+		const refreshed = await this.timelines.edit({
+			sessionId: input.sessionId,
+			userId: input.userId,
+			nodeId: draftNodeId,
+			ops: [{ op: 'replace_source', node_id: input.replaceNodeId }],
+		})
+		if (!refreshed.ok) {
+			return { ok: false, execution, error: 'replace_material_rejected', reason: 'timeline_refresh_failed' }
+		}
+
+		// ③ **草稿重置**（仅失败态才重置 ⇒ 幂等；与执行器 `prepareRepair` 同一 service / 同一 op）
+		const draftStatus = String(
+			afterCanvas.nodes.find((n) => n.id === draftNodeId)?.data?.status ?? '',
+		)
+		if (draftStatus === 'failed' || draftStatus === 'error') {
+			const reset = await this.timelines.edit({
+				sessionId: input.sessionId,
+				userId: input.userId,
+				nodeId: draftNodeId,
+				ops: [{ op: 'request_render' }],
+			})
+			if (!reset.ok) {
+				return { ok: false, execution, error: 'replace_material_rejected', reason: 'draft_reset_failed' }
+			}
+		}
+
+		// ④ **重新武装**（复用既有守卫：选项须在交回件里 + 步须处于 failed）
+		const result = rearmDeliveryExecution(execution, 'retry_render', new Date().toISOString())
 		if (!result.ok) {
 			return { ok: false, execution, error: 'rearm_rejected', reason: result.reason }
 		}
