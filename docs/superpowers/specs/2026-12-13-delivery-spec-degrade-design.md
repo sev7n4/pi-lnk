@@ -76,11 +76,18 @@
 
 ```
 degradableSpec =
-  （当且仅当 失败步 key === 'render' 且 当前草稿 export.resolution === '1080p'）
+  （当且仅当 失败步 key === 'render'
+           且 当前草稿 export.resolution === '1080p'
+           且 该失败步的 deliveryRepairCount >= REPAIR_MAX_COUNT - 1（即已重试 2 次））
     ? { resolution: '720p', note: '渲染多次失败，已自动降为 720p 出片' }
     : undefined
 ```
 
+- ⭐⭐ **次数闸不可省（实施期 reachability 修正）**：`decideRepair` **预判不带证据**（`reentryReady:{}`），
+  `retry_render` 在第 7a 条因缺 `reset_draft_status` 正向证据被滤掉 ⇒ 若 `degradableSpec` 只按「render+1080p」填，
+  第 8 步会在**首次**渲染失败就降级，**跳过正常重试**，违背「渲染重试耗尽后降级」的用户拍板。
+  ⇒ 填值层加次数闸（`deliveryRepairCount(该失败步) >= REPAIR_MAX_COUNT - 1`，复用 shared 单一口径）；
+  **不改 `decideRepair` 判定逻辑**（本单仍零改判定）。判据 AC-G2-e / 次数闸用例锁死这一点（变异⑥证明咬得住）。
 - ⭐ **只降一档**（1080p→720p），720p 已失败则不再降（allowlist 无更低档，防死循环）。
 - ⭐ **只对 render 步**：timeline/trim/generate 步的失败不触发规格降级（语义不匹配：它们不是渲染分辨率问题）。
 - ⭐ **口径在服务端判定层** `buildRepairContext` 填值：分辨率取 `RunnerDraftView.exportSnapshot?.resolution`（**既有字段**，`readDraftView` 已从草稿节点 `data.timeline.export` 读出，零新读取）；前端/模型零参与。
@@ -116,8 +123,8 @@ degradableSpec =
 | ID | 判据 | 文件 |
 |---|---|---|
 | AC-G2-d | ⭐ happy path：degrade 决策 ⇒ `set_export(720p)` + `request_render` + `repair(render)` + `detail` 带降级标注 + 事务回 `running` | 新增 `delivery-runner.spec-degrade.test.ts` |
-| AC-G2-e | ⭐⭐ `buildRepairContext` ⑪：render 步 + 1080p 草稿 ⇒ `degradableSpec={resolution:'720p',note}`；非 render / 非 1080p / 无草稿 ⇒ `undefined` | `delivery-runner.service.test.ts` 追加 |
-| AC-G2-f | ⛔ 720p 草稿 ⇒ 不再降级（转交回），画布 export 不被改写 | 新增测试 |
+| AC-G2-e | ⭐⭐ `buildRepairContext` ⑪：render 步 + 1080p 草稿 + **重试已耗尽（该步 `repair#>=2`）** ⇒ `degradableSpec={resolution:'720p',note}`；非 render / 非 1080p / 无草稿 / **重试未耗尽** ⇒ `undefined` | `delivery-runner.service.test.ts` 追加 |
+| AC-G2-f | ⛔ 720p 草稿 ⇒ 不再降级（无更低档可降；已有重试能力仍可正常走），画布 export 不被 `set_export` 改写 | 新增测试 |
 | AC-G2-g | ⛔ 降级执行中途失败（set_export / repair 失败）⇒ fail-closed，不谎报成功、不推进事务 | 新增测试 |
 | AC-G2-h | ⭐ 降级标注在下一 tick 的 `stripRepairWindowMarks` 后**仍保留**（不被计数标记清理抹掉） | 新增测试 |
 
@@ -128,13 +135,16 @@ degradableSpec =
 
 ## 8. 变异自检（详见实施计划 §9）
 
-初拟 6 条，每条须实测转红：
-1. shared：第 8 步降级分支删除 ⇒ AC-G2-a 红。
-2. server：degrade 仍转 handoff（不改执行分支）⇒ AC-G2-d 红。
-3. server：`buildRepairContext` 仍恒 undefined ⇒ AC-G2-e 红。
+6 条，实测 **6/6 按预期转红 + 基线双绿**（`~/.workbuddy/probes/g2_spec_degrade_mutation.py`，2026-12-13）：
+1. shared：第 8 步降级分支删除 ⇒ AC-C7/AC-G2-a 红。
+2. server：degrade 仍转 handoff（不改执行分支）⇒ AC-G2-d / g / g2 红。
+3. server：`buildRepairContext` ⑪ 仍恒 undefined ⇒ AC-G2-e 红。
 4. server：`set_export` 改为 1080p（不真的降）⇒ AC-G2-d 红。
-5. server：降级不写 `detail` 标注 ⇒ AC-G2-d/h 红。
-6. server：`degradableSpec` 对 720p 草稿也给值 ⇒ AC-G2-f 红。
+5. server：降级不写 `degraded:720p` 标注 ⇒ AC-G2-d 红。
+6. **server：次数闸去掉（首次失败就降级）⇒ AC-G2-gate 红**（实施期新增，锁 §6.1 的 reachability 修正）。
+
+⚠️ 变异脚本框架教训：多会话同时跑各自变异脚本会互相把对方的变异态写回源码（`// MUTANT` 残留）
+⇒ 跑前/跑后必须扫描 `MUTANT` 标记并确认源码干净，否则「基线红」会被误判为代码回归。
 
 ## 9. 验证
 

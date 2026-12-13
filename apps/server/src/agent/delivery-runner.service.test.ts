@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DELIVERY_PLAN_VERSION, deliveryPlanDigest, type DeliveryExecution, type DeliveryPlan } from '@lnkpi/shared'
 import { DELIVERY_EXECUTION_KEY, DeliveryExecutionService } from './delivery-execution.service'
-import { DeliveryRunnerService } from './delivery-runner.service'
+import { DeliveryRunnerService, buildRepairContext } from './delivery-runner.service'
 
 /**
  * A4b-2 R3（Nest 执行器 IO 层）· 验收锁。
@@ -261,6 +261,57 @@ describe('R3 · timeline / trim / render 派发', () => {
 		expect(r1.decision).toEqual({ kind: 'dispatch', step: 'render', action: { type: 'render_propose', nodeId: 'vt_1' } })
 		expect(d.editCalls[0]!.ops).toEqual([{ op: 'request_render' }])
 		expect(d.renderCalls).toEqual([])
+	})
+})
+
+describe('G-2 · buildRepairContext ⑪ degradableSpec 硬编码口径（AC-G2-e）', () => {
+	type DraftView = NonNullable<Parameters<typeof buildRepairContext>[3]>
+	const draft1080 = (): DraftView => ({
+		nodeId: 'vt_1',
+		status: 'draft',
+		renderQueued: false,
+		exportSnapshot: {
+			fileName: 'f.mp4', resolution: '1080p', format: 'mp4', volume: 0.8, muted: true, keepFullAudioTail: false,
+		},
+	})
+	const failing = (key: 'generate' | 'timeline' | 'render' | 'trim', detail?: string): DeliveryExecution => makeExec({
+		state: 'needs_repair',
+		steps: (['generate', 'timeline', 'render', 'trim'] as const).map((k) => ({
+			key: k,
+			status: k === key ? 'failed' : 'pending',
+			...(k === key && detail ? { detail } : {}),
+		})) as DeliveryExecution['steps'],
+	})
+	const canvas = { nodes: [] as Node[], edges: [] as Array<{ id: string; source: string; target: string }> }
+	const EXHAUSTED = '渲染失败 repair#2'
+
+	it('render 步失败 + 1080p 草稿 + 重试已耗尽 ⇒ degradableSpec = 720p + note（唯一可降级形态）', () => {
+		const ctx = buildRepairContext(plan(), failing('render', EXHAUSTED), canvas, draft1080())
+		expect(ctx.degradableSpec).toEqual({ resolution: '720p', note: '渲染多次失败，已自动降为 720p 出片' })
+	})
+
+	it('⛔ 重试未耗尽（repair#1 < 上界）⇒ 不给 degradableSpec（先走正常 retry_render，不在首次失败就降）', () => {
+		expect(buildRepairContext(plan(), failing('render', '渲染失败 repair#1'), canvas, draft1080()).degradableSpec).toBeUndefined()
+		expect(buildRepairContext(plan(), failing('render'), canvas, draft1080()).degradableSpec).toBeUndefined()
+	})
+
+	it('非 render 步失败 ⇒ 不给 degradableSpec（语义不匹配：不是分辨率问题）', () => {
+		for (const key of ['generate', 'timeline', 'trim'] as const) {
+			const ctx = buildRepairContext(plan(), failing(key, EXHAUSTED), canvas, draft1080())
+			expect(ctx.degradableSpec, key).toBeUndefined()
+		}
+	})
+
+	it('720p 草稿 ⇒ 不再给 degradableSpec（无更低档，防死循环）', () => {
+		const d = draft1080()
+		d.exportSnapshot = { ...d.exportSnapshot!, resolution: '720p' }
+		const ctx = buildRepairContext(plan(), failing('render', EXHAUSTED), canvas, d)
+		expect(ctx.degradableSpec).toBeUndefined()
+	})
+
+	it('无草稿 / 草稿无 exportSnapshot ⇒ 不给 degradableSpec（禁猜）', () => {
+		expect(buildRepairContext(plan(), failing('render', EXHAUSTED), canvas, undefined).degradableSpec).toBeUndefined()
+		expect(buildRepairContext(plan(), failing('render', EXHAUSTED), canvas, { nodeId: 'vt_1', status: 'draft', renderQueued: false }).degradableSpec).toBeUndefined()
 	})
 })
 
