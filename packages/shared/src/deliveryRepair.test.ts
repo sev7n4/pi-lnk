@@ -321,6 +321,39 @@ describe('A2-1 · 降级分级（AC-C7 / AC-C19 / AC-C20）', () => {
 		expect(d.kind).toBe('handoff')
 	})
 
+	it('AC-G2-a · 有值 degradableSpec ⇒ degrade 且 note 原样透传到 degradedArtifact', () => {
+		const note = '渲染多次失败，已自动降为 720p 出片'
+		const d = decideRepair(ctx({
+			exec: makeExec('needs_repair', [{ key: 'render', status: 'failed' }]),
+			renderQueued: true,
+			degradableSpec: { resolution: '720p', note },
+		}))
+		expect(d.kind).toBe('degrade')
+		if (d.kind !== 'degrade') return
+		expect(d.degradedArtifact.note).toBe(note)
+		expect(d.reason).toBe('degrade_spec')
+	})
+
+	it('AC-G2-b · degradableSpec 缺 note（无口径文案）⇒ 不降级（fail-closed，禁空标注）', () => {
+		const d = decideRepair(ctx({
+			exec: makeExec('needs_repair', [{ key: 'render', status: 'failed' }]),
+			renderQueued: true,
+			degradableSpec: { resolution: '720p' },
+		}))
+		expect(d.kind).toBe('handoff')
+	})
+
+	it('AC-G2-c · 三重上界（count>=3）先于降级 ⇒ 交回，不降级（第 5 步先于第 8 步）', () => {
+		const d = decideRepair(ctx({
+			exec: makeExec('needs_repair', [{ key: 'render', status: 'failed', detail: '渲染失败 repair#3' }]),
+			renderQueued: true,
+			degradableSpec: { resolution: '720p', note: '渲染多次失败，已自动降为 720p 出片' },
+		}))
+		expect(d.kind).toBe('handoff')
+		if (d.kind !== 'handoff') return
+		expect(d.reason).toBe('repair_count_exhausted')
+	})
+
 	it('AC-C20 · 有内容降级素材也不自动降级（改变交付语义 ⇒ 交回）', () => {
 		const d = decideRepair(ctx({
 			exec: makeExec('needs_repair', [{ key: 'render', status: 'failed' }]),

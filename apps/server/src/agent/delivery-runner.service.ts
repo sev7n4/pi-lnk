@@ -1,11 +1,11 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import {
-	buildRepairHandoff,
-	buildRepairOptions,
+	REPAIR_MAX_COUNT,
 	decideRepair,
 	decideRunnerResume,
 	decideRunnerStep,
 	deliveryPlanDigest,
+	deliveryRepairCount,
 	exportWritebackOps,
 	repairActionsForStep,
 	validateDeliveryPlan,
@@ -438,27 +438,8 @@ export class DeliveryRunnerService {
 			return this.handoffNow(input, failedStep.key, pre.reason, pre.handoff)
 		}
 		if (pre.kind === 'degrade') {
-			// ⭐ 本轮不做自动降级（§2.3）⇒ 降级决策一律交回（与 A2-1 的 `autoEligible` 一致）
-			// ⇒ 交回件用 shared 的同一个构造器兜底（禁「空交回」）
-			return this.handoffNow(
-				input,
-				failedStep.key,
-				pre.reason,
-				buildRepairHandoff({
-					stepKey: failedStep.key,
-					stepStatus: failedStep.status,
-					failureReason: baseCtx.failureReason ?? failedStep.detail ?? '步骤执行失败',
-					errorCode: baseCtx.errorCode ?? 'unknown',
-					repairOptions: buildRepairOptions(failedStep.key, {
-						fallbackMaterialAvailable: baseCtx.fallbackMaterialAvailable,
-					}),
-					autoTried: baseCtx.autoTried ?? [],
-					// ⭐ G-1：可替换素材节点（仅 render 步非空；零付费）
-					...(baseCtx.replaceableNodeIds && baseCtx.replaceableNodeIds.length > 0
-						? { replaceableNodeIds: baseCtx.replaceableNodeIds }
-						: {}),
-				}),
-			)
+			// ⭐ G-2 D-1：降级**自动执行**（altersSemantics:false / autoEligible:true），不再交回。
+			return this.applyDegrade(input, baseCtx, failedStep.key, pre.reason)
 		}
 		if (pre.kind === 'repair') {
 			// ⭐ 预判能给出 `repair` ⇒ 该动作必然 `reentry='none'`
@@ -558,6 +539,62 @@ export class DeliveryRunnerService {
 		return { kind: 'ok', evidence: { reset_draft_status: true } }
 	}
 
+	/**
+	 * ⭐⭐ G-2 D-1：自动规格降级执行链（两处 degrade 决策共用同一实现，禁各写一份）。
+	 *
+	 * 规格 §6.2：set_export(720p) → request_render → 步 detail 标注 → repair（消耗计数、回 running）。
+	 * ⚠️ **fail-closed**：任一步失败即返回 ok:false，不推进事务、不谎报成功。
+	 * ⚠️ **零新字段/零新 op**：分辨率走既有 set_export；标注走既有 detail；步回可执行走既有 repair。
+	 */
+	private async applyDegrade(
+		input: { sessionId: string; userId: string; nodeId: string },
+		baseCtx: RepairContext,
+		stepKey: DeliveryExecutionStepKey,
+		reason: string,
+	): Promise<RunnerTickResult> {
+		const nodeId = baseCtx.draftNodeId
+		if (!nodeId) {
+			return { ok: false, decision: { kind: 'noop' }, error: 'degrade_no_draft_node' }
+		}
+		const degraded = await this.timelines.edit({
+			sessionId: input.sessionId,
+			userId: input.userId,
+			nodeId,
+			ops: [{ op: 'set_export', resolution: '720p' }],
+		})
+		if (!degraded.ok) {
+			return { ok: false, decision: { kind: 'noop' }, error: degraded.error ?? 'degrade_set_export_failed' }
+		}
+		const reset = await this.timelines.edit({
+			sessionId: input.sessionId,
+			userId: input.userId,
+			nodeId,
+			ops: [{ op: 'request_render' }],
+		})
+		if (!reset.ok) {
+			return { ok: false, decision: { kind: 'noop' }, error: reset.error ?? 'degrade_reset_failed' }
+		}
+		// ⭐ 标注走既有 detail 通道：`advance(failed, detail)` ⇒ failDeliveryExecution **合并**既有标记，
+		//    不覆盖 repair#N（否则上界失效，P0 同族缺陷）。
+		// ⭐ `degraded:720p` 是**结构化标记**（规格 §6.2 第 4 步）：stripRepairWindowMarks
+		//    只清 `repair#N`/`repairAt=`，该标记在下一轮重武装后仍存活 ⇒ 降级事实可观测。
+		const note = baseCtx.degradableSpec?.note ?? '渲染多次失败，已自动降为 720p 出片'
+		const marked = await this.execution.advance({
+			...input,
+			key: stepKey,
+			status: 'failed',
+			detail: `degraded:720p ${note}`,
+		})
+		if (!marked.ok) {
+			return { ok: false, decision: { kind: 'noop' }, error: marked.error ?? 'degrade_mark_failed' }
+		}
+		const repaired = await this.execution.repair({ ...input, key: stepKey })
+		if (!repaired.ok) {
+			return { ok: false, decision: { kind: 'noop' }, error: repaired.error ?? 'degrade_repair_failed' }
+		}
+		return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'degrade', reason } }
+	}
+
 	/** ③ 判定为 repair ⇒ 把失败步重置为可执行态（下一 tick 由既有 `decideRunnerStep` 推进）。 */
 	private async applyRepair(
 		input: { sessionId: string; userId: string; nodeId: string },
@@ -575,31 +612,17 @@ export class DeliveryRunnerService {
 			}
 			return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'repair', reason } }
 		}
-		if (decision.kind === 'handoff' || decision.kind === 'degrade') {
+		if (decision.kind === 'degrade') {
 			const failedStep = baseCtx.exec.steps.find((s) => s.status === 'failed')
 			if (!failedStep) return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'noop', reason: 'no_failed_step' } }
-			// ⭐ 交回件（`repairOptions` + `autoTried` + 代价标注）由 shared 的判定层产出
-			// ⇒ 原样落库（AC-D11 / 上游 §5.5）⇒ 前端（A2-3）读画布 SSOT 渲染修复项卡片。
-			// ⚠️ `degrade` 分支本单不可达（`degradableSpec` 恒 undefined）⇒ 仍兜底构造一个
-			//    **非空**交回件（禁「空交回」：用户无从下手）⇒ 用 shared 的**同一个**构造器。
-			const handoff =
-				decision.kind === 'handoff'
-					? decision.handoff
-					: buildRepairHandoff({
-							stepKey: failedStep.key,
-							stepStatus: failedStep.status,
-							failureReason: baseCtx.failureReason ?? failedStep.detail ?? '步骤执行失败',
-							errorCode: baseCtx.errorCode ?? 'unknown',
-							repairOptions: buildRepairOptions(failedStep.key, {
-								fallbackMaterialAvailable: baseCtx.fallbackMaterialAvailable,
-							}),
-							autoTried: baseCtx.autoTried ?? [],
-							// ⭐ G-1：可替换素材节点（仅 render 步非空；零付费）
-							...(baseCtx.replaceableNodeIds && baseCtx.replaceableNodeIds.length > 0
-								? { replaceableNodeIds: baseCtx.replaceableNodeIds }
-								: {}),
-						})
-			return this.handoffNow(input, failedStep.key, decision.reason, handoff)
+			return this.applyDegrade(input, baseCtx, failedStep.key, decision.reason)
+		}
+		if (decision.kind === 'handoff') {
+			const failedStep = baseCtx.exec.steps.find((s) => s.status === 'failed')
+			if (!failedStep) return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'noop', reason: 'no_failed_step' } }
+			// ⭐ 交回件（`repairOptions` + `autoTried` + 代价标注 + G-1 `replaceableNodeIds`）
+			//    由 shared 的判定层产出 ⇒ 原样落库（AC-D11 / 上游 §5.5）。
+			return this.handoffNow(input, failedStep.key, decision.reason, decision.handoff)
 		}
 		return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'noop', reason: decision.reason } }
 	}
@@ -661,8 +684,18 @@ export function buildRepairContext(
 		renderQueued: draft?.renderQueued === true,
 		// ⑩ fallbackMaterialAvailable：画布上存在**其它** completed 生成节点（D-2 可用性）
 		fallbackMaterialAvailable: hasFallbackMaterial(plan, canvas),
-		// ⑪ degradableSpec：**恒 undefined** ⇒ A2-1 的降级分支自然不可达（规格 §2.3）
-		degradableSpec: undefined,
+		// ⑪ degradableSpec：D-1 硬编码降级口径（规格 §6.1）——
+		//    当且仅当 render 步失败 + 草稿 export 为 1080p + 该步已用掉 REPAIR_MAX_COUNT-1 次自动重试
+		//    ⇒ 720p + note；分辨率取**既有** `draft.exportSnapshot`（零新读取）。
+		//    ⚠️ 次数闸不可省：`decideRepair` 预判无证据 ⇒ retry_render 在第 7a 条被滤掉 ⇒
+		//       若不闸次数，第 8 步会在**首次**渲染失败就降级，跳过正常重试（违背「重试耗尽后降级」）。
+		//       降到 720p 后无更低档 ⇒ exportSnapshot 不再是 1080p ⇒ 天然不二次降级（防死循环）。
+		degradableSpec:
+			failedStep?.key === 'render' &&
+			draft?.exportSnapshot?.resolution === '1080p' &&
+			deliveryRepairCount({ ...exec, steps: [failedStep] }) >= REPAIR_MAX_COUNT - 1
+				? { resolution: '720p', note: '渲染多次失败，已自动降为 720p 出片' }
+				: undefined,
 		// ⑫ draftNodeId：事务已落库的草稿节点 id（既有字段）
 		draftNodeId: exec.draftNodeId,
 		// ⑬ failureReason：失败步的 detail（人类可读）
