@@ -487,12 +487,17 @@ export function applyTaskUpdate(
     completeStep(step)
     return
   }
-  if (data.status === 'failed' || data.status === 'needs_user') {
+  // ⭐ G-5（D-13）：`awaiting_action`（系统零动作、等你手动处理）与 `needs_user` 同类
+  //   ——**不会自己好** ⇒ 归 waiting_user。若不登记，新建 step 会留 running ⇒
+  //   finalizeExecutionTrace 兜底翻 done ⇒ 执行轨迹显示「✓ 完成」的假信号。
+  //   ⚠️ 当前 delivery task_list 不走本函数（无 gSeq 不落库、只推 SSE）⇒ 暂不可达；
+  //   但映射本身是错的，未来接线即成假信号 ⇒ 同单归位、零行为回归。
+  if (data.status === 'failed' || data.status === 'needs_user' || data.status === 'awaiting_action') {
     step.detail = data.errorHint
     if (data.errorCode) {
       step.meta = { ...step.meta, errorCode: data.errorCode }
     }
-    completeStep(step, data.status === 'needs_user' ? 'waiting_user' : 'failed')
+    completeStep(step, data.status === 'failed' ? 'failed' : 'waiting_user')
   }
 }
 

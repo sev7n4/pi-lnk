@@ -814,6 +814,13 @@ export class AgentController {
       for await (const event of this.agentService.runEventStream(threadId?.trim() || sessionId, {
         lastEventId: cursor,
         signal: abort.signal,
+        // ── G-4 路由键归一（spec 2026-12-13-sse-bus-session-route-key-design.md）──
+        // ⚠️ **必须传 api sessionId**：总线 emit 侧（delivery_execution / credit_tx /
+        //   turn_settled / turn_ack）用的是 **api sessionId**，而上面的订阅键是
+        //   `threadId || sessionId` ⇒ 「重跑」切到 pi fork 分支线程后两者不等
+        //   ⇒ 事件 100% 丢弃（总线精确键匹配、无回放）⇒ 旁听端看不到交付交回。
+        // ⇒ 订阅侧据此按 {sessionKey, sessionId} 双键订阅，emit 侧零改动。
+        sessionId,
       })) {
         if (!firstFrameSeen) {
           firstFrameSeen = true

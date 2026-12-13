@@ -2,6 +2,7 @@ export type TaskItemStatus =
   | 'pending'
   | 'running'
   | 'retrying'
+  | 'awaiting_action'
   | 'done'
   | 'failed'
   | 'needs_user'
@@ -48,6 +49,7 @@ const KNOWN_ITEM_STATUSES: ReadonlySet<string> = new Set([
   'pending',
   'running',
   'retrying',
+  'awaiting_action',
   'done',
   'failed',
   'needs_user',
@@ -107,6 +109,14 @@ export function formatTaskProgressLine(items: AgentTaskItem[]): string | null {
   const current =
     items.find((it) => it.status === 'running' || it.status === 'retrying') ??
     items.find((it) => it.status === 'pending')
+  // ⭐ G-5：无「进行中/待开始」项时，若只剩「等你处理」项 ⇒ **不得**显示「正在生成」
+  //   （系统此刻并没有在生成 ⇒ 那是假信号）⇒ 改说「等你处理」。
+  if (!current) {
+    const waiting = items.find((it) => it.status === 'awaiting_action')
+    if (waiting) {
+      return `已完成 ${done}/${total} · 等你处理：${waiting.activeForm ?? waiting.title}`
+    }
+  }
   // C1 呈现链：进行中项优先展示阶段说明（activeForm），对齐 WorkBuddy「正在分析数据」式文案
   const currentTitle = current?.activeForm ?? current?.title ?? '…'
   return `已完成 ${done}/${total} · 正在生成：${currentTitle}`

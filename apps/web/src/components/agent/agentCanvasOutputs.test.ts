@@ -224,3 +224,28 @@ describe('canvasOutputsForMessage', () => {
     expect(out[0]?.nodeId).toBe('n2')
   })
 })
+
+// ============================================================================================
+// G-5（2026-12-13）：`awaiting_action` 在画布输出面的映射
+// 规格：2026-12-13-delivery-honest-retry-status-design.md §4.2（H-5）/ §4.4（D-8）
+//
+// ⭐ 口径：`awaiting_action` = 「系统零动作、等用户手动处理」⇒ 它**不会自己好**
+//   ⇒ 画布输出面必须映射成 `failed`（与终态 `needs_user` 同类），
+//   ⛔ **不得**映射成 `running`（那会让画布上的产出卡一直转 ⇒ 又是假信号）。
+// ============================================================================================
+describe('G-5 · awaiting_action 的画布输出映射', () => {
+  it('D-8 awaiting_action ⇒ 画布输出为 failed（不得 running）', () => {
+    const out = buildCanvasOutputs({
+      taskItems: [
+        {
+          nodeId: 'n1',
+          title: '生成视频片段',
+          status: 'awaiting_action',
+          kind: 'video',
+        },
+      ],
+    })
+    expect(out).toHaveLength(1)
+    expect(out[0]?.status).toBe('failed')
+  })
+})

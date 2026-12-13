@@ -84,3 +84,21 @@ it('纯派生不得引计时/阶段分类/写操作', () => {
   const src = readFileSync('src/components/agent/turnChecklistView.ts', 'utf8')
   expect(src).not.toMatch(/Date\.now|setInterval|turnStatusLine|phaseForToolName|\.push\(/)
 })
+
+// ============================================================================================
+// G-5（2026-12-13）：`awaiting_action` 的清单文案
+// 规格：2026-12-13-delivery-honest-retry-status-design.md §4.2 / §4.4（D-10）
+//
+// ⭐ 口径：词表外值会**原样渲染**状态串（如 "awaiting_action"）⇒ 用户看到机器词
+//   ⇒ 必须登记中文文案「等你处理」。
+// ============================================================================================
+describe('G-5 · awaiting_action 的清单文案', () => {
+  it('D-10 awaiting_action ⇒ 清单显示「等你处理」（不得回退成原样状态串）', () => {
+    const v = deriveTurnChecklistView(P({ items: [
+      { id: '1', title: '生成视频片段', status: 'awaiting_action' },
+    ] } as AgentTaskProgressState))!
+    const item = v.items.find((i) => i.id === '1')!
+    expect(item.statusLabel).toBe('等你处理')
+    expect(item.statusLabel).not.toBe('awaiting_action')
+  })
+})

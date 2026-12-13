@@ -987,7 +987,7 @@ M2 退回原缺陷形态「只有本端回合才处理」⇒ 1 failed / M3 判�
 | G-1 | **素材级重生成无通路**（`resubmit_generate` 兑现不了）：前端 `retryNodeGeneration` 生成的是**新节点**，接不回计划里固定的 `clip[].nodeId` | 用户在「素材坏了」场景下拿不到出路（卡片只给本步重试） | 独立立项「clip 替换」通路 |
 | G-2 | **降级执行路径不存在**（`degradableSpec` 恒 undefined ⇒ 降级分支不可达） | D-1 / D-2 不能进卡片 | 独立立项（需新字段或硬编码降级规则） |
 | G-3 | ~~交回件无超时兜底~~（`awaiting_user` 可无限期停留） | 事务长期占活跃集合（空转、零副作用） | ✅ **已闭环（2026-12-13）**：**24h 未处理 ⇒ 驱动停止对该事务的无谓 tick**（每 5s 一次的画布读取 + 守卫判定）；⛔ **不撤销交回件、不改事务状态、不摘出活跃集合** ⇒ 修复项卡片仍显示可点、用户点选后**立即**恢复推进（摘集合会导致 60s 恢复扫描延迟 ⇒ 踩「点了没反应」红线）⇒ 见 `2026-12-13-delivery-handoff-timeout-design.md` |
-| G-4 | 旁听/多端看不到交付执行进度（`runEventStream` 不订阅 `delivery_execution`） | 旁观者看不到自愈状态 | 与本单无关（进度是易失瞬时态） |
+| G-4 | ~~旁听/多端看不到交付执行进度~~（原判据「`runEventStream` 不订阅 `delivery_execution`」**已过期**：S-17 已把补桥提升到 SSE 长连接） | 旁观者看不到自愈状态 | ✅ **已闭环（2026-12-13）**：真实残余根因 = **总线事件路由键不一致**（订阅键 `threadId||sessionId` vs emit 键 api `sessionId` ⇒ 会话「重跑」后两键不等 ⇒ 事件 100% 丢弃 ⇒ 旁听端看不到交回）⇒ 见 `2026-12-13-sse-bus-session-route-key-design.md`（**订阅侧双键**、emit 侧零改动；同根因一并归一 `credit_tx`/`turn_settled`/`turn_ack`/`turn_not_submitted`） |
 
 #### 12.3.5 部署影响
 

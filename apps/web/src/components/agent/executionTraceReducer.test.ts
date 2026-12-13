@@ -4,6 +4,7 @@ import {
   applyNodeStatus,
   applyPhaseHint,
   applyStep,
+  applyTaskUpdate,
   applyTextReplaceStage,
   applyThinking,
   applyToolCall,
@@ -604,5 +605,28 @@ describe('detectSoftToolFailure（U-2 软失败二级判定，2026-11-17 E2E）'
     applyToolCall(trace, 'spawn_subagent', { ok: false, pending: true }, { toolCallId: 'c5' })
     const step = trace.steps.find((s) => s.kind === 'tool')
     expect(step?.status).toBe('done')
+  })
+})
+
+// ⭐ G-5 D-13：`awaiting_action` 在 applyTaskUpdate 的三分支外 ⇒ 新建 step 留 running
+//   ⇒ finalize 兜底翻 done ⇒ 执行轨迹显示「✓ 完成」的假信号。
+//   与 `needs_user` 同类（不会自己好、等人）⇒ 归 waiting_user（非终态任务态但 trace 侧终态步）。
+describe('executionTraceReducer · G-5 awaiting_action 不得被兜底成完成', () => {
+  it('applyTaskUpdate 直喂 awaiting_action ⇒ step.status = waiting_user（非 done）', () => {
+    const trace = createExecutionTrace()
+    applyTaskUpdate(trace, { id: 'dexec:generate', status: 'awaiting_action', title: '生成素材' })
+    finalizeExecutionTrace(trace)
+    const step = trace.steps.find((s) => s.kind === 'task')
+    expect(step?.status).toBe('waiting_user')
+  })
+
+  it('重放 task_list 的 awaiting_action 项同样不落 done', () => {
+    const trace = replayExecutionTraceEvents([
+      { type: 'task_list', data: { items: [
+        { id: 'dexec:generate', title: '生成素材', status: 'awaiting_action' },
+      ] } },
+    ])
+    const step = trace.steps.find((s) => s.kind === 'task')
+    expect(step?.status).toBe('waiting_user')
   })
 })
