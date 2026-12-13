@@ -51,4 +51,25 @@ export const canvasApi = {
    */
   rearmDeliveryExecution: (sessionId: string, nodeId: string, choiceKind: string) =>
     api.post('/agent/delivery-execution/rearm', { sessionId, nodeId, choiceKind }),
+  /**
+   * G-1b：「替换素材」（零付费）—— 用户上传新素材替换某个 clip 的素材，
+   * 服务端完成「素材回写 → 轨道素材刷新 → 事务重新武装」整条链。
+   *
+   * ⚠️ **只接受已上传素材的地址**（不接受任何生成指令）⇒ 协议层就不可能触发付费生成。
+   * ⚠️ **目标是否可替换由服务端判定**（交回件的 `replaceableNodeIds`）⇒ 客户端无法自造替换目标。
+   * ⚠️ 失败响应体带 `data.reason`（`node_not_replaceable` / `material_write_skipped` / …）
+   * ⇒ 调用方可给出**精确**提示，而不是一律「操作失败」。
+   */
+  replaceDeliveryMaterial: (
+    sessionId: string,
+    nodeId: string,
+    replaceNodeId: string,
+    url: string,
+  ) =>
+    api.post('/agent/delivery-execution/replace-material', {
+      sessionId,
+      nodeId,
+      replaceNodeId,
+      url,
+    }),
 }

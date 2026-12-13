@@ -56,7 +56,7 @@ function fakeDeps(nodes: Array<{ id: string; type: string; data: Record<string, 
 		session: { findFirst: async () => session },
 		$transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
 	}
-	const service = new DeliveryExecutionService(prisma as never, undefined as never)
+	const service = new DeliveryExecutionService(prisma as never, undefined as never, undefined as never)
 	const mutateCanvas = (fn: (s: typeof state) => void) => {
 		const parsed = JSON.parse(session.canvasData) as typeof state
 		fn(parsed)
