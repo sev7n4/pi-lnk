@@ -1128,8 +1128,12 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
       for (const item of items) {
         const nodeId = (item as { nodeId?: string }).nodeId
         if (nodeId) {
+          // ⭐ G-5（D-12）：`awaiting_action`（系统零动作、等你手动处理）与 `needs_user`
+          //   同类——**不会自己好** ⇒ 归 'failed'，绝不落 else 的 'done'（假「完成」）。
+          //   ⚠️ 当前 delivery task_list 不带 nodeId ⇒ 此分支暂不可达；但映射本身是错的，
+          //   一旦未来接线（产物回链等）即成用户可见假信号 ⇒ 同单归位、零行为回归。
           const status: 'pending' | 'running' | 'done' | 'failed' =
-            item.status === 'failed' || item.status === 'needs_user'
+            item.status === 'failed' || item.status === 'needs_user' || item.status === 'awaiting_action'
               ? 'failed'
               : item.status === 'running' || item.status === 'retrying'
                 ? 'running'

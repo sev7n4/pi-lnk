@@ -122,8 +122,8 @@
 |---|---|---|
 | N-1 | `agentTaskProgress.ts` `TERMINAL_STATUSES` | **不含** `awaiting_action`（H-1） |
 | N-2 | `agentTaskProgress.ts` `formatTaskProgressLine` 的 `current` | **不选** `awaiting_action`（H-3） |
-| N-3 | `executionTraceReducer.ts` running/retrying 分支 | **不命中** ⇒ 不显示「（重试中）」（H-4） |
-| N-4 | `turnTimeline.ts` running/retrying 分支 | **不命中**（H-4） |
+| ~~N-3~~ ⇒ **F-8** | `executionTraceReducer.ts` running/retrying 分支 | **不命中** ⇒ 不显示「（重试中）」（H-4）✅ 原判据成立；⚠️ 但实施期审计发现**另一分支**：三分支外 ⇒ 新建 step 留 `running` ⇒ `finalizeExecutionTrace` 兜底翻 `done` ⇒ **假「完成」**（§4.6）⇒ 已归位 |
+| ~~N-4~~ ⇒ **F-9** | `turnTimeline.ts` running/retrying 分支 | **不命中**（H-4）✅ 原判据成立；⚠️ 但实施期审计发现**else 分支** ⇒ `awaiting_action` 落 `'done'` ⇒ **假「完成」**（§4.6）⇒ 已归位 |
 | N-5 | `taskProgressReconcile.ts` `synthesizeSummary` | **不计入** success/failed/needsUser/skipped（非终态汇总） |
 
 ### 4.4 判据表
@@ -141,6 +141,8 @@
 | **D-9** | 前端：`applyRunInterrupted`（回合中断）**不得**把 `awaiting_action` 收敛成 `failed`/`skipped`（该状态跨回合仍成立 —— 用户还没动手） | `agentTaskProgress.test.ts` | MUST |
 | **D-10** | 前端：清单文案表含 `awaiting_action` ⇒ 「等你处理」（**词表外值不得静默渲染**） | `turnChecklistView` 测试 | MUST |
 | **D-11** | 服务端：`awaiting_action` **不得**进 `deliveryExecutionTaskStatus` 的返回类型联合的**终态**分支 | 类型层（`tsc --noEmit`） | SHOULD |
+| **D-12** | `turnTimeline`：`awaiting_action` 项（带 `nodeId`）⇒ artifact.status = `'failed'`（**不得** `'done'`），`task_list` / `task_update` 双入口同口径 | `turnTimeline.test.ts` | MUST |
+| **D-13** | `executionTraceReducer`：`applyTaskUpdate('awaiting_action')` + 重放 `task_list` ⇒ step.status = `'waiting_user'`（**不得**经 finalize 兜底成 `'done'`） | `executionTraceReducer.test.ts` | MUST |
 
 ⚠️ **判据落点纪律**：D-1/D-2/D-3 打在 **`deliveryExecutionTaskEvents`（接线层，产出真实 task_list 帧）**，
 而非只测纯函数 —— 缺陷发生在**投影被消费**的路径上（纯函数层已证明过这种错位：L1 单 M2）。
@@ -167,6 +169,33 @@
 ⇒ 必须问「删掉它，行为变不变？」变 ⇒ 真防线；不变 ⇒ 只留注释（并确保注释说明了约束）。
 同理，**变异定义必须命中真实的行为分支** ⇒ 「删掉等价语句」这类变异**永远不该转红**，
 拿它当判据有效性证据是自欺。
+
+### 4.6 实施期消费面审计追加：两处假「完成」归位（F-8 / F-9）
+
+初版规格把 `executionTraceReducer` / `turnTimeline` 的 running/retrying 分支判为「自然正确」
+（N-3/N-4 ⇒ 不显示「重试中」）—— **该判据成立，但只审了 running 分支**。
+实施期把 `awaiting_action` 全部消费面过一遍时，发现**另外两条分支**会把它翻成假「完成」：
+
+| # | 位置 | 缺陷映射 | 归位 |
+|---|---|---|---|
+| **F-8** | `turnTimeline.ts` `applyTimelineEvent('task_list'\|'task_update')` 的 status 三分支 | `awaiting_action` 不命中 `failed`/`needs_user`、不命中 `running`/`retrying` ⇒ 落 else ⇒ **`'done'`** ⇒ artifact 卡显示「查看结果 ↗ / 消耗积分」 | 并入 `needs_user` 同类 ⇒ `'failed'` |
+| **F-9** | `executionTraceReducer.ts` `applyTaskUpdate` 的三分支 | `awaiting_action` 全不命中 ⇒ 新建 step 留 `'running'` ⇒ `finalizeExecutionTrace` 兜底 `completeStep` ⇒ **`'done'`** ⇒ 执行轨迹「✓ 完成」 | 并入 `needs_user` 同类 ⇒ `'waiting_user'` |
+
+**可达性取证（决定纳入同单但不扩面）**：
+- delivery `task_list` 帧由 `agent.service.ts` **直接 `queue.push` 到 SSE**（`deliveryExecutionTaskEvents`），
+  **无 `gSeq`** ⇒ 不进 `executionEvents`（`agent.service.ts:3563` 的落库门槛依赖 `typeof ev.gSeq === 'number'`）
+  ⇒ 刷新重放 `replayExecutionTraceEvents` 拿不到；
+- 帧 items **无 `nodeId`**（`pi-events.ts:763` 仅 `id/title/status/activeForm/errorHint`）⇒ turnTimeline 产物分支不进；
+- 前端 `AgentSideRail` 收到 `task_list` 后**只对 `task_update` 调 `trackTaskUpdate`**
+  ⇒ executionTrace 实时写入路径也不进。
+
+⇒ **两处当前均不可达**，零回归风险；但映射本身是**真错误**（不是 §4.5 那种等价噪音）：
+「删掉归位，行为会变」（判据 RED 4/4 实测拿到 `'done'`）⇒ 是真防线。
+本单主题即「状态诚实化」，若只修主链而留两处相反信号，未来接线（产物回链 / 帧落库）即复发
+⇒ 同单归位，各 1 行生产代码 + 判据 D-12/D-13 + 变异 M-7/M-8（均按预期转红 ✔）。
+
+**F-8 刻意不改 `errorText`**：`upsertArtifact` 在 `status === 'failed'` 时无论传入何值都兜底
+「生成失败，可重试」⇒ 加 `|| item.status === 'awaiting_action'` 与默认行为**等价**（§4.5 教训）⇒ 不加。
 
 ## 5. 架构与契约（见 图 1）
 
@@ -286,6 +315,8 @@ deliveryExecutionTaskStatus(stepStatus, executionState, stepKey?):
    | M-4 | `mapTaskStatus` 把 `awaiting_action` 映射成 `'running'` | D-8 |
    | M-5 | 回合中断把 `awaiting_action` 并入 running/retrying 分支（收敛成终态） | D-9 |
    | M-6 | `formatTaskProgressLine` 的 `current` 选取集加入 `awaiting_action` | D-7 |
+   | M-7 | `turnTimeline` 归位回滚（`awaiting_action` 落 else ⇒ `'done'`） | D-12 |
+   | M-8 | `executionTrace` 归位回滚（`awaiting_action` 留 running ⇒ finalize 翻 `'done'`） | D-13 |
 
 3. **类型面**：vitest 只转译不类型检查 ⇒ **必须补 `tsc --noEmit`**（shared/server/web 各一次）。
 4. **前端设计体系守卫**：改 `apps/web` 后必须跑 `design-token.test.ts`（本单不改样式 ⇒ 仅作回归保险）。
@@ -304,6 +335,7 @@ deliveryExecutionTaskStatus(stepStatus, executionState, stepKey?):
 | R-6 | 回合中断时「等你处理」被并入终态汇总 | **已知边界**：`applyRunInterrupted` 既有语义（非本单引入）⇒ 不扩范围，登记备查 |
 | R-7 | `awaiting_action` 与事务态 `awaiting_user` 混淆 | **命名硬约束**：状态值用 `awaiting_action`（动作），事务态保持 `awaiting_user`（人）⇒ 同文件不同层，判据 D-4/D-5 双锁 |
 | R-8 | 「防御性登记」制造**虚假安全感** | 原 F-7 已移除（§4.5）：与默认行为等价的加固行是噪音且**遮蔽**真防线 ⇒ 只留注释 + 由 D-9 在真实行为分支上钉住 |
+| R-9 | 消费面审计只审「显示重试中」而漏「显示完成」 | §4.6：补审 else/兜底分支 ⇒ F-8/F-9 归位 + D-12/D-13 + M-7/M-8；两处当前不可达但映射真错 ⇒ 同单修，零回归 |
 
 ## 12. 路线图
 

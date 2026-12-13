@@ -91,9 +91,16 @@
   ⚠️ 首次跑出大量 `Cannot find module '@lnkpi/shared'` ⇒ **环境性**（worktree 缺 `@lnkpi/*` 软链 + `packages/shared` 未 build）⇒ 补软链后全绿
 - [x] `pnpm verify-spec-figures`（规格配图校验）⇒ **0 错误**（首跑 2 错误：①图 2 实绘 18 节点超限且正文有「实绘 11 节点」的不实陈述 ⇒ 拆成图 2/图 3；②**校验器优先认领「mermaid 后第一个非空行」** ⇒ 图 2 抢走图 3 的图注 ⇒ 两图间插正文隔开）
 - [ ] `pnpm design-token` 相关守卫（`design-token.test.ts`，本单不改样式 ⇒ 仅回归保险）
-- [x] **变异自检 6/6**（M-1…M-6，见规格 §10.2）⇒ **全部按预期转红**
+- [x] **变异自检 8/8**（M-1…M-8，见规格 §10.2）⇒ **全部按预期转红**
   ⚠️ 首跑 5/6 ⇒ M-5 未转红暴露「原 F-7 是**无效改动**」（`continue` 与「不写」在循环里等价）⇒ 移除 F-7 + D-9 改写到 `applyRunInterrupted` ⇒ 6/6
+  ⚠️ 实施期消费面审计追加 D-12/D-13（§4.6）⇒ 补 M-7/M-8 ⇒ **8/8**（RED 阶段 4 条判据全拿到 `'done'`，坐实假完成）
 - [ ] 工作区干净、无 `.mutbak` 残留
+
+**实施期追加（§4.6 消费面审计——两处假「完成」归位）**：
+- [x] **RED**：`turnTimeline.test.ts` + `executionTraceReducer.test.ts` 新增 4 条判据 ⇒ **4/4 失败**（全部拿到 `'done'`）
+- [x] **GREEN**：`turnTimeline.ts`（`awaiting_action` 并入 `needs_user` 同类 ⇒ `'failed'`）+ `executionTraceReducer.ts`（并入 ⇒ `'waiting_user'`）⇒ **130/130 全绿**
+- [x] F-8 刻意**不改** `errorText`（`upsertArtifact` 在 `failed` 时兜底文案 ⇒ 等价噪音，§4.5 教训）
+- [x] 可达性取证：delivery `task_list` 无 `gSeq`（不落库）、无 `nodeId`（不进产物分支）、只 `task_update` 调 `trackTaskUpdate` ⇒ **两处当前不可达**，零回归；但映射真错（RED 4/4 证明）⇒ 同单归位
 
 ### 变异自检表
 
@@ -105,6 +112,8 @@
 | M-4 | `mapTaskStatus` 把 `awaiting_action` 映射成 `'running'` | D-8 |
 | M-5 | 回合中断把 `awaiting_action` 并入 running/retrying 分支 | D-9 |
 | M-6 | `formatTaskProgressLine` 的 `current` 选取集加入 `awaiting_action` | D-7 |
+| M-7 | `turnTimeline` 归位回滚（落 else ⇒ `'done'`） | D-12 |
+| M-8 | `executionTrace` 归位回滚（留 running ⇒ finalize 翻 `'done'`） | D-13 |
 
 ⚠️ 变异脚本纪律：挂 SIGTERM/SIGINT 处理器；改完**回读验证**落盘；用 JSON reporter 精确取失败用例名；
 **直接执行** `./node_modules/.bin/vitest`（`["node", …]` 包装器零测试执行 ⇒ 误判）。
