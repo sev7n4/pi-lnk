@@ -59,6 +59,17 @@ const sessionWith = (id: string, nodeId: string, state: ExecState, updatedAt = n
 	}),
 })
 
+/** 同上，但事务对象由调用方给定（用于「刚交回 vs 交回已超时」等需要精确控制时刻的场景）。 */
+const sessionWithExec = (id: string, nodeId: string, e: DeliveryExecution, updatedAt = new Date()) => ({
+	id,
+	userId: 'u1',
+	updatedAt,
+	canvasData: JSON.stringify({
+		nodes: [{ id: nodeId, type: 'video', data: { [DELIVERY_EXECUTION_KEY]: e } }],
+		edges: [],
+	}),
+})
+
 describe('生命周期与默认关闭', () => {
 	const saved = process.env.DELIVERY_RUNNER_ENABLED
 	beforeEach(() => vi.useFakeTimers())
@@ -220,7 +231,17 @@ describe('A2-2 · 活跃集合口径统一（AC-D8）', () => {
 	})
 
 	it('AC-D8 ⭐ 交回态事务被登记进活跃集合（用户选完有人推进）', async () => {
-		const { driver, ticks } = fakeDeps([sessionWith('s1', 'v1', 'awaiting_user')])
+		// ⚠️⚠️ **夹具用「刚交回」**（G-3 语义修订，2026-12-13）：
+		//   交回件**超过 24h 未处理**时，驱动会**停止无谓 tick**（G-3，见
+		//   `delivery-handoff-timeout-design.md`）⇒ 不再调 `runner.tick`。
+		//   但事务**仍在活跃集合**（下面 `activeEntries` 断言照旧成立）
+		//   ⇒ 用户点选（rearm ⇒ `running`）后**立即**恢复推进 ⇒ 「有人推进」的保证**不变**。
+		//   ⇒ 本用例测「**未超时**的交回事务」（AC-D8 的真实场景）；
+		//   「超时交回事务 ⇒ 停扫但留集合」的判据在 `delivery-runner.handoff-timeout.test.ts`。
+		//   ⛔ 若沿用旧夹具（2026-01-01，距今 11 个月）⇒ 会被判为超时 ⇒ 本用例必红
+		//   ⇒ **这不是「实现改坏了判据」，而是判据的夹具必须落在它声称的场景上**。
+		const fresh = { ...exec('awaiting_user'), updatedAt: new Date().toISOString() }
+		const { driver, ticks } = fakeDeps([sessionWithExec('s1', 'v1', fresh)])
 		driver.register('s1', 'v1')
 		await driver.tickOnce()
 		expect(driver.activeEntries()).toEqual([{ sessionId: 's1', nodeIds: ['v1'] }])
