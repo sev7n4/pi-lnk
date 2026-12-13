@@ -50,6 +50,18 @@ export type TimelineOp =
   | { op: 'remove'; node_id: string }
   | { op: 'set_export'; file_name?: string; resolution?: TimelineResolution; format?: 'mp4' | 'mov'; volume?: number; muted?: boolean; keep_full_audio_tail?: boolean }
   | { op: 'request_render' }
+  /**
+   * ⭐ **刷新轨道素材**（G-1b）：把轨道的 `url`（+`title`）指向**当前画布源节点**的素材。
+   *
+   * ⭐⭐ **为什么需要它（回代码核实的事实）**：轨道的 `url` 是**创建时的快照**
+   * （`timelines.create` 把 `node.data.url` 拷贝进轨道）⇒ 用户换了源节点素材后，
+   * 已建成的时间线仍指向旧素材 ⇒ 重渲仍是旧画面。
+   * ⇒ 本 op 只做「素材指针刷新」，**不动**裁剪 / 顺序 / 时长（保住用户编辑意图）。
+   *
+   * ⛔ **幂等**：同一素材重复刷新 = 同值（重复调用无副作用）。
+   * ⛔ **零付费**：不触发任何生成。
+   */
+  | { op: 'replace_source'; node_id: string }
 
 /** applyTimelineOps 的上下文：仅注入校验所需的外部事实，reducer 本身保持纯函数。 */
 export interface ApplyTimelineOpsContext {
@@ -87,6 +99,20 @@ export function applyTimelineOps(
   for (let i = 0; i < ops.length; i += 1) {
     const op = ops[i]!
     if (op.op === 'request_render') { requestsRender = true; continue }
+    if (op.op === 'replace_source') {
+      // ⭐ G-1b：刷新轨道素材指针（**只**换 url / title，不动裁剪与顺序）
+      const track = timeline.tracks.find((x) => x.nodeId === op.node_id)
+      if (!track) return { ok: false, error: `unknown_track:${op.node_id}`, opIndex: i }
+      const source = ctx.sources?.find((s) => s.nodeId === op.node_id)
+      if (!source) return { ok: false, error: 'unknown_source_node', opIndex: i }
+      track.url = String(source.url ?? '')
+      // ⭐ **源节点无标题时保留轨道原标题**：`add_visual` 用 `String(source.title ?? op.node_id)`
+      //   （新建轨道，空标题可接受）⇒ 但 `replace_source` 是**改既有轨道** ⇒ 空标题会
+      //   把用户可见的镜头名抹成空串（信息丢失）⇒ 只在源节点确有标题时才覆盖。
+      const nextTitle = String(source.title ?? '').trim()
+      if (nextTitle) track.title = nextTitle.slice(0, 48)
+      continue
+    }
     if (op.op === 'remove') {
       timeline.tracks = timeline.tracks.filter((t) => t.nodeId !== op.node_id)
       timeline.trackOrder = timeline.trackOrder.filter((id) => id !== op.node_id)

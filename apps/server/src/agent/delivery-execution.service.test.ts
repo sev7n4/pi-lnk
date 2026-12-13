@@ -53,7 +53,7 @@ function fakeDeps(
 		session: { findFirst: async () => session },
 		$transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
 	}
-	const service = new DeliveryExecutionService(prisma as never, eventBus as never)
+	const service = new DeliveryExecutionService(prisma as never, undefined as never, undefined as never, eventBus as never)
 	/**
 	 * ⚠️ 必须改**序列化后的 canvasData**，不能只改 `state.nodes`——
 	 * `state.nodes` 只是 `JSON.parse(session.canvasData)` 的快照副本（写回时才同步）。

@@ -323,6 +323,29 @@ const activeRepairEntry = computed(
   () => deliveryHandoffs.value.find((h) => h.nodeId === repairCardNodeId.value) ?? null,
 )
 
+/**
+ * ⭐ G-1b：当前交回件里**服务端声明**可替换的素材节点（附画布元数据：标题 + 媒体类型）。
+ *
+ * ⚠️ **哪些节点可替换由服务端说了算**（交回件的 `replaceableNodeIds`）⇒
+ *    前端**只做元数据装配**（标题 / 类型）⇒ 禁前端自造替换目标。
+ * ⚠️ 画布上已不存在的节点 ⇒ 直接剔除（服务端会 fail-closed 拒绝，前端不必让它出现）。
+ */
+const activeReplaceableNodes = computed(() => {
+  const ids = activeRepairEntry.value?.handoff.replaceableNodeIds ?? []
+  const out: Array<{ id: string; title: string; kind: 'image' | 'video' | 'audio' }> = []
+  for (const id of ids) {
+    const node = nodes.value.find((n) => n.id === id) as
+      | { title?: unknown; type?: unknown }
+      | undefined
+    if (!node) continue
+    const type = String(node.type ?? '')
+    if (type !== 'image' && type !== 'video' && type !== 'audio') continue
+    const title = typeof node.title === 'string' && node.title ? node.title : '素材'
+    out.push({ id, title, kind: type })
+  }
+  return out
+})
+
 /** 受控模式：:nodes + apply-default=false，由 onNodesChange 落地变更，避免内部/外部状态互相覆盖 */
 const flowNodes = computed(() => nodes.value as unknown as Node[])
 
@@ -6420,6 +6443,7 @@ onUnmounted(() => {
             :node-id="activeRepairEntry.nodeId"
             :handoff="activeRepairEntry.handoff"
             :options="activeRepairEntry.options"
+            :replaceable-nodes="activeReplaceableNodes"
             @done="onRepairDone"
             @failed="onRepairFailed"
           />

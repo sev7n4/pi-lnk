@@ -13,7 +13,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common'
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Max, Min, ValidateNested } from 'class-validator'
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Max, Min, MinLength, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
 import type { Request, Response } from 'express'
 import { AuthGuard } from '../auth/auth.guard'
@@ -199,6 +199,29 @@ class DeliveryRearmDto {
     message: 'choiceKind 必须是服务端可执行的零付费修复动作',
   })
   choiceKind!: 'retry_render' | 'retry_timeline_create' | 'retry_export_writeback' | 'retry_trim'
+}
+
+/**
+ * ⭐⭐ **G-1b · 「替换素材」**（零付费）：用户上传新素材替换某个 clip 的素材。
+ *
+ * ⚠️ **DTO 层白名单**：本端点**只接受一个已上传素材地址**（`url`），
+ * **不接受**任何生成指令 ⇒ 协议层就不可能触发付费生成。
+ * ⛔ 目标节点是否「可替换」由**服务端**按交回件声明判定（`handoff.replaceableNodeIds`）
+ * ⇒ 客户端**无法**自造替换目标。
+ */
+class DeliveryReplaceMaterialDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  nodeId!: string
+
+  @IsString()
+  replaceNodeId!: string
+
+  @IsString()
+  @MinLength(1)
+  url!: string
 }
 
 /**
@@ -498,6 +521,38 @@ export class AgentController {
       throw new BadRequestException({
         code: 0,
         message: result.error ?? 'rearm_failed',
+        data: { reason: result.reason ?? result.error ?? 'unknown' },
+      })
+    }
+    return { code: 0, message: 'ok', data: { execution: result.execution } }
+  }
+
+  /**
+   * ⭐⭐ **G-1b · 「替换素材」端点**（零付费）。
+   *
+   * ⚠️ **失败原因可机读**：错误体 `{ code: 0, message, data: { reason } }`
+   * ⇒ 前端能给出**精确**提示（而不是一律「操作失败」⇒ 用户点了没反应）。
+   *
+   * ⭐ **零付费保证**：本端点只接受**已上传**的素材地址 ⇒ 不触发任何生成。
+   */
+  @Post('delivery-execution/replace-material')
+  @UseGuards(AuthGuard)
+  async deliveryExecutionReplaceMaterial(
+    @Body() dto: DeliveryReplaceMaterialDto,
+    @Req() req: Request & { user: { sub: string } },
+  ) {
+    await this.sessionsService.findOne(dto.sessionId, req.user.sub)
+    const result = await this.deliveryExecution.replaceMaterial({
+      sessionId: dto.sessionId,
+      userId: req.user.sub,
+      nodeId: dto.nodeId,
+      replaceNodeId: dto.replaceNodeId,
+      url: dto.url,
+    })
+    if (!result.ok) {
+      throw new BadRequestException({
+        code: 0,
+        message: result.error ?? 'replace_material_failed',
         data: { reason: result.reason ?? result.error ?? 'unknown' },
       })
     }
