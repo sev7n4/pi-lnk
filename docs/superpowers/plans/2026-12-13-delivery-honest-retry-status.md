@@ -79,7 +79,13 @@
 ## 阶段 3 · 验证
 
 - [x] 服务端 vitest（`apps/server`）全绿：**3487 tests / 3448 passed / 0 failed / 39 skipped**（skipped 全在 sqlite integration 等环境性文件，**与本单无关**）
-- [ ] 前端 vitest（`apps/web`）全绿（进行中）
+- [x] 前端 vitest（`apps/web`）：**基线对照 = 非回归**
+  - 基线（origin/master，独立 worktree）：**638 suites / 148 断言 passed / 0 failed**
+  - 改动后：**640 suites / 153 断言 passed / 0 failed** ⇒ 增量恰为本单新增的 5 条判据 + 1 个 describe 块
+  - ⚠️ **169 个文件加载失败（`ERR_REQUIRE_ESM`）是既有环境问题**（jsdom 依赖链：
+    `html-encoding-sniffer`(CJS) require ESM-only 的 `@exodus/bytes`）⇒
+    **主仓基线跑同一文件同样报错**、基线与改动后**数量完全一致** ⇒ 与本单无关；
+    本单涉及的 6 个前端文件均带 `@vitest-environment node`（不加载 jsdom）⇒ **全部可跑且全绿**
 - [x] `packages/shared` 全绿：**1060 / 1060**（本单未改 shared）
 - [x] `tsc --noEmit` ×3（shared / server / web）⇒ **全部 exit=0**（vitest 只转译不类型检查，PR #1134 实证）
   ⚠️ 首次跑出大量 `Cannot find module '@lnkpi/shared'` ⇒ **环境性**（worktree 缺 `@lnkpi/*` 软链 + `packages/shared` 未 build）⇒ 补软链后全绿
