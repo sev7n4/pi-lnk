@@ -197,6 +197,58 @@ export function isActiveDeliveryExecution(exec: DeliveryExecution): boolean {
 	return exec.state === 'running' || exec.state === 'needs_repair' || exec.state === 'awaiting_user'
 }
 
+/* ------------------------------------------------------------------------- *
+ * G-3：交回件超时兜底（**口径唯一**，下沉到 shared ⇒ 执行层不建第二份判定）
+ * ------------------------------------------------------------------------- */
+
+/**
+ * ⭐ **交回件默认超时时长**：24 小时。
+ *
+ * ⚠️ **为什么是「停扫」而不是「终止」**（2026-12-13 用户拍板）：
+ * 超时只让驱动**不再对这个事务做无谓的 tick**（每 5 秒一次 canvas 读取 + 守卫判定），
+ * ⛔ **不改变事务状态**、⛔ **不撤销交回件**、⛔ **不摘出活跃集合** ⇒
+ *   · 用户的修复项卡片**仍然显示、仍然可点**（卡片读画布 SSOT 的 `handoff` 字段）；
+ *   · 用户点选后事务回 `running` ⇒ 因**从未被摘出活跃集合** ⇒
+ *     下一个 tick（≤5s）即被推进 ⇒ **零「点了没反应」窗口**
+ *     （若改为「超时即摘出集合」，则要等 `RECOVER_EVERY_TICKS=12`（60s）的恢复扫描
+ *      才能重新纳入 ⇒ 直接违反 A2-3 的核心口径）。
+ *
+ * ⭐ 可配置：`DELIVERY_HANDOFF_TIMEOUT_MS`（部署侧 env）；非正数 ⇒ 回落本默认。
+ */
+export const DEFAULT_HANDOFF_TIMEOUT_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 交回已等待的毫秒数；**非 `awaiting_user` 态 ⇒ `null`**（不在等用户 ⇒ 无从计时）。
+ *
+ * ⭐ 计时起点 = `handoffAt`（进入交回态的时刻）；**存量事务**（无 `handoffAt`）
+ * ⇒ 回落 `updatedAt`（进入交回态时 `handoffDeliveryExecution` 会同步刷新它）。
+ */
+export function handoffElapsedMs(exec: DeliveryExecution, nowMs: number): number | null {
+	if (exec.state !== 'awaiting_user') return null
+	const started = exec.handoffAt ?? exec.updatedAt
+	const startedMs = Date.parse(started)
+	if (!Number.isFinite(startedMs)) return null
+	return Math.max(0, nowMs - startedMs)
+}
+
+/**
+ * 交回件是否已超时（到点仍未被用户处理）。
+ *
+ * ⭐ **只回答「还要不要继续空扫」**，不回答「事务该不该结束」——
+ * 后者是产品语义（是否撤销交回件），本单**明确不做**（见 §2.2）。
+ */
+export function isHandoffExpired(
+	exec: DeliveryExecution | undefined | null,
+	nowMs: number,
+	timeoutMs: number = DEFAULT_HANDOFF_TIMEOUT_MS,
+): boolean {
+	if (!exec) return false
+	const elapsed = handoffElapsedMs(exec, nowMs)
+	if (elapsed === null) return false
+	const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_HANDOFF_TIMEOUT_MS
+	return elapsed >= limit
+}
+
 /** 某一步对应的「重试类」候选动作（降级动作不在此列，它们不重试该步）。 */
 export function repairActionsForStep(stepKey: DeliveryExecutionStepKey): RepairActionSpec[] {
 	switch (stepKey) {
@@ -552,7 +604,16 @@ export function handoffDeliveryExecution(
 	const priorDetail = current.detail ?? ''
 	const nextDetail = detail ? (priorDetail ? `${priorDetail} ${detail}` : detail) : priorDetail
 	steps[idx] = { key, status: current.status, ...(nextDetail ? { detail: nextDetail } : {}) }
-	return { ...exec, state: 'awaiting_user' as DeliveryExecutionState, steps, updatedAt: now ?? exec.updatedAt }
+	// ⭐ **写入交回时刻**（G-3 计时起点）：与 `handoff` 交回件同生命周期 ⇒
+	//   重新武装时一并清除（见 `rearmDeliveryExecution`）。
+	const stamp = now ?? exec.updatedAt
+	return {
+		...exec,
+		state: 'awaiting_user' as DeliveryExecutionState,
+		steps,
+		handoffAt: stamp,
+		updatedAt: stamp,
+	}
 }
 
 /* ------------------------------------------------------------------------- *
@@ -652,7 +713,9 @@ export function rearmDeliveryExecution(
 	// 失败步重置为 `pending`（不是 `running`）⇒ 由既有 `decideRunnerStep` 重新判定，避免误派发。
 	steps[idx] = { ...steps[idx]!, status: 'pending' }
 	// ⛔ 必须清掉交回件（两个真相源）—— 与 `repairDeliveryExecution` 同纪律。
-	const { handoff: _staleHandoff, ...rest } = exec
+	// ⭐ 并清掉 `handoffAt`（G-3 计时起点）：它与交回件同生命周期 ⇒ 事务回 `running`
+	//   后不再处于「等用户」态 ⇒ 计时必须一并结束（否则下一轮交回会继承旧起点）。
+	const { handoff: _staleHandoff, handoffAt: _staleHandoffAt, ...rest } = exec
 	return { ok: true, execution: { ...rest, state: 'running', steps, updatedAt: stamp } }
 }
 

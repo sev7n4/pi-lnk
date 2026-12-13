@@ -2,7 +2,8 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import type { DeliveryExecution } from '@lnkpi/shared'
 // ⭐⭐ **活跃集合的状态谓词只有 shared 这一处实现**（A2-2）。
 // 禁止在本文件另写一份状态字面量比较（那是「第二份口径」的经典坑）。
-import { isActiveDeliveryExecution } from '@lnkpi/shared'
+// ⭐ **G-3 的超时判定同样下沉 shared**（`isHandoffExpired`）⇒ 本文件不建第二份计时口径。
+import { isActiveDeliveryExecution, isHandoffExpired, DEFAULT_HANDOFF_TIMEOUT_MS } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
 import { DELIVERY_EXECUTION_KEY } from './delivery-execution.service'
@@ -98,6 +99,15 @@ export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
 		return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TICK_INTERVAL_MS
 	}
 
+	/**
+	 * ⭐ **G-3：交回件超时时长**（毫秒）。默认 24h（shared 单一默认口径）。
+	 * 非正数 ⇒ 回落默认 ⇒ 禁「配 0 = 永不超时」的隐式语义（那是另一种语义，需显式开关）。
+	 */
+	private get handoffTimeoutMs(): number {
+		const raw = Number(process.env.DELIVERY_HANDOFF_TIMEOUT_MS)
+		return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_HANDOFF_TIMEOUT_MS
+	}
+
 	/** start 成功后登记（加速通道；失败也不影响恢复扫描兜底）。 */
 	register(sessionId: string, nodeId: string): void {
 		if (!sessionId || !nodeId) return
@@ -161,21 +171,32 @@ export class DeliveryRunnerDriver implements OnModuleInit, OnModuleDestroy {
 			}
 			const entries = [...this.active.entries()]
 			for (const [sessionId, nodeIds] of entries) {
-				for (const nodeId of nodeIds) {
-					// 取 userId：从会话表读（runner.tick 需要 userId 做归属校验）
-					const session = await this.prisma.session.findUnique({
-						where: { id: sessionId },
-						select: { userId: true },
-					})
-					if (!session) {
-						this.unregister(sessionId, nodeId)
-						continue
-					}
-					try {
-						await this.runner.tick({ sessionId, userId: session.userId, nodeId })
-					} catch (err) {
-						console.warn(`[delivery-runner] tick failed ${sessionId}/${nodeId}`, err)
-					}
+			for (const nodeId of nodeIds) {
+				// 取 userId **与** canvasData（一次查询两用）：G-3 需要读事务状态判定是否超时。
+				const session = await this.prisma.session.findUnique({
+					where: { id: sessionId },
+					select: { userId: true, canvasData: true },
+				})
+				if (!session) {
+					this.unregister(sessionId, nodeId)
+					continue
+				}
+				// ── G-3：交回件超时 ⇒ 本轮**不再**调用 runner.tick（省掉它内部的 canvas 读取 + 守卫判定）──
+				//
+				// ⚠️⚠️ **绝不 `unregister`**：交回件仍在画布 SSOT 上 ⇒ 用户的修复项卡片仍显示、仍可点；
+				//   若此时把事务摘出活跃集合，用户点选后要等 `RECOVER_EVERY_TICKS=12`（60s）的恢复扫描
+				//   才能被重新纳入 ⇒ 直接踩中 A2-3 的核心红线「**点了没反应**」。
+				//   ⇒ 超时只停「无谓的扫描」，**不改变事务的受管辖状态**（2026-12-13 用户拍板）。
+				const anchor = parseCanvas(session.canvasData).nodes.find((n) => n.id === nodeId)
+				const exec = anchor?.data?.[DELIVERY_EXECUTION_KEY] as DeliveryExecution | undefined
+				if (isHandoffExpired(exec, Date.now(), this.handoffTimeoutMs)) {
+					continue
+				}
+				try {
+					await this.runner.tick({ sessionId, userId: session.userId, nodeId })
+				} catch (err) {
+					console.warn(`[delivery-runner] tick failed ${sessionId}/${nodeId}`, err)
+				}
 					// tick 后事务若已**终态**（completed）⇒ 移出活跃集合（不永久占用）
 				// ⚠️ `needs_repair` **不**移出（缺口①）：它需要被持续观察以触发恢复判定。
 					const current = await this.prisma.session.findUnique({

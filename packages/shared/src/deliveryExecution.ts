@@ -70,6 +70,18 @@ export interface DeliveryExecution {
 	 * ⇒ 否则前端会同时看到「正在自动修复」和一张过期的修复卡片（**两个真相源**）。
 	 */
 	handoff?: RepairHandoff
+	/**
+	 * ⭐⭐ **进入交回态的时刻**（ISO）：G-3「交回件超时兜底」的计时起点。
+	 *
+	 * ⚠️ **为什么需要独立字段**（而不是复用 `updatedAt`）：`updatedAt` 是「事务任意写入的时刻」，
+	 * 语义宽泛 ⇒ 任何一次写入都会把它推后 ⇒ 用它计时等于「每次写入就重新开始等」，
+	 * 口径会随写入路径漂移 ⇒ 不可作为判据。
+	 * ⇒ 本字段**只在交回时写一次**、在重新武装时清除 ⇒ 语义单一、口径稳定。
+	 *
+	 * ⚠️ **生命周期**：只在 `awaiting_user` 态存在（与 `handoff` 同生命周期）
+	 * ⇒ 存量事务（无此字段）⇒ 计时起点回落 `updatedAt`（见 `handoffElapsedMs`）。
+	 */
+	handoffAt?: string
 	createdAt: string
 	updatedAt: string
 }
