@@ -1,7 +1,7 @@
 /**
  * G-3：交回件超时兜底（**驱动层**）。
  *
- * 规格：docs/superpowers/specs/2026-12-13-delivery-gap-closure-batch-design.md §G-3。
+ * 规格：docs/superpowers/specs/2026-12-13-delivery-handoff-timeout-design.md。
  *
  * ⭐⭐ **本判据打在缺陷真实发生的代码路径上**：
  *   缺陷 = 「`awaiting_user` 事务被 driver 永久登记进活跃集合 ⇒ 每 5 秒一次无谓 tick」

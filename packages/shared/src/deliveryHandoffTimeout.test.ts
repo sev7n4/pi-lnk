@@ -1,13 +1,14 @@
 /**
  * G-3：交回件超时兜底（纯函数层）。
  *
- * 规格：docs/superpowers/specs/2026-12-13-delivery-gap-closure-batch-design.md §G-3。
+ * 规格：docs/superpowers/specs/2026-12-13-delivery-handoff-timeout-design.md。
  *
  * ⭐ 口径**下沉到 shared** ⇒ 执行层（driver）只调用本模块的函数，不另写计时口径。
  * ⭐ 本层只回答「还要不要继续空扫」，**不**回答「事务该不该结束」——后者是产品语义，本单不做。
  */
 import { describe, expect, it } from 'vitest'
 import type { DeliveryExecution } from './deliveryExecution'
+import type { ErrorCode } from './generationDiagnostics'
 import {
 	DEFAULT_HANDOFF_TIMEOUT_MS,
 	handoffDeliveryExecution,
@@ -96,7 +97,7 @@ describe('G-3 · 交回件超时兜底（shared 纯函数层）', () => {
 				stepKey: 'render' as const,
 				stepStatus: 'failed' as const,
 				failureReason: 'x',
-				errorCode: 'y',
+				errorCode: 'unknown' as ErrorCode,
 				repairOptions: [
 					{
 						kind: 'retry_render' as const,
