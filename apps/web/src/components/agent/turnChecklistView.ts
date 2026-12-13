@@ -4,6 +4,8 @@ import type { AgentTaskProgressState } from './agentTaskProgress'
 const STATUS_LABEL: Record<string, string> = {
   pending: '等待中', running: '进行中', retrying: '重试中', done: '完成',
   failed: '失败', needs_user: '需你处理', skipped: '已跳过',
+  // ⭐ G-5：非终态的「等你处理」（系统零动作，等用户手动处理）——与终态的 `needs_user` 区分
+  awaiting_action: '等你处理',
 }
 
 export interface TurnChecklistItem {
@@ -21,6 +23,8 @@ export interface TurnChecklistItem {
 const STATUS_RANK: Record<string, number> = {
   running: 0, retrying: 0,
   pending: 1, failed: 1, needs_user: 1,
+  // ⭐ G-5：「等你处理」与 pending/failed 同级（不排在「进行中」之后位）
+  awaiting_action: 1,
   done: 2, skipped: 2,
 }
 

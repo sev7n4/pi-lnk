@@ -9,7 +9,14 @@
  */
 
 import { Logger } from "@nestjs/common";
-import { CanvasActionSchema, NODE_TYPES, matchesProviderPattern, type CanvasAction } from "@lnkpi/shared";
+import {
+	CanvasActionSchema,
+	NODE_TYPES,
+	matchesProviderPattern,
+	repairActionsForStep,
+	type CanvasAction,
+	type DeliveryExecutionStepKey,
+} from "@lnkpi/shared";
 import { z } from "zod";
 import { stripPlanMarkers } from "../planMarkers";
 
@@ -675,6 +682,22 @@ const DELIVERY_EXECUTION_ACTIVE_FORMS: Record<string, string> = {
 };
 
 /**
+ * 该失败步**是否存在自动修复动作**。
+ *
+ * ⭐ **口径唯一**（与 `decideRepair` 第 7 步、`delivery-runner.service.ts:418` 同一份）：
+ * `repairActionsForStep()` 返回该步的动作清单 + 同一个 `autoEligible` 标志
+ * ⇒ **不硬编码步名列表**。
+ *
+ * ⚠️ **空数组 = 未知步键**（`repairActionsForStep` 的 switch 无匹配 ⇒ default 分支）
+ * ⇒ 未知键**保守当作「有自动动作」**（宁保守 ⇒ 不误判成「等用户」）。
+ */
+function hasAutoRepairAction(stepKey: string): boolean {
+	const actions = repairActionsForStep(stepKey as DeliveryExecutionStepKey);
+	if (actions.length === 0) return true;
+	return actions.some((a) => a.autoEligible);
+}
+
+/**
  * 执行事务步骤状态 → 前端 `TaskItemStatus`。
  *
  * ⚠️ 只允许产出既有词表里的值（前端 `TERMINAL_STATUSES` 依赖它判完成）。
@@ -683,6 +706,7 @@ const DELIVERY_EXECUTION_ACTIVE_FORMS: Record<string, string> = {
  * - `done` → `done`
  * - `failed` → 按事务状态分三路：
  *   - `needs_repair` ⇒ **`retrying`**（系统正在自动修复，**非终态**）
+ *     ⚠️ 但 `needs_repair` 有**两种**形态（G-5），见下。
  *   - `awaiting_user` ⇒ `needs_user`（已交回，等你操作，**终态**）
  *   - 其它 ⇒ `failed`（终态失败，用户只需知情）
  *
@@ -691,16 +715,30 @@ const DELIVERY_EXECUTION_ACTIVE_FORMS: Record<string, string> = {
  * `retrying` 是前端**既有**词表值（`agentTaskProgress.ts` 的 `TaskItemStatus` /
  * `KNOWN_ITEM_STATUSES` 均已含它，且**不在** `TERMINAL_STATUSES` 里 ⇒ 非终态），
  * 且此前**全链路无任何产出方** ⇒ 本函数即它的唯一生产者。
- * ⚠️ **禁止**新增前端不认识的词表值（会让未知值按 `pending` 渲染）。
+ *
+ * ⭐⭐⭐ **G-5 修订（2026-12-13）**：`needs_repair` 的两种形态必须分开：
+ *   ① 该失败步**存在** autoEligible 动作（timeline / trim / render）
+ *      ⇒ 系统**真会**自动重试 ⇒ `retrying`（既有，**非终态**，语义正确）；
+ *   ② 该失败步**零** autoEligible 动作（`generate`：唯一候选 `resubmit_generate` 的
+ *      `autoEligible = false` ⇒ **新增付费**）⇒ S-13 规定 A2 **域外不动作**
+ *      ⇒ 系统此刻**什么都没在重试** ⇒ 投 `retrying` 是**假信号**（用户干等，且等不到）
+ *      ⇒ 诚实投影为 **`awaiting_action`**（**非终态**：系统不动，等用户手动处理）。
+ *   ⚠️ `awaiting_action` 与**终态**的 `needs_user`（已交回、等你点选）是两种不同语义，
+ *   **不可混用**；与事务态名 `awaiting_user` 也**刻意不同名**（动作 vs 人）。
+ *   ⚠️ 第三参 `stepKey` **可选**：缺省时**保守投 `retrying`**（保持既有行为 ⇒ 零回归）。
  */
 export function deliveryExecutionTaskStatus(
 	stepStatus: string,
 	executionState: string,
-): "pending" | "running" | "retrying" | "done" | "failed" | "needs_user" {
+	stepKey?: string,
+): "pending" | "running" | "retrying" | "awaiting_action" | "done" | "failed" | "needs_user" {
 	if (stepStatus === "done") return "done";
 	if (stepStatus === "running") return "running";
 	if (stepStatus === "failed") {
-		if (executionState === "needs_repair") return "retrying";
+		if (executionState === "needs_repair") {
+			if (stepKey !== undefined && !hasAutoRepairAction(stepKey)) return "awaiting_action";
+			return "retrying";
+		}
 		if (executionState === "awaiting_user") return "needs_user";
 		return "failed";
 	}
@@ -725,7 +763,7 @@ export function deliveryExecutionTaskEvents(execution: {
 				items: execution.steps.map((s) => ({
 					id: `dexec:${s.key}`,
 					title: DELIVERY_EXECUTION_STEP_TITLES[s.key] ?? s.key,
-					status: deliveryExecutionTaskStatus(s.status, execution.state),
+					status: deliveryExecutionTaskStatus(s.status, execution.state, s.key),
 					...(DELIVERY_EXECUTION_ACTIVE_FORMS[s.key]
 						? { activeForm: DELIVERY_EXECUTION_ACTIVE_FORMS[s.key] }
 						: {}),

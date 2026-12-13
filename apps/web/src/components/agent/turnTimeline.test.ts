@@ -1089,3 +1089,25 @@ describe('plan_proposed → plan part（方案一等公民，对话流持久存�
     expect(byKind(tl, 'plan')[0].steps).toHaveLength(3)
   })
 })
+
+// ⭐ G-5 D-12：`awaiting_action`（系统零动作、等你手动处理）在 artifact 卡里
+//   不得落 else ⇒ 'done'（假「完成」）。与 `needs_user` 同类 ⇒ 'failed'（不会自己好）。
+describe('turnTimeline · G-5 awaiting_action 不得被翻成完成', () => {
+  it('task_list 带 nodeId 的 awaiting_action 项 ⇒ artifact.status = failed（非 done）', () => {
+    const tl = feed([
+      { type: 'task_list', data: { items: [
+        { id: 'dexec:generate', title: '生成素材', status: 'awaiting_action', nodeId: 'n1' },
+      ] } },
+    ])
+    const art = byKind(tl, 'artifact')[0]
+    expect(art).toBeDefined()
+    expect(art.status).toBe('failed')
+  })
+
+  it('task_update 的 awaiting_action 项同样不落 done（与 task_list 同口径）', () => {
+    const tl = feed([
+      { type: 'task_update', data: { id: 'dexec:generate', status: 'awaiting_action', title: '生成素材', nodeId: 'n2' } },
+    ])
+    expect(byKind(tl, 'artifact')[0]?.status).toBe('failed')
+  })
+})
