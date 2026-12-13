@@ -55,6 +55,13 @@ export function shouldFinishTaskCard(
     const mapped = node ? mapNodeStatus(node, item) : item.status
     const kind = item.kind || node?.type || ''
     if (kind === 'text' || mapped === 'needs_user' || mapped === 'skipped') continue
+    // ⭐ G-5 语义约束（H-6）：`awaiting_action`（「系统零动作、等用户手动处理」）既非「进行中」
+    //   也非「已结束」⇒ **不得**被算作「还在跑」（那会挡住收尾 ⇒ 卡片永不结束）。
+    //   ⚠️ 当前默认行为即满足（它不在下方 running/pending/retrying 阻挡集里）；
+    //   此处**刻意不加** `if (mapped === 'awaiting_action') continue` ——
+    //   该 continue 与「不写」在循环里**行为等价**（continue 只是跳过剩余语句，
+    //   而其后无语句）⇒ 属**无行为影响的噪音行**，只会制造「已加固」的虚假安全感。
+    //   ⇒ 真正的防线是：⛔ 未来重构**不得**把 `awaiting_action` 加进下方阻挡集。
     if (mapped === 'running' || mapped === 'pending' || mapped === 'retrying') return false
   }
   // Also block if any image/video node still generating even if not on card

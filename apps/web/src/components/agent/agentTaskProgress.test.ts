@@ -8,7 +8,18 @@ import {
   emptyTaskProgress,
   formatTaskProgressLine,
   mapRecordStatusToTaskStatus,
+  type TaskItemStatus,
 } from './agentTaskProgress'
+
+/**
+ * G-5（2026-12-13）：交付失败步的「等你处理」状态值 `awaiting_action`。
+ * 规格：2026-12-13-delivery-honest-retry-status-design.md §4.2 / §4.3。
+ *
+ * ⭐ 语义：`awaiting_action` = **系统零动作、等用户手动处理**，且**非终态**
+ *   （与终态的 `needs_user`「已交回、等你点选」是两种不同语义，**不可混用**）。
+ * ⭐ 类型面：`awaiting_action` 已登记进 `TaskItemStatus` 联合类型 ⇒ 赋值受类型检查约束。
+ */
+const AWAITING_ACTION: TaskItemStatus = 'awaiting_action'
 
 describe('formatTaskProgressLine', () => {
   it('shows done/total and current running title', () => {
@@ -209,3 +220,61 @@ describe("applyRunInterrupted（U-1 run 失败终态收敛，2026-11-17 E2E）",
     expect(next.finished).toBe(false);
   });
 });
+
+// ============================================================================================
+// G-5（2026-12-13）：`awaiting_action` —— 「系统零动作、等用户手动处理」的非终态状态值
+// 规格：2026-12-13-delivery-honest-retry-status-design.md §4.2（H-1…H-3）/ §4.4（D-6、D-7）
+//
+// ⭐ 为什么要有这个值：`needs_repair` 有两种形态——
+//   ① 该失败步**存在** autoEligible 动作 ⇒ 系统真会自动重试 ⇒ `retrying`；
+//   ② 该失败步**零** autoEligible 动作（如 `generate`）⇒ S-13 规定 A2 **域外不动作**
+//      ⇒ 系统此刻**什么都没在重试** ⇒ 显示「重试中」是**假信号**。
+//   而既有 `needs_user` 是**终态**（已交回、等你点选）⇒ 不能拿来表达「还在等、但不会自己好」。
+// ⇒ 需要一个**非终态**的「等你处理」。
+// ============================================================================================
+describe('G-5 · awaiting_action 词表登记与呈现', () => {
+  it('D-6a task_list 帧的 awaiting_action 必须被原样保留（不在词表内 ⇒ 会被降级成 pending）', () => {
+    const state = applyTaskEvent(emptyTaskProgress(), {
+      type: 'task_list',
+      data: {
+        items: [{ id: 'dexec:generate', title: '生成视频片段', status: 'awaiting_action' }],
+      },
+    })
+    expect(state.items[0]?.status).toBe('awaiting_action')
+  })
+
+  it('D-6b awaiting_action 不是终态 ⇒ task_update（带 recordId）必须立即生效，不得被延迟', () => {
+    // ⭐ 判据咬住点：若 awaiting_action 被登记进 TERMINAL_STATUSES ⇒ deferTerminal 生效
+    //   ⇒ 状态被推迟到轮询 ⇒ 此处断言红。
+    const base = applyTaskEvent(emptyTaskProgress(), {
+      type: 'task_list',
+      data: { items: [{ id: 'dexec:generate', title: '生成视频片段', status: 'running' }] },
+    })
+    const next = applyTaskEvent(base, {
+      type: 'task_update',
+      data: { id: 'dexec:generate', status: AWAITING_ACTION, recordId: 'rec-1' },
+    })
+    expect(next.items[0]?.status).toBe('awaiting_action')
+  })
+
+  it('D-7 进度行不得显示「正在生成」（只有等你处理项时 ⇒ 那是假信号）', () => {
+    const line = formatTaskProgressLine([
+      { id: 'a', title: '生成视频片段', status: 'done' },
+      { id: 'b', title: '编排时间线', status: 'done' },
+      { id: 'c', title: '生成视频片段', status: AWAITING_ACTION },
+    ])
+    expect(line ?? '').not.toContain('正在生成')
+    expect(line ?? '').toContain('等你处理')
+  })
+
+  it('D-9 回合中断不得把 awaiting_action 收敛成终态（failed/skipped）', () => {
+    // ⭐ 回归锁：`awaiting_action` = 「系统零动作、等用户手动处理」⇒ 该状态**跨回合仍然成立**
+    //   （用户还没动手）⇒ 不得被「运行中断」改写成「失败」或「已跳过」。
+    //   变异自检：把 awaiting_action 并入 running/retrying 分支 ⇒ 本条转红。
+    const next = applyRunInterrupted({
+      items: [{ id: 'dexec:generate', title: '生成视频片段', status: AWAITING_ACTION }],
+      finished: false,
+    })
+    expect(next.items[0]?.status).toBe('awaiting_action')
+  })
+})

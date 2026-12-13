@@ -20,6 +20,8 @@ const statusLabel: Record<string, string> = {
   failed: '失败',
   needs_user: '需你处理',
   skipped: '已跳过',
+  // ⭐ G-5：非终态的「等你处理」（与终态的 `needs_user` 区分；须与 turnChecklistView 逐字一致）
+  awaiting_action: '等你处理',
 }
 
 const cardTitle = computed(() => {

@@ -47,6 +47,9 @@ function mapTaskStatus(status: AgentTaskItem['status']): LinkedCanvasOutput['sta
       return 'done'
     case 'failed':
     case 'needs_user':
+    // ⭐ G-5：「等你处理」与终态 `needs_user` 同类 —— 它**不会自己好**
+    //   ⇒ 映射 `failed`；⛔ 不得映射 `running`（那会让产出卡一直转 ⇒ 又是假信号）
+    case 'awaiting_action':
       return 'failed'
     case 'pending':
     case 'running':
