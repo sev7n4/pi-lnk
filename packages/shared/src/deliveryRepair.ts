@@ -244,6 +244,22 @@ export interface RepairHandoff {
 	repairOptions: RepairOption[]
 	autoTried: AutoTriedFact[]
 	degradedArtifact?: { note: string }
+	/**
+	 * ⭐⭐ **可替换的素材节点**（G-1「素材级重生成无通路」的零付费闭环）。
+	 *
+	 * ⚠️ **为什么是交回件的独立字段，而不是一个 `repairOption`**：
+	 * `repairOptions` 是「**重新武装**（rearm）选项集」——点了会**推进事务**。
+	 * 而「替换素材」是**前置动作**（用户先换素材，再点重试）⇒ 它不是 rearm 的一种
+	 * ⇒ 混进 `repairOptions` 会让服务端白名单被迫为它开一个「不推进事务」的特例
+	 * ⇒ 违反 A2-3 的「卡片只渲染服务端真能兑现的选项」纪律。
+	 * ⇒ 独立字段：前端据此渲染「替换素材」入口，**替换本身零付费**。
+	 *
+	 * ⚠️ **口径**（判定层产出，服务端逐字段填 ⇒ 禁前端自造）：
+	 * 只有「素材坏了」类场景才有意义 ⇒ **仅 `render` 步失败**时非空；
+	 * 取值 = 计划里**进入时间线**且画布上真实存在的源节点 id（= 用户的 clip 素材）。
+	 * 替换**不改** `nodeId` ⇒ 计划指纹不变 ⇒ 事务可继续推进。
+	 */
+	replaceableNodeIds?: string[]
 }
 
 export interface BuildRepairHandoffInput {
@@ -254,6 +270,8 @@ export interface BuildRepairHandoffInput {
 	repairOptions: RepairOption[]
 	autoTried: AutoTriedFact[]
 	degradedArtifact?: { note: string }
+	/** 见 `RepairHandoff.replaceableNodeIds`（G-1）。 */
+	replaceableNodeIds?: string[]
 }
 
 export function buildRepairHandoff(input: BuildRepairHandoffInput): RepairHandoff {
@@ -265,6 +283,9 @@ export function buildRepairHandoff(input: BuildRepairHandoffInput): RepairHandof
 		repairOptions: input.repairOptions.slice(),
 		autoTried: input.autoTried.slice(),
 		...(input.degradedArtifact ? { degradedArtifact: input.degradedArtifact } : {}),
+		...(input.replaceableNodeIds && input.replaceableNodeIds.length > 0
+			? { replaceableNodeIds: input.replaceableNodeIds.slice() }
+			: {}),
 	}
 }
 
@@ -343,6 +364,11 @@ export interface RepairContext {
 	fallbackMaterialAvailable: boolean
 	/** 可降的输出参数（D-1 规格降级）。 */
 	degradableSpec?: { resolution?: string; note?: string } | null
+	/**
+	 * ⭐ **可替换的素材节点 id**（G-1）：由服务端**逐字段填入**（禁前端自造）。
+	 * 只有 `render` 步失败且节点真实存在时非空（见 `RepairHandoff.replaceableNodeIds`）。
+	 */
+	replaceableNodeIds?: string[]
 	/** 重入前置的**正向证据**（缺失 ⇒ 未就绪）。键 = 前置条件名。 */
 	reentryReady?: Partial<Record<RepairReentry, boolean>>
 	/** 已落库的草稿节点 id。 */
@@ -456,6 +482,10 @@ function handoffDecision(ctx: RepairContext, stepKey: DeliveryExecutionStepKey, 
 		errorCode: ctx.errorCode ?? 'unknown',
 		repairOptions: options,
 		autoTried: ctx.autoTried ?? [],
+		// ⭐ G-1：可替换素材节点（**只在 render 步**有意义 ⇒ 其它步一律不给）
+		...(stepKey === 'render' && ctx.replaceableNodeIds && ctx.replaceableNodeIds.length > 0
+			? { replaceableNodeIds: ctx.replaceableNodeIds }
+			: {}),
 	})
 	return { kind: 'handoff', handoff, reason }
 }
@@ -711,6 +741,19 @@ export function parseRepairHandoff(raw: unknown): RepairHandoff | undefined {
 			})
 		}
 	}
+	// ⭐ G-1：可替换素材节点。⚠️ **fail-closed**：字段存在但不是「非空字符串数组」
+	//   ⇒ **整块交回件不解析**（与其它字段同一纪律）⇒ 宁可卡片不显示「替换素材」，
+	//   也不显示一个点了会替换错节点的入口。
+	let replaceableNodeIds: string[] | undefined
+	if (ho.replaceableNodeIds !== undefined) {
+		if (!Array.isArray(ho.replaceableNodeIds)) return undefined
+		const ids: string[] = []
+		for (const id of ho.replaceableNodeIds) {
+			if (typeof id !== 'string' || !id.trim()) return undefined
+			ids.push(id)
+		}
+		replaceableNodeIds = ids.length > 0 ? ids : undefined
+	}
 	return {
 		stepKey,
 		stepStatus: ho.stepStatus === 'failed' ? 'failed' : 'failed',
@@ -718,5 +761,6 @@ export function parseRepairHandoff(raw: unknown): RepairHandoff | undefined {
 		errorCode: (typeof ho.errorCode === 'string' ? ho.errorCode : 'unknown') as ErrorCode,
 		repairOptions: options,
 		autoTried,
+		...(replaceableNodeIds ? { replaceableNodeIds } : {}),
 	}
 }
