@@ -2,10 +2,10 @@ import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/commo
 import {
 	REPAIR_MAX_COUNT,
 	decideRepair,
-	deliveryRepairCount,
 	decideRunnerResume,
 	decideRunnerStep,
 	deliveryPlanDigest,
+	deliveryRepairCount,
 	exportWritebackOps,
 	repairActionsForStep,
 	validateDeliveryPlan,
@@ -620,8 +620,8 @@ export class DeliveryRunnerService {
 		if (decision.kind === 'handoff') {
 			const failedStep = baseCtx.exec.steps.find((s) => s.status === 'failed')
 			if (!failedStep) return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'noop', reason: 'no_failed_step' } }
-			// ⭐ 交回件（`repairOptions` + `autoTried` + 代价标注）由 shared 的判定层产出
-			// ⇒ 原样落库（AC-D11 / 上游 §5.5）⇒ 前端（A2-3）读画布 SSOT 渲染修复项卡片。
+			// ⭐ 交回件（`repairOptions` + `autoTried` + 代价标注 + G-1 `replaceableNodeIds`）
+			//    由 shared 的判定层产出 ⇒ 原样落库（AC-D11 / 上游 §5.5）。
 			return this.handoffNow(input, failedStep.key, decision.reason, decision.handoff)
 		}
 		return { ok: true, decision: { kind: 'noop' }, repair: { kind: 'noop', reason: decision.reason } }
@@ -704,6 +704,8 @@ export function buildRepairContext(
 		errorCode: 'unknown',
 		// ⑮ autoTried：已自动尝试的事实（各步 `repair#N` 汇总）
 		autoTried: autoTriedFacts(exec),
+		// ⑯ replaceableNodeIds：**G-1** 可替换的素材节点（仅 render 步 + 草稿已失败时非空；零付费）
+		replaceableNodeIds: replaceableMaterialNodeIds(plan, canvas, failedStep?.key, draft?.status),
 	}
 }
 
@@ -771,4 +773,45 @@ function hasFallbackMaterial(plan: DeliveryPlan, canvas: CanvasLike): boolean {
 		return true
 	}
 	return false
+}
+
+/**
+ * ⭐⭐ **G-1：可替换的素材节点**（零付费「素材级重生成」闭环的输入）。
+ *
+ * ⚠️ **口径（判定层之外的唯一事实源 ⇒ 禁前端自造）**：
+ * 1. 只有 **render 步**失败才有意义（「素材坏了 ⇒ 渲染失败 ⇒ 换个素材重渲」）；
+ *    ⛔ `generate` 步失败不给（用户换素材后重试 generate = **再生成一次 = 新增付费**
+ *    ⇒ 与「零付费」承诺冲突）；`timeline` / `trim` 失败更不关素材事。
+ * 2. ⭐⭐ **草稿必须已失败**（`failed` / `error`）：render 步失败的事实来源是
+ *    「草稿节点状态 ∈ {failed, error}」（`decideRunnerStep` 的 render 分支）⇒
+ *    **未产出任何成片** ⇒ 换素材后重新提议渲染是安全的。
+ *    ⛔ 若草稿仍在 `generating` / `pending_confirm` ⇒ 渲染**已经消费**了旧素材
+ *    （`timelines.render()` 把 timeline **快照**进 generationRecord.metadata）
+ *    ⇒ 此时换素材只会让「已排队的渲染」与「新素材」不一致 ⇒ 不给替换入口。
+ * 3. 取值 = 计划里**进入时间线**（`plan.timeline.sourceNodeIds`）**且**
+ *    确实是 clip 素材（`plan.clips[].nodeId`）**且**画布上真实存在的节点。
+ * 4. ⭐ **替换不改 `nodeId`** ⇒ 计划指纹不变 ⇒ 事务的 `planDigest` 仍匹配
+ *    ⇒ 替换后可直接 rearm 重跑该步（无需重建事务）。
+ */
+export function replaceableMaterialNodeIds(
+	plan: DeliveryPlan,
+	canvas: CanvasLike,
+	failedStepKey: string | undefined,
+	draftStatus: string | undefined,
+): string[] {
+	if (failedStepKey !== 'render') return []
+	// ⭐⭐ 渲染未失败 ⇒ 旧素材可能已被渲染消费 ⇒ 不提供替换入口（A2-3：宁可少给按钮）
+	if (draftStatus !== 'failed' && draftStatus !== 'error') return []
+	const clipNodeIds = new Set(
+		plan.clips.map((c) => c.nodeId).filter((id): id is string => typeof id === 'string' && id.length > 0),
+	)
+	const existing = new Set(canvas.nodes.map((n) => n.id))
+	const out: string[] = []
+	for (const id of plan.timeline.sourceNodeIds) {
+		if (!clipNodeIds.has(id)) continue
+		if (!existing.has(id)) continue
+		if (out.includes(id)) continue
+		out.push(id)
+	}
+	return out
 }
