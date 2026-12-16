@@ -68,7 +68,7 @@
         "pages/CanvasReadonlyPage.vue",
         "pages/ReplayPage.vue"
       ],
-      "lines": 185
+      "lines": 199
     },
     {
       "name": "NodeRenderer.vue",
