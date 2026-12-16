@@ -73,6 +73,12 @@ description: 短剧/漫剧原创 IP 剧本创作。用户要「做个短剧 / �
 
 用 `upsert_media_node`（`target_type` 传 `text`）建文本节点（`prompt` 作节点标题、`content` 为正文，Markdown 可）：
 
+> ⚠️ **`content` 必须与建节点在同一次调用里传**（`upsert_media_node` 的 `content` 参数）。
+> 「先建节点、再 `set_node_text` 补正文」是两步，中间任何一次失败都会留下一个空节点
+> （2026-12-16 生产事故 `cmxpmwjrh0b4ao201ealwkll2` 就是这么丢的：大纲与 EP01 正文双双蒸发，
+> 而 assistant 仍宣称「EP01 写好了」）。同一次调用建 + 写 ⇒ 原子。
+> 媒体节点（image/video/audio）**不带** `content`，生成指令写 `prompt`。
+
 **冻结锚说明**：「剧本冻结」锚定的是**用户确认后写入的第一份非空 text 正文**——服务端从该次写入的变更节点里按序取首个有 `content` 的文本节点计算指纹（节点 id 是什么都行，包括 `text-<时间戳>-N`）。确认后**第一件事**必须用 `set_node_text` 把定稿全文写入，不要先写别的文本、不要只写标题 `prompt`。若第一写是别的正文，冻结会锚错且服务端不会自动重锁。
 
 | 层 | 节点 | 标题示例 |

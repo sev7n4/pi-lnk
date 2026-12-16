@@ -60,9 +60,11 @@ import {
   type SidebarAttachment,
   parseAssetNodeData,
   parseMaterialMeta,
-  validateEdgeAdditions,
-  validateSidebarAttachments,
-  wouldCreateCycle,
+	validateEdgeAdditions,
+	validateSidebarAttachments,
+	wouldCreateCycle,
+	compareWriteIntent,
+	type WriteVerifiedEvidence,
 } from '@lnkpi/shared'
 // D-1：node:crypto 版失效传播纯函数走 subpath（web-safe barrel 不含它）
 import { changedNodeIdsFromOps, computeNodeContentHash as sharedComputeNodeContentHash, propagateStale } from '@lnkpi/shared/canvas/lineage.server'
@@ -1231,6 +1233,11 @@ export class AgentCanvasToolsService {
       guideSceneId?: string
       guideEditIntentId?: string
       format?: string
+      /**
+       * 文本节点正文（spec 2026-12-16 §4 闸门二）。
+       * 与 format 同款处置：仅 text 合法、fail-closed、缺省不写键（存量语义不变）。
+       */
+      content?: string
     }>
     /** SP-A：批内连边。端点按「本批 key → 既有节点 id」序解析；未解析 fail-closed 整体 400。 */
     edges?: Array<{ source: string; target: string }>
@@ -1312,6 +1319,15 @@ export class AgentCanvasToolsService {
         assertTextNodeFormat(item.format)
         if (nodeType !== 'text') throw new BadRequestException('仅 text 节点可携带 format')
         nodeData.format = item.format
+      }
+      // 正文（闸门二）：与 format 同款语义 —— 仅 text 合法、fail-closed、缺省不写键。
+      // ⚠️ 有正文 ⇒ status 从 draft 转 completed（与 setNodeContent 既有语义一致）：
+      // 「draft 且无正文」正是回合终态守卫判定「产物未落地」的依据，
+      // 建即带正文时若仍留 draft ⇒ 守卫会误报（假红）。
+      if (item.content !== undefined && item.content.length > 0) {
+        if (nodeType !== 'text') throw new BadRequestException('仅 text 节点可携带 content')
+        nodeData.content = item.content
+        nodeData.status = 'completed'
       }
       actions.push({
         type: 'add_node',
@@ -1400,14 +1416,39 @@ export class AgentCanvasToolsService {
     prompt: string
     title?: string
     nodeId?: string
+    /**
+     * 文本节点正文（spec 2026-12-16 §4 闸门二）。
+     *
+     * 事故 `cmxpmwjrh0b4ao201ealwkll2`：skill 教模型给 upsert_media_node 传 `content`，
+     * 而工具从未声明它 ⇒ 正文静默蒸发。字段回归到现役工具（不新增工具）。
+     *
+     * fail-closed：媒体节点（image/video/audio）携带 content ⇒ 400，
+     * 与 `setNodeContent` 既有拒绝规则（下方「媒体节点正文不可写」）同源。
+     */
+    content?: string
+    /** 正文格式（仅 text）；与 content 同现时声明渲染格式。 */
+    format?: string
     position?: { x: number; y: number }
     stage?: boolean
-  }): Promise<{ nodeId: string; actions: CanvasAction[] }> {
+  }): Promise<{ nodeId: string; actions: CanvasAction[]; writeVerified?: WriteVerifiedEvidence }> {
     const allowed = new Set(['image', 'video', 'text', 'audio'])
     const targetType = String(input.targetType || '').trim()
     if (!allowed.has(targetType)) {
       throw new BadRequestException('targetType 必须是 image|video|text|audio')
     }
+
+    // 闸门二 fail-closed：正文只属于文本节点。媒体节点带 content/format ⇒ 明确报错，
+    // 而不是静默丢弃（静默丢弃就是本次事故的形态）。
+    const hasContent = typeof input.content === 'string' && input.content.length > 0
+    if (hasContent && targetType !== 'text') {
+      throw new BadRequestException(
+        `媒体节点（${targetType}）正文不可写；生成提示词请用 prompt 参数`,
+      )
+    }
+    if (input.format !== undefined && targetType !== 'text') {
+      throw new BadRequestException('仅 text 节点可携带 format')
+    }
+    if (input.format !== undefined) assertTextNodeFormat(input.format)
 
     const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
     const existing = input.nodeId
@@ -1415,9 +1456,20 @@ export class AgentCanvasToolsService {
       : undefined
 
     if (existing) {
+      // 更新既有节点：正文只在文本节点上可写（fail-closed 与 setNodeContent 同源）。
+      if (hasContent && String(existing.type) !== 'text') {
+        throw new BadRequestException(
+          `媒体节点（${existing.type}）正文不可写；生成提示词请用 prompt 参数`,
+        )
+      }
       const data: Record<string, unknown> = { prompt: input.prompt }
       if (typeof input.title === 'string' && input.title.trim()) {
         data.title = input.title.trim()
+      }
+      if (hasContent) {
+        data.content = input.content
+        data.status = 'completed'
+        if (input.format !== undefined) data.format = input.format
       }
       const actions: CanvasAction[] = [
         {
@@ -1426,7 +1478,10 @@ export class AgentCanvasToolsService {
         },
       ]
       await this.applyOrStage(input.sessionId, actions, input.stage)
-      return { nodeId: existing.id, actions }
+      const writeVerified = await this.verifyWriteReadBack(input.sessionId, existing.id, {
+        content: hasContent ? input.content : undefined,
+      })
+      return { nodeId: existing.id, actions, writeVerified }
     }
 
     const title =
@@ -1442,6 +1497,8 @@ export class AgentCanvasToolsService {
           title,
           targetType,
           prompt: input.prompt,
+          ...(hasContent ? { content: input.content } : {}),
+          ...(input.format !== undefined ? { format: input.format } : {}),
           position: input.position,
         },
       ],
@@ -1449,7 +1506,42 @@ export class AgentCanvasToolsService {
     })
     const nodeId = batch.nodes[0]?.nodeId
     if (!nodeId) throw new BadRequestException('创建媒体节点失败')
-    return { nodeId, actions: batch.actions }
+    const writeVerified = await this.verifyWriteReadBack(input.sessionId, nodeId, {
+      content: hasContent ? input.content : undefined,
+    })
+    return { nodeId, actions: batch.actions, writeVerified }
+  }
+
+  /**
+   * 写后读回校验（spec 2026-12-16 §4 闸门三）。
+   *
+   * 读**画布 SSOT**（prisma 真读，非内存副本、非入参回声）⇒ 得到的是「世界状态」而非「请求回执」。
+   * 比对不通过 ⇒ 返回 `match:false` + 原因，**由调用方决定是否报错**
+   * （runtime 侧据此报错回喂模型；服务端内部调用则按需 fail-soft）。
+   *
+   * ⚠️ fail-soft：读回本身异常（节点已被并发删 / prisma 抖动）不应炸掉一次已经落库的写入
+   * ⇒ 读回失败时按「读回为空」处理并给出原因，而不是抛异常。
+   */
+  private async verifyWriteReadBack(
+    sessionId: string,
+    nodeId: string,
+    intent: { content?: string },
+  ): Promise<WriteVerifiedEvidence> {
+    let readBack: { nodeId: string; content?: string } | null = null
+    try {
+      const { canvas } = await this.loadSession(sessionId)
+      const node = canvas.nodes.find((n) => n.id === nodeId)
+      if (node) {
+        const raw = (node.data ?? {}) as Record<string, unknown>
+        readBack = {
+          nodeId: node.id,
+          content: typeof raw.content === 'string' ? raw.content : undefined,
+        }
+      }
+    } catch {
+      // 读回失败 ⇒ 保持 null，交给比对器判「读回失败」。
+    }
+    return compareWriteIntent({ nodeId, content: intent.content }, readBack)
   }
 
   /**
@@ -2038,7 +2130,7 @@ export class AgentCanvasToolsService {
     content: string
     stage?: boolean
     format?: string
-  }): Promise<{ actions: CanvasAction[] }> {
+  }): Promise<{ actions: CanvasAction[]; writeVerified?: WriteVerifiedEvidence }> {
     const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
     const node = canvas.nodes.find((n) => n.id === input.nodeId)
     if (!node) {
@@ -2067,7 +2159,11 @@ export class AgentCanvasToolsService {
       },
     ]
     await this.applyOrStage(input.sessionId, actions, input.stage)
-    return { actions }
+    // 闸门三：正文写入后从 SSOT 读回并比对（读回的是状态，不是入参回声）。
+    const writeVerified = await this.verifyWriteReadBack(input.sessionId, input.nodeId, {
+      content: input.content,
+    })
+    return { actions, writeVerified }
   }
 
   /**

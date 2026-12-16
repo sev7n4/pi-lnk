@@ -38,6 +38,26 @@ class UpsertMediaNodeDto {
   @IsString()
   nodeId?: string
 
+  /**
+   * 文本节点正文（spec 2026-12-16 §4 闸门二）。
+   *
+   * 事故 `cmxpmwjrh0b4ao201ealwkll2`：skill 明文教模型「upsert_media_node（prompt 作标题、
+   * content 为正文）」，而本工具**从未声明 content** ⇒ 模型照做 ⇒ 正文在工具边界上蒸发
+   * ⇒ agent 拿入参回声宣称「已写好」。本字段把「建即带正文」这项能力**回归**到现役工具
+   * （不新增工具、不复活已下线的 upsert_prompt_node）。
+   *
+   * 服务端语义约束：仅 text 节点可携带（媒体节点传 content ⇒ fail-closed 400），
+   * 与 `setNodeContent` 既有拒绝规则（agent-canvas-tools.service.ts:2051）同源。
+   */
+  @IsOptional()
+  @IsString()
+  content?: string
+
+  /** 正文格式（仅 text）；与 content 同现时用于声明 content 的渲染格式。 */
+  @IsOptional()
+  @IsString()
+  format?: string
+
   @IsOptional()
   position?: { x: number; y: number }
 

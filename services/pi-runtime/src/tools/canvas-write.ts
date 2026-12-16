@@ -17,6 +17,11 @@ import type { PendingToolRegistry } from "../pending-registry.js";
 import { NestToolError } from "./nest-client.js";
 import { assertTextNodeFormat, TEXT_NODE_FORMATS } from "./text-format.js";
 import {
+	detectCrossToolMisroute,
+	misrouteMessage,
+	normalizeFieldAliases,
+} from "./write-intent-guard.js";
+import {
 	boxesFromSnapshot,
 	formatViolationReport,
 	LAYOUT_VALIDATION_MAX_DETAILS,
@@ -33,6 +38,13 @@ const CREATE_NODES_BATCH_MAX_EDGES = 20;
  * 不得再被生产出来——存量历史节点照常渲染（存量冻结只读），但不能新建。
  */
 const CREATE_NODES_BATCH_ALLOWED_TYPES: ReadonlySet<string> = new Set(["image", "video", "audio", "text"]);
+
+/**
+ * 写工具的规范参数名（闸门一别名归一的基准表）。
+ * 与各自 `parameters: Type.Object({...})` 的声明**逐字一致** ⇒ 改 schema 时必须同步改这里。
+ */
+const UPSERT_MEDIA_NODE_FIELDS = ["target_type", "prompt", "title", "node_id", "content", "format"] as const;
+const SET_NODE_TEXT_FIELDS = ["node_id", "prompt", "content", "format"] as const;
 
 
 /**
@@ -55,6 +67,31 @@ function textRaw(value: unknown): {
 function withWriteSignal(data: unknown, affectedCount: number) {
 	const base = resultWithActions(data);
 	return withSignal({ ...base, details: { ...base.details, affectedCount } }, signalFromUpstream(data));
+}
+
+/**
+ * 闸门三断言：写工具落库后，服务端已从画布 SSOT **读回**并与入参比对（spec 2026-12-16 §4）。
+ *
+ * ⚠️ **兼容策略（必须如此，否则灰度期会炸正常写入）**：
+ *   - 响应里**没有** `writeVerified` 字段 ⇒ 服务端是未升级版本 ⇒ **放行**（不阻断）；
+ *   - 有 `writeVerified` 且 `match === false` ⇒ **抛错** ⇒ 上游判 `invalid_arguments`
+ *     ⇒ `createErrorToolResult(isError:true)` ⇒ **回喂模型** ⇒ 模型自愈重试。
+ *
+ * ⚠️ **为什么「有证据且不通过」必须抛错而不是返回 ok**：
+ * 返回 ok 就是「入参回声当成功证据」—— 正是原事故 `cmxpmwjrh0b4ao201ealwkll2` 的形态。
+ * 「could not verify」不是合法终态，编造成功更不是。
+ */
+function assertWriteVerified(data: unknown, toolName: string): void {
+	const payload = (data as { data?: unknown } | null | undefined)?.data as
+		| { writeVerified?: { match?: boolean; reason?: string } }
+		| undefined;
+	const evidence = payload?.writeVerified;
+	if (!evidence || typeof evidence.match !== 'boolean') return; // 未升级服务端 ⇒ 放行
+	if (evidence.match) return;
+	throw new Error(
+		`${toolName} 写入未通过读回校验：${evidence.reason ?? '落库内容与请求不一致'}。` +
+			`请重试写入（同一节点可重复写），不要向用户声称已完成。`,
+	);
 }
 
 /**
@@ -138,20 +175,52 @@ export function createCanvasWriteTools(
 			executionMode: "sequential", // P1a（spec 2026-10-16）：同批写调用串行，create 先 finalize 落 id
 			description:
 				"Create or update a single media node (image|video|text|audio) with a prompt. Does not start generation — use propose_generation after the node is ready. " +
-				"For video nodes with reference image(s), the prompt must describe ONLY motion (one camera move + one subject action + ambient secondary motion + prohibitions). Do NOT restate the frame's static appearance — the reference image already defines it.",
+				"For video nodes with reference image(s), the prompt must describe ONLY motion (one camera move + one subject action + ambient secondary motion + prohibitions). Do NOT restate the frame's static appearance — the reference image already defines it. " +
+				"FOR TEXT NODES: pass `prompt` as the node title AND `content` as the body text — pass content in the SAME call so the node is created with its text already written (a later separate write can fail and leave an empty node).",
 			parameters: Type.Object({
 				target_type: Type.String({ description: "Media node type: image, video, text, or audio" }),
 				prompt: Type.String({ description: "Generation prompt to store on the media node" }),
 				title: Type.Optional(Type.String({ description: "Optional node title" })),
 				node_id: Type.Optional(Type.String({ description: "Existing media node id to update" })),
+				// 文本节点正文（spec 2026-12-16 §4 闸门二）。
+				// 事故 cmxpmwjrh0b4ao201ealwkll2：skill 教模型传 content，而本工具从未声明它
+				// ⇒ TypeBox 静默放行 ⇒ 正文在工具边界上蒸发 ⇒ agent 拿入参回声宣称「已写好」。
+				content: Type.Optional(
+					Type.String({
+						description:
+							"TEXT NODES ONLY: the body text of the node (Markdown allowed). Writing it in the same call as the create guarantees the node is never left empty. Media nodes (image/video/audio) must NOT carry content — put generation instructions in `prompt` instead.",
+					}),
+				),
+				format: Type.Optional(
+					Type.Union(
+						TEXT_NODE_FORMATS.map((f) => Type.Literal(f)),
+						{
+							description:
+								"Optional content format for TEXT nodes: 'html' for webpage / interactive artifacts (then call load_skill('html-craft') before writing html content).",
+						},
+					),
+				),
 			}),
+			// 闸门一：别名归一（上游原生 prepareArguments 落点，见 write-intent-guard.ts 头注）。
+			// 生产观测模型会传 `type`（8 次）而不是 `target_type` ⇒ 当前被静默忽略 ⇒ 节点类型丢失。
+			prepareArguments: (args: unknown) => normalizeFieldAliases(args, UPSERT_MEDIA_NODE_FIELDS).args,
 			execute: async (
 				_id,
-				p: { target_type: string; prompt: string; title?: string; node_id?: string },
+				p: {
+					target_type: string
+					prompt: string
+					title?: string
+					node_id?: string
+					content?: string
+					format?: string
+				},
 				_u,
 				tc: LnkpiToolContext,
 			) => {
 				if (!tc.userId) throw new Error("upsert_media_node requires userId in toolContext");
+				// 闸门一（错投段）：模型给本工具传了别的工具独有的参数 ⇒ 报错回喂，不静默丢弃。
+				const misroute = detectCrossToolMisroute(p, "upsert_media_node")
+				if (misroute) throw new Error(misrouteMessage("upsert_media_node", misroute.param, misroute.useTool));
 				const body: Record<string, unknown> = {
 					sessionId: tc.sessionId,
 					userId: tc.userId,
@@ -160,7 +229,13 @@ export function createCanvasWriteTools(
 				};
 				setIfPresent(body, "title", p.title);
 				setIfPresent(body, "nodeId", p.node_id);
-				return withWriteSignal(await client.post("/agent/internal/upsert-media-node", body), 1);
+				setIfPresent(body, "content", p.content);
+				setIfPresent(body, "format", p.format);
+				const done = await client.post("/agent/internal/upsert-media-node", body);
+				// 闸门三：服务端已从画布 SSOT 读回并比对；不通过 ⇒ 报错回喂模型（自愈重试）。
+				// ⚠️ 不通过时**不能**返回 ok:true —— 那正是原事故的形态（入参回声当成功证据）。
+				assertWriteVerified(done, "upsert_media_node");
+				return withWriteSignal(done, 1);
 			},
 		},
 		{
@@ -185,12 +260,19 @@ export function createCanvasWriteTools(
 					),
 				),
 			}),
+			// 闸门一：别名归一（上游原生 prepareArguments 落点）。
+			// 生产观测：模型给 set_node_text 传 `text`（正文别名）——当前被静默忽略 ⇒ 正文没写进去。
+			prepareArguments: (args: unknown) => normalizeFieldAliases(args, SET_NODE_TEXT_FIELDS).args,
 			execute: async (
 				_id,
 				p: { node_id: string; prompt?: string; content?: string; format?: string },
 				_u,
 				tc: LnkpiToolContext,
 			) => {
+				// 闸门一（错投段）：模型想改标题却用了本工具 ⇒ 报错并告知正确入口（update_node）。
+				// 生产观测 set_node_text 带 title×14 —— 当前静默丢弃（标题没改，模型却以为改了）。
+				const misroute = detectCrossToolMisroute(p, "set_node_text")
+				if (misroute) throw new Error(misrouteMessage("set_node_text", misroute.param, misroute.useTool));
 				if (!p.prompt && !p.content) {
 					throw new Error("set_node_text requires prompt or content (at least one)");
 				}
@@ -224,6 +306,8 @@ export function createCanvasWriteTools(
 						content: p.content,
 						...(p.format !== undefined ? { format: p.format } : {}),
 					});
+					// 闸门三：正文写入后服务端已从 SSOT 读回并比对；不通过 ⇒ 报错回喂模型。
+					assertWriteVerified(done, "set_node_text");
 					collected.push(...extractActions(done));
 				}
 				// 两个分支的 actions 合并后一次性回给 Nest（details.actions 是实时通道）
