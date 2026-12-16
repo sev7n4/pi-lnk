@@ -5372,7 +5372,7 @@ export class AgentService implements OnModuleInit {
       //   L1 可救则救（ledger 里有模型原始 content ⇒ 事务内补写）；
       //   L2 不可救则不许说谎（标记「待填写」+ 告警，assistant 不得声称已完成）。
       // 必须在画布态写完之后读 ⇒ 看到的是本回合最终态。
-      await this.closeUnfilledDraftTextNodes(sessionId, threadId, canvasActions)
+      await this.closeUnfilledDraftTextNodes(sessionId, threadId, canvasActions, opts.runId)
 
       // ── Canvas Digest：唯一触发源（spec 2026-11-05-canvas-digest-design §5.1 图 1）──
       // finalizeTurn 是既有回合收束的唯一点，三条调用路径在此共用同一管道：
@@ -5419,6 +5419,7 @@ export class AgentService implements OnModuleInit {
     sessionId: string,
     threadId: string,
     canvasActions: CanvasAction[],
+    runId?: string,
   ): Promise<void> {
     try {
       // 可选链：单测可无 prisma（守卫纯观测，缺依赖时静默跳过，不制造 warn 噪声）。
@@ -5434,8 +5435,13 @@ export class AgentService implements OnModuleInit {
       if (unfilled.length === 0) return
 
       // ── L1：从 ledger 捞模型原始意图（模型本来想写什么）──
-      const intended = await this.readIntendedContentFromLedger(threadId)
-      const aligned = alignIntendedContent(intended, unfilled)
+      const intended = await this.readIntendedContentFromLedger(threadId, runId)
+      const aligned = alignIntendedContent(intended, unfilled, {
+        // ⚠️ 顺序兜底是**推断**：只有能按 runId 确认「这些意图都属于本回合」时才允许。
+        // 跨回合（拿不到 runId）⇒ 禁用兜底 ⇒ 宁可走 L2 标「待填写」，
+        // 也不把上一回合的正文写进本回合节点（张冠李戴比空节点更危险）。
+        allowOrderFallback: Boolean(runId),
+      })
       const decision = decideTurnClosure(unfilled, aligned)
 
       // ── L1：事务内补写（治理合规通道）──
@@ -5474,13 +5480,22 @@ export class AgentService implements OnModuleInit {
 
   /**
    * 读本回合 ledger 里的模型原始 tool_call content（闸门四 L1 的数据源）。
-   * 只认 tool_call（模型意图），不认 tool_result（入参回声）。
+   * 只认 tool_call（模型意图），不认 tool_result 里的正文（入参回声）。
+   *
+   * ⚠️ **必须按 runId 隔离本回合**（2026-12-16 修正）：只按 threadId 读会把**上一回合**的
+   * tool_call content 一并捞进来 ⇒ 顺序兜底可能把**旧回合的正文写进本回合的新节点**
+   * （比「空节点」更糟：内容张冠李戴，用户无从察觉）。
+   * ⇒ 有 runId 时按 `(threadId, runId)` 精确取本回合；无 runId（老 runtime 滚动窗口）
+   *   时退化为整条 thread，但调用方会**禁用顺序兜底**（确定性配对仍安全：nodeId 不跨回合）。
+   *
+   * 生产实证：AgentEvent 40465 行里仅 1 行 runId 为 NULL ⇒ runId 覆盖近乎完整。
    */
   private async readIntendedContentFromLedger(
     threadId: string,
-  ): Promise<Map<string, string>> {
+    runId?: string,
+  ): Promise<ReturnType<typeof extractIntendedContent>> {
     const rows = await this.prisma.agentEvent.findMany({
-      where: { threadId },
+      where: runId ? { threadId, runId } : { threadId },
       orderBy: [{ gSeq: 'asc' }, { sSeq: 'asc' }],
       select: { type: true, data: true },
     })

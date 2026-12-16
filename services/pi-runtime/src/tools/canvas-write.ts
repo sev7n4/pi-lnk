@@ -63,10 +63,19 @@ function textRaw(value: unknown): {
  * 写类统一包装（Task 3，spec 2026-10-12 §2.2/§3）：`_signal` 注入 + affectedCount 工具直报。
  * affectedCount 由各调用点按自身语义显式传（单对象=1；批量=请求语义计数）；
  * ⭐ 禁止通用 `actions.length` 反推——一条 action 可覆盖批量，反推必错（§2.1 护栏）。
+ *
+ * ⭐ 闸门三的读回证据（`writeVerified`）**上提到 details**（spec 2026-12-16 §4「证据放进
+ * tool_result 的 details，沿用既有 withWriteSignal 约定，不新造协议」）：
+ * 证据只藏在 content 文本的 JSON 里 ⇒ 消费方（探针 / 前端 / 账本）只能靠解析字符串取，
+ * 极易取错层级 ⇒ 实测踩过一次（NestClient.post 已拆包络，证据在**顶层**不是 `data.writeVerified`）。
+ * ⇒ 显式上提到 `details.writeVerified`，结构化可读。
  */
 function withWriteSignal(data: unknown, affectedCount: number) {
 	const base = resultWithActions(data);
-	return withSignal({ ...base, details: { ...base.details, affectedCount } }, signalFromUpstream(data));
+	const details: Record<string, unknown> = { ...base.details, affectedCount };
+	const evidence = (data as { writeVerified?: unknown } | null | undefined)?.writeVerified;
+	if (evidence && typeof evidence === "object") details.writeVerified = evidence;
+	return withSignal({ ...base, details }, signalFromUpstream(data));
 }
 
 /**
@@ -80,13 +89,25 @@ function withWriteSignal(data: unknown, affectedCount: number) {
  * ⚠️ **为什么「有证据且不通过」必须抛错而不是返回 ok**：
  * 返回 ok 就是「入参回声当成功证据」—— 正是原事故 `cmxpmwjrh0b4ao201ealwkll2` 的形态。
  * 「could not verify」不是合法终态，编造成功更不是。
+ *
+ * ⚠️⚠️ **取值层级：`writeVerified` 在响应的【顶层】，不是 `data.writeVerified`**（2026-12-16 修正）。
+ * 依据：`NestClient.post` 返回的是 `payload.data`（**已拆掉 `{code,message,data}` 包络**），
+ * 而服务端的 `writeVerified` 是 `upsertMediaNode()` 的返回值成员 ⇒ 拆包络后就在**顶层**。
+ * ⛔ 原实现读 `data.data.writeVerified` ⇒ 恒为 `undefined` ⇒ **恒放行** ⇒ 闸门三在生产上从未生效，
+ *   且因配套测试桩也照抄了这个错层级 ⇒ **判据假绿**（这正是「替身重写生产逻辑 ⇒ 判据必然假绿」）。
+ * ⇒ 现在同时接受两种层级（顶层优先），并由判据**钉死真实生产形状**（顶层）必须被识别。
  */
 function assertWriteVerified(data: unknown, toolName: string): void {
-	const payload = (data as { data?: unknown } | null | undefined)?.data as
-		| { writeVerified?: { match?: boolean; reason?: string } }
-		| undefined;
-	const evidence = payload?.writeVerified;
-	if (!evidence || typeof evidence.match !== 'boolean') return; // 未升级服务端 ⇒ 放行
+	// 顶层优先（真实生产形状：NestClient.post 已拆包络）；`.data` 为历史/直调兜底。
+	const candidates = [
+		(data as { writeVerified?: unknown } | null | undefined)?.writeVerified,
+		(data as { data?: { writeVerified?: unknown } } | null | undefined)?.data?.writeVerified,
+	];
+	const evidence = candidates.find(
+		(e): e is { match?: boolean; reason?: string } =>
+			!!e && typeof e === "object" && typeof (e as { match?: unknown }).match === "boolean",
+	);
+	if (!evidence) return; // 未升级服务端（无证据）⇒ 放行
 	if (evidence.match) return;
 	throw new Error(
 		`${toolName} 写入未通过读回校验：${evidence.reason ?? '落库内容与请求不一致'}。` +
@@ -290,6 +311,9 @@ export function createCanvasWriteTools(
 				// ⚠️ prompt 分支此前丢弃了返回值 → 它返回的 canvas_action 被丢掉，
 				// 实时通道断掉（画布要等回合末全量回拉才更新）。两个分支的 actions 需合并回传。
 				const collected: Record<string, unknown>[] = [];
+				// 闸门三证据（content 分支才有）：透传到最终回执的 details.writeVerified，
+				// 否则读回证据在 set_node_text 这条路径上会被丢掉（只 merge 了 actions）。
+				let writeVerified: unknown;
 				if (p.prompt) {
 					const done = await client.post("/agent/internal/set-node-prompt", {
 						sessionId: tc.sessionId,
@@ -308,10 +332,14 @@ export function createCanvasWriteTools(
 					});
 					// 闸门三：正文写入后服务端已从 SSOT 读回并比对；不通过 ⇒ 报错回喂模型。
 					assertWriteVerified(done, "set_node_text");
+					writeVerified = (done as { writeVerified?: unknown } | null | undefined)?.writeVerified;
 					collected.push(...extractActions(done));
 				}
 				// 两个分支的 actions 合并后一次性回给 Nest（details.actions 是实时通道）
-				return withWriteSignal({ actions: collected }, 1);
+				return withWriteSignal(
+					writeVerified ? { actions: collected, writeVerified } : { actions: collected },
+					1,
+				);
 			},
 		},
 		{

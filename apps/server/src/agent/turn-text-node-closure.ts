@@ -41,20 +41,51 @@ export interface UnfilledTextNode {
 }
 
 /**
- * 从 ledger 事件里捞出模型原始 tool_call 的 content。
+ * 从 ledger 事件里捞出模型原始 tool_call 的 content，并**定位到具体节点**。
  *
- * ⚠️ 只认**模型原始意图**（tool_call args），不认工具回执（tool_result）——
+ * ⚠️ 只认**模型原始意图**（tool_call args），不认工具回执（tool_result）里的正文 ——
  * 回执是入参派生的回声，用它补写等于用「它说要写什么」证明「它写了什么」。
+ * 但 tool_result 的**节点 id**（`actions[].payload.id`）是允许用的：那是服务端分配的真实 id，
+ * 不是模型的自我声明。
+ *
+ * ## 定位策略（三级，精度递减）
+ *
+ *   ① **toolCallId 配对（确定性，主路径）**：
+ *      tool_call 与 tool_result 共享 `toolCallId`；tool_result 的
+ *      `result.details.actions[0].payload.id` = 那次调用真实创建/更新的节点 id。
+ *      ⇒ 「模型想写什么」与「写到了哪个节点」由**同一个 toolCallId** 绑定 ⇒ **无歧义**。
+ *      生产实证（事故 `cmxpmwjrh0b4ao201ealwkll2`）：
+ *        gSeq 1595 tool_call   toolCallId=call_5493c…  contentLen=1915
+ *        gSeq 1596 tool_result toolCallId=call_5493c…  actionId=text-1797395666188-25
+ *      ⇒ 1915 字正文 ↔ `text-1797395666188-25` **精确对应**。
+ *
+ *   ② **args.node_id（更新既有节点）**：模型显式给了 node_id ⇒ 直接命中。
+ *
+ *   ③ **顺序兜底（仅在 ① ② 都失配时）**：见 `alignIntendedContent` 的说明。
+ *
+ * ⚠️ **为什么 ① 是必须的（2026-12-16 修正）**：原实现只在「模型显式给了 node_id」时记录意图，
+ * 而**创建场景**（`upsert_media_node` 新建节点）模型**无从得知**服务端分配的 nodeId
+ * ⇒ 意图被整体丢弃 ⇒ 闸门四 L1 **永不触发** ⇒ 事故里 1915+657 字正文拿不回来。
+ * 生产取证实证：事故两次 `upsert_media_node` 的 args **均无 node_id**（创建场景）。
  *
  * @param events 本回合的 ledger 事件（已按 gSeq 升序）
  */
+export interface IntendedContent {
+	/** 节点 id → 模型原本想写的正文（确定性配对命中）。 */
+	byNodeId: Map<string, string>
+	/** 未能定位到节点的正文（按出现顺序；交给顺序兜底）。 */
+	unlocated: string[]
+}
+
 export function extractIntendedContent(
 	events: ReadonlyArray<{ type: string; data: string }>,
-): Map<string, string> {
-	/** nodeId → 模型原本想写的正文 */
-	const intended = new Map<string, string>()
+): IntendedContent {
+	/** toolCallId → 那次调用真实作用的节点 id（来自 tool_result 的 actions） */
+	const nodeIdByCallId = new Map<string, string>()
+	/** tool_call 出现顺序（配对失败时的顺序兜底用） */
+	const callOrder: Array<{ callId: string; content: string; nodeId?: string }> = []
+
 	for (const ev of events) {
-		if (ev.type !== 'tool_call') continue
 		let parsed: unknown
 		try {
 			parsed = JSON.parse(ev.data)
@@ -65,43 +96,80 @@ export function extractIntendedContent(
 		const o = parsed as Record<string, unknown>
 		const name = typeof o.name === 'string' ? o.name : typeof o.toolName === 'string' ? o.toolName : ''
 		if (name !== 'upsert_media_node' && name !== 'set_node_text') continue
-		const args = o.args
-		if (!args || typeof args !== 'object' || Array.isArray(args)) continue
-		const a = args as Record<string, unknown>
-		const content = typeof a.content === 'string' ? a.content : undefined
-		if (!content || content.trim().length === 0) continue
-		// node_id 优先（更新既有节点）；缺失时不猜（创建场景的 nodeId 由服务端生成，
-		// 模型侧无从得知 ⇒ 只能靠「本轮动作里同 key 的新建节点」在调用方对齐）。
-		const nodeId = typeof a.node_id === 'string' ? a.node_id : undefined
-		if (nodeId) intended.set(nodeId, content)
+		const callId = typeof o.toolCallId === 'string' ? o.toolCallId : ''
+
+		if (ev.type === 'tool_call') {
+			const args = o.args
+			if (!args || typeof args !== 'object' || Array.isArray(args)) continue
+			const a = args as Record<string, unknown>
+			const content = typeof a.content === 'string' ? a.content : undefined
+			if (!content || content.trim().length === 0) continue
+			callOrder.push({
+				callId,
+				content,
+				// 更新场景：模型显式给了 node_id。
+				nodeId: typeof a.node_id === 'string' && a.node_id ? a.node_id : undefined,
+			})
+			continue
+		}
+
+		if (ev.type !== 'tool_result') continue
+		// tool_result 的 actions 是「那次调用真实作用了什么」的客观记录 ⇒ 其节点 id 可信。
+		const actions = (o.result as { details?: { actions?: unknown } } | undefined)?.details?.actions
+		if (!Array.isArray(actions)) continue
+		for (const action of actions) {
+			const payload = (action as { payload?: { id?: unknown } } | undefined)?.payload
+			const id = payload?.id
+			if (typeof id === 'string' && id && callId && !nodeIdByCallId.has(callId)) {
+				nodeIdByCallId.set(callId, id)
+				break
+			}
+		}
 	}
-	return intended
+
+	const byNodeId = new Map<string, string>()
+	const unlocated: string[] = []
+	for (const item of callOrder) {
+		// 优先级：args.node_id（②）→ toolCallId 配对（①）
+		const nodeId = item.nodeId ?? (item.callId ? nodeIdByCallId.get(item.callId) : undefined)
+		if (nodeId) byNodeId.set(nodeId, item.content)
+		else unlocated.push(item.content)
+	}
+	return { byNodeId, unlocated }
 }
 
 /**
  * 把 ledger 里的原始 content 对齐到「本轮新建的空节点」。
  *
- * 对齐依据：**动作顺序 + 节点类型**。模型连续调用 upsert_media_node 建多个节点时，
- * args 顺序与 add_node 动作顺序一一对应（runtime 的 write 调用是串行的）。
- * ⇒ 第 i 个「带 content 的 upsert_media_node」对应第 i 个「本轮新建的文本节点」。
+ * ## 对齐依据（精度递减）
  *
- * ⚠️ 这是一个**推断**，不是确定事实 ⇒ 使用方必须把它当「尽力而为的补写」，
- * 补写后仍要走闸门三读回校验（读回的是真实落库态，不是推断结果）。
+ * 1. **确定性配对（主路径）**：`extractIntendedContent` 已用 toolCallId 把「模型想写什么」
+ *    与「那次调用真实创建的节点」绑定 ⇒ 直接命中，**无歧义**。
+ *    ⚠️ 越权保护：只有**本轮新建**的节点才接受补写 ⇒ 上一回合的意图即使被误捞进来，
+ *    也匹配不上本轮节点（nodeId 不同）⇒ 天然不污染。
+ * 2. **顺序兜底（仅当 ① 未覆盖该节点，且调用方显式允许时）**：
+ *    模型连续调用 upsert_media_node 建多个节点时，args 顺序与 add_node 动作顺序一一对应
+ *    （runtime 的 write 调用是串行的）⇒ 第 i 个未定位意图对应第 i 个未对齐节点。
+ *
+ * ⚠️ 顺序兜底是**推断**，不是确定事实 ⇒
+ *   - 使用方必须把它当「尽力而为的补写」，补写后仍要走闸门三读回校验；
+ *   - **跨回合时必须禁用**（`allowOrderFallback: false`）：旧回合的正文顺序配到本回合节点上
+ *     ⇒ 内容张冠李戴，比空节点更危险（用户无从察觉）。
+ *     ⇒ 调用方按「是否拿到本回合 runId」决定是否允许。
  */
 export function alignIntendedContent(
-	intended: ReadonlyMap<string, string>,
+	intended: IntendedContent,
 	createdTextNodes: readonly UnfilledTextNode[],
+	opts?: { allowOrderFallback?: boolean },
 ): Map<string, string> {
 	const aligned = new Map<string, string>()
-	// 已有 node_id 的直接命中
-	for (const [nodeId, content] of intended) {
+	for (const [nodeId, content] of intended.byNodeId) {
 		if (createdTextNodes.some((n) => n.nodeId === nodeId)) aligned.set(nodeId, content)
 	}
-	// 剩余的按顺序配对
+	if (opts?.allowOrderFallback === false) return aligned
 	const remaining = createdTextNodes.filter((n) => !aligned.has(n.nodeId))
-	const pendingContents = [...intended.entries()].filter(([nodeId]) => !aligned.has(nodeId))
-	for (let i = 0; i < remaining.length && i < pendingContents.length; i++) {
-		aligned.set(remaining[i]!.nodeId, pendingContents[i]![1])
+	for (let i = 0; i < remaining.length && i < intended.unlocated.length; i++) {
+		aligned.set(remaining[i]!.nodeId, intended.unlocated[i]!)
 	}
 	return aligned
 }

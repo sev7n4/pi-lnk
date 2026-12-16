@@ -17,7 +17,17 @@ import type { LnkpiToolContext } from "./types.js";
 
 type Recorded = { path: string; body: Record<string, unknown> };
 
-/** makeClient 可注入服务端返回（模拟读回证据）。 */
+/**
+ * makeClient 可注入服务端返回（模拟读回证据）。
+ *
+ * ⚠️⚠️ **桩的形状必须等于生产形状，否则判据必假绿**（2026-12-16 实测踩过）：
+ * 真实链路是「服务端 `{code:0,message:'ok',data:{...writeVerified}}` ⇒
+ * `NestClient.post` **返回 `payload.data`（已拆包络）** ⇒ runtime 拿到的是
+ * **`{nodeId, actions, writeVerified}`，`writeVerified` 在【顶层】**」。
+ * 本桩早期照抄了「包络里带 data.writeVerified」⇒ 与真实生产差一层 ⇒
+ * 断言读 `data.data.writeVerified` 时恰好命中 ⇒ 闸门三在生产上恒放行也测不出来。
+ * ⇒ 现在桩返回**顶层** writeVerified（= 生产形状），并由判据钉死。
+ */
 function makeClient(response?: unknown) {
 	const calls: Recorded[] = [];
 	const client = {
@@ -155,16 +165,15 @@ describe("闸门一: 跨工具错投拦截（不静默丢意图）", () => {
 
 describe("闸门三: 写后读回校验（治本的那一层）", () => {
 	it("服务端返回 writeVerified.match=false ⇒ 工具抛错（不能返回 ok）", async () => {
+		// ⚠️ 形状 = 生产真实形状（NestClient.post 已拆包络 ⇒ writeVerified 在**顶层**）。
 		const { client } = makeClient({
-			data: {
-				nodeId: "text-1",
-				actions: [],
-				writeVerified: {
-					match: false,
-					intended: { contentLen: 2172, contentHash: "aaa" },
-					readBack: { contentLen: 0, contentHash: "bbb" },
-					reason: "读回不一致：节点存在但 content 字段缺失（正文未落库）",
-				},
+			nodeId: "text-1",
+			actions: [],
+			writeVerified: {
+				match: false,
+				intended: { contentLen: 2172, contentHash: "aaa" },
+				readBack: { contentLen: 0, contentHash: "bbb" },
+				reason: "读回不一致：节点存在但 content 字段缺失（正文未落库）",
 			},
 		});
 		const tools = createCanvasWriteTools(client);
@@ -180,16 +189,14 @@ describe("闸门三: 写后读回校验（治本的那一层）", () => {
 		);
 	});
 
-	it("服务端返回 writeVerified.match=true ⇒ 正常返回", async () => {
+	it("服务端返回 writeVerified.match=true ⇒ 正常返回，且证据上提到 details.writeVerified", async () => {
 		const { client } = makeClient({
-			data: {
-				nodeId: "text-1",
-				actions: [],
-				writeVerified: {
-					match: true,
-					intended: { contentLen: 2, contentHash: "aaa" },
-					readBack: { contentLen: 2, contentHash: "aaa" },
-				},
+			nodeId: "text-1",
+			actions: [],
+			writeVerified: {
+				match: true,
+				intended: { contentLen: 2, contentHash: "aaa" },
+				readBack: { contentLen: 2, contentHash: "aaa" },
 			},
 		});
 		const tools = createCanvasWriteTools(client);
@@ -199,10 +206,13 @@ describe("闸门三: 写后读回校验（治本的那一层）", () => {
 			content: "正文",
 		});
 		assert.ok(out);
+		// ⭐ 证据必须在 details（结构化可读），不能只藏在 content 文本的 JSON 里。
+		const details = out.details as { writeVerified?: { match?: boolean } };
+		assert.equal(details.writeVerified?.match, true, "证据必须上提到 details.writeVerified");
 	});
 
 	it("服务端未升级（无 writeVerified）⇒ 放行（灰度兼容，不阻断正常写入）", async () => {
-		const { client } = makeClient({ data: { nodeId: "text-1", actions: [] } });
+		const { client } = makeClient({ nodeId: "text-1", actions: [] });
 		const tools = createCanvasWriteTools(client);
 		const out = await run(findTool(tools, "upsert_media_node"), {
 			target_type: "text",
@@ -210,5 +220,28 @@ describe("闸门三: 写后读回校验（治本的那一层）", () => {
 			content: "正文",
 		});
 		assert.ok(out, "未升级服务端时不能阻断写入");
+	});
+
+	it("set_node_text 的 content 分支：读回证据也必须上提到 details（不能被 merge 丢掉）", async () => {
+		const { client } = makeClient({
+			nodeId: "text-1",
+			actions: [],
+			writeVerified: {
+				match: true,
+				intended: { contentLen: 2, contentHash: "aaa" },
+				readBack: { contentLen: 2, contentHash: "aaa" },
+			},
+		});
+		const tools = createCanvasWriteTools(client);
+		const out = await run(findTool(tools, "set_node_text"), {
+			node_id: "text-1",
+			content: "正文",
+		});
+		const details = out.details as { writeVerified?: { match?: boolean } };
+		assert.equal(
+			details.writeVerified?.match,
+			true,
+			"set_node_text 只 merge 了 actions ⇒ 证据会被丢掉（闸门三在这条路径上失效）",
+		);
 	});
 });

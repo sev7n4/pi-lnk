@@ -128,6 +128,15 @@ Value.Convert(strict, args) => 保留 content 键（不丢弃） ⇒ 不会「�
 - 读回走既有 `POST /agent/internal/get-node`（Nest 侧 `getNode` 从画布 SSOT 读），**不新造端点**。
 - ⚠️ **读回的是状态，不是入参回声** —— 这是与断点 3 的本质区别。
 
+> ⚠️⚠️ **取值层级必须与真实生产形状一致（2026-12-16 生产取证修正）**：
+> `NestClient.post` 返回的是 `payload.data`（**已拆 `{code,message,data}` 包络**）
+> ⇒ 服务端返回的 `writeVerified` 在**响应顶层**，不是 `data.writeVerified`。
+> 首版实现读 `data.data.writeVerified` ⇒ 恒 `undefined` ⇒ **闸门三在生产上从未生效**，
+> 而配套测试桩恰好也造了同款错层级 ⇒ **判据假绿**。
+> ⇒ 现在：① 断言同时接受顶层与 `.data`（顶层优先）；② 证据**上提到 `details.writeVerified`**（结构化可读，
+> 不必解析 content 文本 JSON）；③ 测试桩改成**生产真实形状**，并由判据钉死。
+> 详见 §6.1 的 M11/M12。
+
 ### 闸门四｜收束强制 —— 两级（可救则救，不可救则不许说谎）
 
 ```
@@ -148,6 +157,37 @@ Value.Convert(strict, args) => 保留 content 键（不丢弃） ⇒ 不会「�
 > ⚠️ 自动补写的数据来源是 **AgentEvent ledger 里模型原始 tool_call args**（不是模型重新生成），
 > 补写内容 = 模型原本的意图，语义无损。
 
+#### ⚠️ 闸门四的「定位」必须确定性，不能靠顺序猜（2026-12-16 生产取证修正）
+
+首版 L1 只在「模型显式给了 `node_id`」时记录意图，而**创建场景**（`upsert_media_node` 新建节点）
+模型**无从得知**服务端分配的 nodeId ⇒ 意图被整体丢弃 ⇒ **L1 永不触发** ⇒ 事故里
+1915 + 657 字正文**根本拿不回来**（事故两次 `upsert_media_node` 的 args 均无 `node_id`，生产取证实证）。
+
+修法（**不靠顺序猜，靠 `toolCallId` 确定性配对**）：
+`tool_call` 与 `tool_result` 共享 `toolCallId`；`tool_result.result.details.actions[0].payload.id`
+= 那次调用**真实创建**的节点 id ⇒ 「模型想写什么」与「写到了哪个节点」由同一个 toolCallId 绑定 ⇒ **无歧义**。
+
+生产实证（事故会话，2026-12-16 取证）：
+
+| gSeq | 事件 | toolCallId | content | actions[0].payload.id |
+|---|---|---|---|---|
+| 1595 | tool_call | `call_5493c0090bec450d955d799b` | 1915 字 | —（创建场景无 node_id） |
+| 1596 | tool_result | `call_5493c0090bec450d955d799b` | — | `text-1797395666188-25` |
+| 1964 | tool_call | `call_41d5c6a4b06045bc962c7386` | 657 字 | — |
+| 1965 | tool_result | `call_41d5c6a4b06045bc962c7386` | — | `text-1797395687900-26` |
+
+⇒ 1915 字 ↔ `text-…-25`、657 字 ↔ `text-…-26` **精确对应**。
+
+#### ⚠️ 跨回合污染必须防（2026-12-16 修正）
+
+L1 读 ledger 若只按 `threadId`，会把**上一回合**的 tool_call content 一并捞进来
+⇒ 顺序兜底可能把**旧回合的正文写进本回合的新节点**（张冠李戴比空节点更危险 —— 用户无从察觉）。
+
+⇒ ① 有 `runId` 时按 `(threadId, runId)` 精确取本回合
+（生产实证：AgentEvent 40465 行仅 1 行 `runId` 为 NULL ⇒ 覆盖近乎完整）；
+② 无 `runId` 时**禁用顺序兜底**（确定性配对仍安全：nodeId 不跨回合），
+宁可走 L2 标「待填写」，也不写错内容。
+
 ## 5. 等价物检索（不重复造轮子 · AGENTS.md 第一原则）
 
 | 需求 | 既有等价物 | 结论 |
@@ -158,6 +198,8 @@ Value.Convert(strict, args) => 保留 content 键（不丢弃） ⇒ 不会「�
 | 结果证据字段 | `withWriteSignal` 的 `details` 既有约定 | **扩展**，不新造协议 |
 | 空正文检测 | `turn-text-node-guard.ts` 现成判据 `findUnfilledDraftTextNodes` | **升级**，不重写 |
 | 正文救回 | AgentEvent ledger 已存模型原始 args | **直接复用** |
+| 意图 ↔ 节点定位 | `toolCallId` 在 tool_call / tool_result 间共享；`tool_result.details.actions[].payload.id` 是真实节点 id | **直接复用**（不新造关联表） |
+| 回合隔离 | `AgentEvent.runId`（pi-runtime operationId，落库唯一键的一半） | **直接复用** |
 | 工具契约漂移检测 | — | **无等价物**，需新增判据（§6 判据 1） |
 
 ## 6. 判据（防假绿，缺一不可）
@@ -170,6 +212,9 @@ Value.Convert(strict, args) => 保留 content 键（不丢弃） ⇒ 不会「�
 | 4 | **端到端**：用**独立读路径**断言正文非空（不采信写路径自证） | 断点 3 |
 | 5 | **零告警判据**：正常路径下 `turn_text_nodes_unfilled` 必须零命中 | 闸门四误报 |
 | 6 | **回喂判据**：读回不通过时工具必须抛错（`isError`）⇒ 模型可自愈 | 断点 1 的「报错但模型看不到」变体 |
+| 7 | **证据层级判据**：读回证据必须能被 runtime 在**生产真实形状**（顶层）上取到，并上提到 `details.writeVerified` | 闸门三「层级错 ⇒ 恒放行」 |
+| 8 | **生产数据回归判据**（`turn-text-node-closure.prod-regression.test.ts`）：用事故会话**真实 ledger 形状**做 fixture ⇒ 两份正文各自精确归位 | L1「创建场景定位不到 ⇒ 永不触发」 |
+| 9 | **跨回合隔离判据**：无 runId 时顺序兜底必须禁用 ⇒ 零命中 | L1「张冠李戴」 |
 
 ### 6.1 变异自检结果（已执行，非声明）
 
@@ -185,9 +230,14 @@ Value.Convert(strict, args) => 保留 content 键（不丢弃） ⇒ 不会「�
 | M8 | `buildBackfillActions` 不写 `content`（闸门四 L1 补写失效） | server 判据「补写动作的 data.content 就是模型原始正文」 | ✅ **RED**（fail 1） |
 | M9 | `upsert_media_node` schema 删掉 `content` 声明 | 契约守卫「skill 教了 schema 不接受的参数」 | ✅ **RED**（精确报出 `upsert_media_node.content`） |
 | M10（反向） | skill 里删掉 `content` 的参数描述 | 契约守卫 | ✅ **GREEN**（证明判据只抓真漂移，不报枚举值 `text`） |
+| M11 | runtime 断言只读 `.data.writeVerified`（删掉顶层取值 ⇒ 回到层级错形态） | runtime 判据「读回不通过 ⇒ 抛错」（生产形状） | ✅ **RED**（fail 1，精确指向目标判据） |
+| M12 | runtime 删掉 `details.writeVerified` 上提 | runtime 判据「证据上提到 details」×2 | ✅ **RED**（fail 2） |
+| M13 | server 删掉 `toolCallId` 配对（回到「只认 node_id」形态） | 判据 8「创建场景定位」+「两次创建不串台」+「兜底不覆盖事实」 | ✅ **RED**（fail 3） |
+| M14 | server 忽略 `allowOrderFallback=false`（跨回合兜底不禁用） | 判据 9「跨回合零命中」 | ✅ **RED**（fail 1） |
 
 > ⚠️ 变异残留纪律：每次变异后**回读验证**并全仓扫 `MUTATION` 标记；
 > M5 曾在下一轮测试中残留，导致一次「假失败」——已定位并还原（见当日日志）。
+> M11–M14 每一轮都已**还原 + 全仓扫描确认零残留** + 复跑转绿。
 
 ### 6.2 判据设计的两个关键取舍
 
@@ -204,6 +254,14 @@ Value.Convert(strict, args) => 保留 content 键（不丢弃） ⇒ 不会「�
 且对 `text`（枚举取值）产生假阳性。修正过程：
 **句子级归属**（一句只出现一个工具才判）→ **角色词规则**（反引号词后紧跟「传/为/作/填/写」才算参数）→
 **枚举值排除**。修正后精确命中 1 处真实漂移、零假阳，并用 M9/M10 双向变异自检锁定。
+
+**③ 「替身重写生产逻辑 ⇒ 判据必然假绿」——本次实测又踩了一次（M11）。**
+runtime 测试桩若把服务端响应当成 `{data:{writeVerified}}`（**未拆包络**），
+而真实 `NestClient.post` 返回的是**已拆包络**的 `{writeVerified}` ⇒
+断言读 `.data.writeVerified` 时恰好命中 ⇒ 闸门三在生产上恒放行也测不出来。
+⇒ **桩的形状必须等于生产形状**；凡涉及跨进程边界的判据，先用生产取证确认那一层的真实结构再写桩。
+（这与仓库既有教训「替身里重写生产逻辑 ⇒ 判据必然假绿」同源，本单把它落成了具体动作：
+先在生产 sqlite 上把 `tool_call` / `tool_result` 的真实 JSON 形状打出来，再照抄进 fixture。）
 
 ### 6.3 静态门禁
 
