@@ -215,6 +215,12 @@ L1 读 ledger 若只按 `threadId`，会把**上一回合**的 tool_call content
 | 7 | **证据层级判据**：读回证据必须能被 runtime 在**生产真实形状**（顶层）上取到，并上提到 `details.writeVerified` | 闸门三「层级错 ⇒ 恒放行」 |
 | 8 | **生产数据回归判据**（`turn-text-node-closure.prod-regression.test.ts`）：用事故会话**真实 ledger 形状**做 fixture ⇒ 两份正文各自精确归位 | L1「创建场景定位不到 ⇒ 永不触发」 |
 | 9 | **跨回合隔离判据**：无 runId 时顺序兜底必须禁用 ⇒ 零命中 | L1「张冠李戴」 |
+| 10 | **画布写治理白名单判据**（`canvas-write-governance.test.ts`）：闸门四新增的 2 个 `canvasData` 写点必须登记进 `agent.service.ts` 白名单（1→3），且逐处给出合规理由（事务内读 → applier op → 事务内写回 + staged 守卫） | 新写点绕过 P1-C 治理通道 / 漏审计登记 |
+
+> ⚠️ **判据 10 的教训（CI 实证）**：闸门四 L1/L2 补写落在 `agent.service.ts` 内而非 `canvas-op-write.ts`，
+> 首版只跑「本单相关测试文件」全绿 ⇒ **CI 全量 3561 个测试里唯一红的正是治理守卫**（登记 1 / 实际 3）。
+> ⇒ 新增任何 `canvasData` 写点后，**必须跑 server 全量**（不能只跑改动文件），
+> 且改白名单是**审计动作**：逐处核实事务/staged/applier 三要素后才可加数，不得为转绿直接改数字。
 
 ### 6.1 变异自检结果（已执行，非声明）
 
@@ -234,10 +240,13 @@ L1 读 ledger 若只按 `threadId`，会把**上一回合**的 tool_call content
 | M12 | runtime 删掉 `details.writeVerified` 上提 | runtime 判据「证据上提到 details」×2 | ✅ **RED**（fail 2） |
 | M13 | server 删掉 `toolCallId` 配对（回到「只认 node_id」形态） | 判据 8「创建场景定位」+「两次创建不串台」+「兜底不覆盖事实」 | ✅ **RED**（fail 3） |
 | M14 | server 忽略 `allowOrderFallback=false`（跨回合兜底不禁用） | 判据 9「跨回合零命中」 | ✅ **RED**（fail 1） |
+| M15 | 治理白名单 `agent.service.ts` expected 3→1（模拟漏登记新写点） | 判据 10「写点必须登记」 | ✅ **RED**（精确报「登记 1 与实际 3 不符」+ 打印合规理由） |
 
 > ⚠️ 变异残留纪律：每次变异后**回读验证**并全仓扫 `MUTATION` 标记；
 > M5 曾在下一轮测试中残留，导致一次「假失败」——已定位并还原（见当日日志）。
-> M11–M14 每一轮都已**还原 + 全仓扫描确认零残留** + 复跑转绿。
+> M11–M15 每一轮都已**还原 + 全仓扫描确认零残留** + 复跑转绿。
+> M15 的还原曾因 shell 复合命令中途报错（exit 13）导致 `cp` 未执行、变异残留 ——
+> 靠**回读 `expected` 值 + 与备份 `diff`** 才捕获；⇒ 变异还原后必须**独立回读验证**，不可假设 `cp` 成功。
 
 ### 6.2 判据设计的两个关键取舍
 
