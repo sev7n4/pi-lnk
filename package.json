@@ -18,6 +18,7 @@
     "probe:skill-trigger": "node scripts/prod-skill-trigger-probe.mjs",
     "verify-contract": "npx tsx scripts/verify-contract.ts",
     "verify-tool-contract": "npx tsx scripts/verify-tool-contract.ts",
+    "verify-tool-args-drift": "npx tsx scripts/verify-tool-args-drift.ts",
     "verify-tool-tiering": "npx tsx scripts/verify-tool-tiering.ts",
     "verify-u-i2v-phase3": "npx tsx scripts/verify-u-i2v-phase3.ts",
     "verify-spec-figures": "npx tsx scripts/verify-spec-figures.ts",

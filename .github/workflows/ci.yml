@@ -51,6 +51,9 @@ jobs:
       - name: Verify tool tiering consistency (常驻集 ⇄ 资产点名)
         run: pnpm verify-tool-tiering
 
+      - name: Verify tool args contract drift (skill/prompt 教了 schema 不接受的参数)
+        run: pnpm verify-tool-args-drift
+
       - name: Verify AGENTS.md factual claims
         run: pnpm verify-claims
 

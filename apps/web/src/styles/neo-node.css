@@ -931,6 +931,23 @@
   font-size: var(--lnk-text-xs);
 }
 
+/* 闸门四 L2「待填写」角标（spec 2026-12-16 §4 闸门四）。
+   语义 = 产物未落地（不是失败，也不是已生成）⇒ 用户点开能直接补写。
+   令牌全部取自 L2 语义层（--lnk-warning* 族），不引新色、不用 L1 原色。 */
+.neo-pending-fill-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--lnk-space-2);
+  border: 1px solid var(--lnk-warning-border);
+  border-radius: var(--lnk-radius-sm);
+  background: var(--lnk-warning-bg);
+  color: var(--lnk-warning);
+  font-size: var(--lnk-text-2xs);
+  font-weight: 500;
+  line-height: var(--lnk-lh-sm);
+}
+
 .neo-audio-card {
   position: relative;
   display: flex;

@@ -46,8 +46,13 @@ const ALLOWLIST: Record<string, { expected: number; reason: string }> = {
       '同刀1 ScriptFreezeProjection 同事务二次写范式（其写 Story 表不在本守卫管辖）',
   },
   'agent/agent.service.ts': {
-    expected: 1,
-    reason: 'finalizeTurn rewriteCanvasData 分支：applier op 语义（现无 rewriteCanvasData:true 调用方，保留兜底）',
+    expected: 3,
+    reason:
+      ':5365 finalizeTurn rewriteCanvasData 分支：applier op 语义（现无 rewriteCanvasData:true 调用方，保留兜底）；' +
+      ':5528 turn-text-node-closure L1 补写 & :5563 L2 标「待填写」（spec 2026-12-16 §4 闸门四）——' +
+      '两处均在 prisma.$transaction 内：事务内读最新 canvasData+stagedActions（staged 在场即 skip 退让，无丢更新窗口）' +
+      '→ this.applier.apply（op 语义，非整份 read-modify-write）→ 事务内写回；L1 补写后另有独立读回校验（闸门三）。' +
+      '审计：与 canvas-op-write.ts 合规通道同构，仅写点位于本服务内以便复用 ledger 意图配对。',
   },
   'sessions/sessions.service.ts': {
     expected: 2,

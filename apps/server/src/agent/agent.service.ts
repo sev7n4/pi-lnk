@@ -13,6 +13,33 @@ import type { AgentStreamEvent } from '@lnkpi/agent'
 import { CANVAS_ACTION_APPLIER, defaultCanvasActionApplier } from './canvas-action-applier'
 import { findUnfilledDraftTextNodes } from './turn-text-node-guard'
 import {
+  alignIntendedContent,
+  buildBackfillActions,
+  buildPendingFillActions,
+  decideTurnClosure,
+  extractIntendedContent,
+  findUnfilledTextNodes,
+  verifyBackfilledContent,
+} from './turn-text-node-closure'
+
+/**
+ * canvasData 解析（与 AgentCanvasToolsService 的私有 parseCanvas 同语义）。
+ * ⚠️ 解析失败返回空画布 ⇒ 后续 applier 不写任何节点 ⇒ fail-soft。
+ */
+function parseCanvasData(raw: string | null | undefined): CanvasData {
+  if (!raw) return { nodes: [], edges: [] }
+  try {
+    const parsed = JSON.parse(raw) as CanvasData
+    return {
+      ...parsed,
+      nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+      edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+    }
+  } catch {
+    return { nodes: [], edges: [] }
+  }
+}
+import {
   describeTurnInterruption,
   isVideoTimelineRenderEnabled,
   type AgentMessageMetadata,
@@ -5340,11 +5367,12 @@ export class AgentService implements OnModuleInit {
         }
       }
 
-      // ── 终态一致性守卫（2026-11-07 事故「产物没落地却回复已完成」）──
-      // 只产出 warn 观测：不改用户可见文案、不阻断落库、不依赖模型自律。
-      // 真实修复在 pi-runtime 的跨轮 id 绑定；这里保证复发时日志立刻可见。
+      // ── 终态收束（2026-12-16 闸门四；从「只 warn」升级为「可执行处置」）──
+      // 本轮新建的文本节点若收束后仍无正文：
+      //   L1 可救则救（ledger 里有模型原始 content ⇒ 事务内补写）；
+      //   L2 不可救则不许说谎（标记「待填写」+ 告警，assistant 不得声称已完成）。
       // 必须在画布态写完之后读 ⇒ 看到的是本回合最终态。
-      await this.warnUnfilledDraftTextNodes(sessionId, canvasActions)
+      await this.closeUnfilledDraftTextNodes(sessionId, threadId, canvasActions, opts.runId)
 
       // ── Canvas Digest：唯一触发源（spec 2026-11-05-canvas-digest-design §5.1 图 1）──
       // finalizeTurn 是既有回合收束的唯一点，三条调用路径在此共用同一管道：
@@ -5372,13 +5400,26 @@ export class AgentService implements OnModuleInit {
   }
 
   /**
-   * 终态一致性守卫（纯判据在 turn-text-node-guard.ts）：
-   * 本轮新建的文本节点若收束后仍为 draft + 空正文 ⇒ warn。
-   * fail-soft：读库/解析异常一律吞掉，绝不影响回合收束（单测可无 prisma）。
+   * 终态收束（spec 2026-12-16 §4 闸门四 / §7 裁决）：从「只 warn」升级为「可执行处置」。
+   *
+   * 旧行为（2026-11-07 起）：检测到「本轮新建文本节点仍无正文」只打一条 warn 日志。
+   * ⇒ **检测有、执行无** ⇒ 两次事故（同族）都检测到了，却都让 assistant 宣称「已写好」。
+   *
+   * 新行为（两级）：
+   *   L1 **可救则救**：ledger 里有模型原始 tool_call args 的 content ⇒ 事务内补写回节点
+   *      （内容 = 模型本来就想写的东西，语义无损）⇒ 用户拿到内容而不是道歉。
+   *   L2 **不可救则不许说谎**：无正文可救 ⇒ 节点标记「待填写」+ 告警 ⇒ assistant 不得声称已完成。
+   *
+   * 补写走**治理合规通道**：事务内读最新 → applyCanvasActions → 事务内写回
+   * （与 AgentCanvasToolsService.persist 同款模式；⛔ 禁止事务外 read-modify-write 整份 canvasData）。
+   *
+   * fail-soft：任何异常一律吞掉并 warn，绝不影响回合收束。
    */
-  private async warnUnfilledDraftTextNodes(
+  private async closeUnfilledDraftTextNodes(
     sessionId: string,
+    threadId: string,
     canvasActions: CanvasAction[],
+    runId?: string,
   ): Promise<void> {
     try {
       // 可选链：单测可无 prisma（守卫纯观测，缺依赖时静默跳过，不制造 warn 噪声）。
@@ -5387,13 +5428,47 @@ export class AgentService implements OnModuleInit {
         select: { canvasData: true },
       })
       if (!session?.canvasData) return
-      const unfilled = findUnfilledDraftTextNodes(
+      const unfilled = findUnfilledTextNodes(
         JSON.parse(session.canvasData) as CanvasData,
         canvasActions,
       )
-      if (unfilled.length > 0) {
+      if (unfilled.length === 0) return
+
+      // ── L1：从 ledger 捞模型原始意图（模型本来想写什么）──
+      const intended = await this.readIntendedContentFromLedger(threadId, runId)
+      const aligned = alignIntendedContent(intended, unfilled, {
+        // ⚠️ 顺序兜底是**推断**：只有能按 runId 确认「这些意图都属于本回合」时才允许。
+        // 跨回合（拿不到 runId）⇒ 禁用兜底 ⇒ 宁可走 L2 标「待填写」，
+        // 也不把上一回合的正文写进本回合节点（张冠李戴比空节点更危险）。
+        allowOrderFallback: Boolean(runId),
+      })
+      const decision = decideTurnClosure(unfilled, aligned)
+
+      // ── L1：事务内补写（治理合规通道）──
+      if (decision.recoverable.length > 0) {
+        const recovered = await this.backfillTextNodeContent(
+          sessionId,
+          decision.recoverable.map((r) => ({ nodeId: r.nodeId, content: r.content })),
+        )
+        for (const r of decision.recoverable) {
+          this.piLogger?.warn?.(
+            `turn_text_nodes_backfilled session=${sessionId} node=${r.nodeId} len=${r.content.length}` +
+              ` — 本轮文本节点正文缺失，已用模型原始意图补写（${recovered ? 'ok' : 'readback-fail'}）`,
+          )
+        }
+      }
+
+      // ── L2：不可救 ⇒ 标记「待填写」+ 告警 ──
+      if (decision.unrecoverable.length > 0) {
+        const marked = await this.markTextNodesPendingFill(
+          sessionId,
+          decision.unrecoverable.map((n) => n.nodeId),
+        )
         this.piLogger?.warn?.(
-          `turn_text_nodes_unfilled session=${sessionId} nodes=${unfilled.join(',')} — 本轮新建文本节点仍为 draft 且无正文，assistant 不应声称已完成`,
+          `turn_text_nodes_unfilled session=${sessionId} nodes=${decision.unrecoverable
+            .map((n) => n.nodeId)
+            .join(',')} — 本轮新建文本节点仍无正文且无可用原始意图补写，` +
+            `assistant 不得声称已完成（已标记待填写=${marked}）`,
         )
       }
     } catch (err) {
@@ -5401,6 +5476,94 @@ export class AgentService implements OnModuleInit {
         `turn_text_nodes_guard_failed session=${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
       )
     }
+  }
+
+  /**
+   * 读本回合 ledger 里的模型原始 tool_call content（闸门四 L1 的数据源）。
+   * 只认 tool_call（模型意图），不认 tool_result 里的正文（入参回声）。
+   *
+   * ⚠️ **必须按 runId 隔离本回合**（2026-12-16 修正）：只按 threadId 读会把**上一回合**的
+   * tool_call content 一并捞进来 ⇒ 顺序兜底可能把**旧回合的正文写进本回合的新节点**
+   * （比「空节点」更糟：内容张冠李戴，用户无从察觉）。
+   * ⇒ 有 runId 时按 `(threadId, runId)` 精确取本回合；无 runId（老 runtime 滚动窗口）
+   *   时退化为整条 thread，但调用方会**禁用顺序兜底**（确定性配对仍安全：nodeId 不跨回合）。
+   *
+   * 生产实证：AgentEvent 40465 行里仅 1 行 runId 为 NULL ⇒ runId 覆盖近乎完整。
+   */
+  private async readIntendedContentFromLedger(
+    threadId: string,
+    runId?: string,
+  ): Promise<ReturnType<typeof extractIntendedContent>> {
+    const rows = await this.prisma.agentEvent.findMany({
+      where: runId ? { threadId, runId } : { threadId },
+      orderBy: [{ gSeq: 'asc' }, { sSeq: 'asc' }],
+      select: { type: true, data: true },
+    })
+    return extractIntendedContent(
+      rows.map((r) => ({ type: r.type, data: r.data })),
+    )
+  }
+
+  /**
+   * 事务内补写文本节点正文（治理合规通道：事务内读最新 → applier → 事务内写回）。
+   * 返回值 = 读回校验是否全部通过（false ⇒ 正文未真正落库，调用方应告警）。
+   */
+  private async backfillTextNodeContent(
+    sessionId: string,
+    items: ReadonlyArray<{ nodeId: string; content: string }>,
+  ): Promise<boolean> {
+    if (items.length === 0) return true
+    const actions = buildBackfillActions(items)
+    const written = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.session.findUnique({
+        where: { id: sessionId },
+        select: { canvasData: true, stagedActions: true },
+      })
+      if (!row) return false
+      if (row.stagedActions) return false
+      const current = parseCanvasData(row.canvasData)
+      const updated = this.applier.apply(current, actions)
+      await tx.session.update({
+        where: { id: sessionId },
+        data: { canvasData: JSON.stringify(updated) },
+      })
+      return true
+    })
+    if (!written) return false
+    // 读回校验（闸门三）：读的是落库后的真实态，不是入参回声。
+    const row = await this.prisma.session.findUnique({
+      where: { id: sessionId },
+      select: { canvasData: true },
+    })
+    if (!row?.canvasData) return false
+    return verifyBackfilledContent(parseCanvasData(row.canvasData), items)
+  }
+
+  /**
+   * 事务内把文本节点标记为「待填写」（L2）。
+   * 只写 `pendingFill` 标记，**不动 content/status** ⇒ 不污染既有状态机语义。
+   */
+  private async markTextNodesPendingFill(
+    sessionId: string,
+    nodeIds: readonly string[],
+  ): Promise<boolean> {
+    if (nodeIds.length === 0) return true
+    const actions = buildPendingFillActions(nodeIds)
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.session.findUnique({
+        where: { id: sessionId },
+        select: { canvasData: true, stagedActions: true },
+      })
+      if (!row) return false
+      if (row.stagedActions) return false
+      const current = parseCanvasData(row.canvasData)
+      const updated = this.applier.apply(current, actions)
+      await tx.session.update({
+        where: { id: sessionId },
+        data: { canvasData: JSON.stringify(updated) },
+      })
+      return true
+    })
   }
 
   private async persistCanvasEntities(sessionId: string, actions: CanvasAction[]) {

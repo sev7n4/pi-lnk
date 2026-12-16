@@ -24,6 +24,7 @@ export * from './deliveryRunner'
 // ⇒ A2-2 接线时才发现（规格 S-12）⇒ 「零 shared 改动」承诺由此不成立。
 export * from './deliveryRepair'
 export * from './freeTextConfirmIntent'
+export * from './writeReadBack'
 export * from './canvas/selectionDigest'
 export * from './canvas/duplicateSubgraph'
 export * from './canvas/duplicateToCanvasActions'

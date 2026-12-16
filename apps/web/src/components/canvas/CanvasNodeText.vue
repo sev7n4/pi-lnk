@@ -29,6 +29,14 @@ const props = defineProps<{
     source?: string
     /** Task 7：系统总览节点标记（finalizeTurn upsert 打入）⇒ 只读分支。 */
     digest?: boolean
+    /**
+     * 闸门四 L2（spec 2026-12-16）：回合终态守卫判定「本轮新建文本节点无可用原始意图补写」
+     * ⇒ 服务端打此标记 ⇒ 节点渲染为「待填写」。
+     *
+     * 语义：**产物未落地**（不是失败，也不是已生成）——
+     * 用户点开能直接补写，不会误以为 agent 写好了。
+     */
+    pendingFill?: boolean
   }
 }>()
 
@@ -96,6 +104,11 @@ const isHtml = computed(() => resolveTextNodeFormat(props.data.format) === 'html
 // Task 7（spec 2026-11-05-canvas-digest §10 风险#1）：系统总览节点禁编辑——
 // 用户改动会被下轮 finalizeTurn 翻新覆盖，预览强制 readonly。
 const isDigest = computed(() => props.data.digest === true)
+/**
+ * 闸门四 L2：回合终态守卫判定「产物未落地且无可用原始意图补写」⇒ 显示「待填写」角标。
+ * 仅在**无正文**时显示：一旦用户补写（content 非空）标记即失效（服务端下次收束会清）。
+ */
+const pendingFill = computed(() => props.data.pendingFill === true && !String(props.data.content ?? '').trim())
 const htmlSummary = computed(() => htmlNodeSummary(props.data as Record<string, unknown>))
 const previewOpen = ref(false)
 
@@ -146,6 +159,7 @@ function onHtmlSave(payload: { content: string; format: 'html' }) {
       />
     </div>
     <div v-else class="neo-text-card" title="双击打开沉浸编辑（全屏）" @dblclick.stop="openEditor">
+      <span v-if="pendingFill" class="neo-pending-fill-badge">待填写</span>
       <p>{{ data.content || '双击编辑文本,或在下方 Dock 生成' }}</p>
       <NodeStatusInfoButton
         v-if="showStatusInfoButton"
