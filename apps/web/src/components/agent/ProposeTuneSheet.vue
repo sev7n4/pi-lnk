@@ -21,9 +21,15 @@
  * 复用 MobileSheet（Teleport body + 拖拽把手 + 遮罩），不自造浮层基座。
  * 显隐由父级 `v-if`（`tuneSheetOpen`）控制——MobileSheet 无 open prop。
  * 令牌纪律：新增样式一律 --lnk-*（R7：无 --lnk-danger，用 --lnk-error 家族）。
+ *
+ * 2026-12-17 桌面形态：PC 端 MobileSheet 传 panel-docked → 贴屏幕左缘 + 限宽到
+ * 对话侧栏实际宽度（useAgentDock 广播 --lnk-agent-panel-w，随侧栏拖拽联动），
+ * 修「满宽底部横条」错位；移动端保持满宽底部 sheet 不变。形态分叉走
+ * useAgentMobileLayout（767px），不在本组件写媒体查询补丁（移动端呈现纪律）。
  */
 import { computed, inject, ref, watch } from 'vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
+import { useAgentMobileLayout } from '@/composables/useAgentMobileLayout'
 import { resolveProposalNodeData, type ProposalCanvasNode } from '@/composables/useProposalNodeData'
 import { CANVAS_NODE_PATCH_KEY } from '@/composables/canvasNodeActions'
 import { estimateImageCredits, estimateVideoCredits } from '@/constants/credits'
@@ -40,6 +46,9 @@ const props = defineProps<{
   /** 画布节点（vue-flow 结构化形状）：与 AgentTurnTimeline 同源透传（R1/R2，不读 store）。 */
   canvasNodes?: ProposalCanvasNode[] | null
 }>()
+
+/** PC/移动形态分流：仅桌面端贴左限宽；移动端 null（不传）保持满宽底部 sheet。 */
+const { isMobileLayout } = useAgentMobileLayout()
 
 const emit = defineEmits<{
   'update:open': [v: boolean]
@@ -223,6 +232,7 @@ function onClose() {
     v-if="open"
     title="参数微调"
     :subtitle="data?.title"
+    :panel-docked="!isMobileLayout"
     @close="onClose"
   >
     <div class="tune-body">

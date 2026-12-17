@@ -26,6 +26,9 @@ export interface AgentDockState {
 }
 
 const AGENT_DOCK_CSS_VAR = '--lnk-agent-dock-h'
+/** PC 侧栏宽度广播通道：Teleport 到 body 的浮层（参数微调 Sheet）据此贴齐对话页宽度。
+ *  与 dock-h 同属「跨 Teleport 边界传尺寸」模式；startResize 拖拽写 panelWidth ⇒ 订阅式自动跟随。 */
+const AGENT_PANEL_W_CSS_VAR = '--lnk-agent-panel-w'
 
 export function useAgentDock(state: AgentDockState) {
   const {
@@ -87,11 +90,23 @@ export function useAgentDock(state: AgentDockState) {
     { immediate: true },
   )
 
+  /** 发布 dock 侧栏宽度给 Teleport 浮层（参数微调 Sheet 贴齐对话页宽度用）。
+   *  卸载时 removeProperty 而非置 0：消费端 var(--lnk-agent-panel-w, 500px) 在变量缺席时
+   *  须回落到默认侧栏宽，置 0 会让 Sheet 塌成 0 宽。 */
+  watch(
+    panelWidth,
+    (w) => {
+      document.documentElement.style.setProperty(AGENT_PANEL_W_CSS_VAR, `${w}px`)
+    },
+    { immediate: true },
+  )
+
   onMounted(ensureMobileDockRO)
   onUnmounted(() => {
     mobileDockRO?.disconnect()
     mobileDockRO = null
     publishMobileDockHeight(0)
+    document.documentElement.style.removeProperty(AGENT_PANEL_W_CSS_VAR)
   })
 
   /** 浮窗 ↔ 停靠侧栏切换（移动端无此概念，no-op）。 */

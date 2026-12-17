@@ -21,8 +21,13 @@ withDefaults(
     /** 2026-11-20 模型选择卡：可选返回按钮（sheet 内二级页 push/pop）。
      *  缺省 false——存量 8+ 调用点零变化；仅模型配置页传 true。 */
     showBack?: boolean
+    /** 2026-12-17 参数微调卡片桌面形态：贴屏幕左缘（对齐对话侧栏）+ 限宽到侧栏实际宽度。
+     *  宽度取 useAgentDock 广播的 --lnk-agent-panel-w（随侧栏拖拽联动，缺席回落 500px）。
+     *  缺省 false——存量调用点满宽居中零变化；PC/移动形态由调用方 useAgentMobileLayout 分流，
+     *  本组件不写媒体查询补丁（移动端呈现纪律）。 */
+    panelDocked?: boolean
   }>(),
-  { maxHeight: '62vh', swipeToDismiss: true, showBack: false },
+  { maxHeight: '62vh', swipeToDismiss: true, showBack: false, panelDocked: false },
 )
 
 const emit = defineEmits<{
@@ -89,7 +94,7 @@ function dismiss() {
 <template>
   <Teleport to="body">
     <Transition name="m-sheet">
-      <div class="m-sheet-root">
+      <div class="m-sheet-root" :class="{ 'is-panel-docked': panelDocked }">
         <div class="m-sheet-scrim" data-testid="m-sheet-scrim" @click="dismiss" />
         <div
           class="m-sheet"
@@ -165,6 +170,19 @@ function dismiss() {
   position: absolute;
   inset: 0;
   background: var(--lnk-scrim);
+}
+
+/* 桌面参数微调卡片：贴屏幕左缘 + 限宽到对话侧栏宽度。
+ * 遮罩仍铺满全屏（inset:0 不变）——只是面板本身收窄贴左，视觉上与对话栏同宽。
+ * 宽度用 min() 兜双重上限：CSS 变量缺席回落 500px；即便变量被外部污染也不超 100vw。 */
+.m-sheet-root.is-panel-docked {
+  justify-content: flex-start;
+}
+.m-sheet-root.is-panel-docked .m-sheet {
+  width: min(var(--lnk-agent-panel-w, 500px), 100vw);
+  /* 贴左缘后，基础样式的左上角圆角会在面板与屏幕左缘之间露出缺口 ⇒ 左上角清零成直角；
+   * 右上角保留圆角，仍是「从对话栏滑出」的观感。仅 longhand 覆盖左上角，其余三角不动。 */
+  border-top-left-radius: 0;
 }
 
 .m-sheet {
