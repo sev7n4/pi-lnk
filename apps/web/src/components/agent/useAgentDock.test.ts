@@ -61,6 +61,7 @@ describe('useAgentDock', () => {
   })
   afterEach(() => {
     document.documentElement.style.removeProperty('--lnk-agent-dock-h')
+    document.documentElement.style.removeProperty('--lnk-agent-panel-w')
   })
 
   it('clamp 与面板宽度常量', () => {
@@ -94,6 +95,16 @@ describe('useAgentDock', () => {
     expect(dock.asidePanelWidth.value).toBe('0px')
     isMobileLayout.value = false
     expect(dock.asidePanelWidth.value).toBe('480px')
+  })
+
+  it('--lnk-agent-panel-w：广播侧栏宽度供 Teleport 浮层贴齐，卸载后移除', async () => {
+    const { wrapper, panelWidth } = makeDock({ panelWidth: 500 })
+    expect(document.documentElement.style.getPropertyValue('--lnk-agent-panel-w')).toBe('500px')
+    panelWidth.value = 620
+    await nextTick()
+    expect(document.documentElement.style.getPropertyValue('--lnk-agent-panel-w')).toBe('620px')
+    wrapper.unmount()
+    expect(document.documentElement.style.getPropertyValue('--lnk-agent-panel-w')).toBe('')
   })
 
   it('toggleFloating：桌面切换并定位到右侧；移动端 no-op', async () => {
