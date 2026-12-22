@@ -141,7 +141,7 @@ describe("D-6 真实链路：prepareArguments → 真实 validateToolArguments �
     // 真实上游校验（判据打在生产路径：不是断言归一函数内部）
     const validated = validateToolArguments(
       tool as never,
-      { name: "set_video_prompt_preset", arguments: prepared as never },
+      { type: "toolCall", id: "tc-flat", name: "set_video_prompt_preset", arguments: prepared as never },
     ) as Record<string, unknown>;
     assert.deepEqual(validated.camera, { body: "auto", lens: "auto", focal: "auto", aperture: "auto" });
     assert.equal(validated[CAMERA_SHAPE_MARK], true, "标记须穿过真实校验到达 after_tool");
@@ -155,7 +155,7 @@ describe("D-6 真实链路：prepareArguments → 真实 validateToolArguments �
     const tool = tools.find((t) => t.name === "set_video_prompt_preset")!;
     const nested = { node_id: "n1", style: "s", color: "c", composition: "cp", rhythm: "r",
       camera: { body: "Sony Venice", lens: "Cooke S4", focal: "35mm", aperture: "f/4" } };
-    const validated = validateToolArguments(tool as never, { name: "set_video_prompt_preset", arguments: nested as never }) as Record<string, unknown>;
+    const validated = validateToolArguments(tool as never, { type: "toolCall", id: "tc-nested", name: "set_video_prompt_preset", arguments: nested as never }) as Record<string, unknown>;
     assert.equal(validated[CAMERA_SHAPE_MARK], undefined);
     const traced = appendCameraShapeTrace([{ type: "text" as const, text: "ok" }], "set_video_prompt_preset", false, validated);
     assert.equal(traced.length, 1);
