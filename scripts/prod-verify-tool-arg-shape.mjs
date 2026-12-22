@@ -18,7 +18,10 @@ const DIST = "/app/services/pi-runtime/dist";
 const DIST_HINTS = [
   ["归一标记", "__cameraShapeNormalized"],
   ["留痕文案", "camera 参数已由平台自动归一为嵌套对象"],
-  ["正确示例", '"camera":{'],
+  // 示例 JSON 在 dist 里被转义成 camera\":{\"body（反斜杠+引号），
+  // 必须用同样的转义形态匹配；'Sony Venice' 不唯一（catalog 里也有）会假绿，
+  // '"camera":{' 无转义会假红。JS 字符串里 \\ 表示一个字面反斜杠。
+  ["正确示例", 'camera\\":{\\"body'],
 ];
 
 function ssh(cmd) {

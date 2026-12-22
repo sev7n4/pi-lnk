@@ -72,7 +72,9 @@ export function normalizeCameraShape(args: unknown): CameraShapeResult {
 }
 
 export const CAMERA_SHAPE_TRACE =
-  "camera 参数已由平台自动归一为嵌套对象（body/lens/focal/aperture 聚合为 camera）。后续请直接传嵌套 camera 格式，勿再传顶层四字段。";
+  "camera 参数已由平台自动归一为嵌套对象（body/lens/focal/aperture 聚合为 camera）。" +
+  "正确格式示例：{\"camera\":{\"body\":\"Sony Venice\",\"lens\":\"Cooke S4\",\"focal\":\"35mm\",\"aperture\":\"f/4\"}}。" +
+  "后续请直接传嵌套 camera 格式，勿再传顶层四字段。";
 
 /** after_tool 留痕：仅 preset 工具 + 成功 + 标记在场时追加一条模型可见文本。 */
 export function appendCameraShapeTrace<T extends { type: string }>(

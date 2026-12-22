@@ -103,3 +103,17 @@ describe("D-1 接线：真实 preset 工具的 prepareArguments 归一扁平入�
     });
   });
 });
+
+describe("P3 留痕含 schema-valid 正确示例", () => {
+  it("留痕内含 camera 嵌套示例（body 键可见）", () => {
+    const out = appendCameraShapeTrace(
+      [{ type: "text" as const, text: "x" }],
+      "set_video_prompt_preset",
+      false,
+      { [CAMERA_SHAPE_MARK]: true },
+    );
+    const trace = out[out.length - 1].text;
+    assert.match(trace, /"camera"\s*:/);
+    assert.match(trace, /"body"\s*:/);
+  });
+});
