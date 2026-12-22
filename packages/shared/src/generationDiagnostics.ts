@@ -184,6 +184,19 @@ export function translateUpstreamFailure(message: string): string | undefined {
   if (matchesProviderPattern('model_unavailable', text)) {
     return '平台暂未开通该模型（上游无可用渠道），请换个模型或联系管理员'
   }
+  // 2026-12-22 生产取证：会话 cmxyed08l0pvnma01boqpf5sv，6 张图五轮 40 次全失败，
+  // 上游真因是 `prompt exceeds 10000 characters`（prompt 12112–12215 字符），但旧路径
+  // 把它归成 invalid_input 后统一冒用生图 `n must be 1` 的「一次只能生成 1 张」文案，
+  // 把 agent 锚定在错误的调参方向（分辨率/画幅/张数/模型）。
+  // 必须排在通用 invalid_input 文案之前——与 2026-12-03 关键帧修复同构：
+  // 分类（errorCode=invalid_input）不动，只给这条字面量族一个可操作的专属文案。
+  // ⛔ 不内置 10000 这个数字为校验常量（模型侧契约会升级），只识别字面量族。
+  const promptExceeds = text.match(/prompt exceeds\s+\d+\s+characters/i)
+  if (promptExceeds) {
+    const limit = promptExceeds[0].match(/\d+/)?.[0]
+    return `生成提示词超过模型上限${limit ? `（${limit} 字符）` : ''}，请精简 prompt 后重试；与分辨率、画幅、张数无关`
+  }
+
   // 2026-12-03 生产取证：agnes-video-2.5-flash 关键帧任务连续 7 条
   // `400 invalid_request: keyframe mode cannot set aspect_ratio; output follows the input image`。
   // 必须排在通用 invalid_input 文案之前——后者为 agnes-image `n must be 1` 编写，

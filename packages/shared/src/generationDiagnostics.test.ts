@@ -245,4 +245,45 @@ describe('translateUpstreamFailure · invalid_request 文案', () => {
     expect(copy).toMatch(/关键帧|画幅|输入参考图/)
     expect(copy).not.toMatch(/一次只能生成/)
   })
+
+  // 2026-12-22 生产取证：会话 cmxyed08l0pvnma01boqpf5sv，6 张图五轮 40 次全失败，
+  // 上游真因是 prompt exceeds 10000 characters，但旧文案统一冒用生图 n=1 的
+  // 「一次只能生成 1 张」，把 agent 锚定在错误的调参方向（分辨率/画幅/张数/模型）。
+  it('prompt exceeds N characters 生产原文 → 专属精简文案（不冒用生图张数文案）', () => {
+    const msg =
+      'Image API 400: {"error":{"message":"prompt exceeds 10000 characters (current: 12112)","type":"invalid_request","code":"invalid_request"}}'
+    expect(mapMessageToErrorCode(msg)).toBe('invalid_input')
+    const copy = translateUpstreamFailure(msg)
+    expect(copy).toBeDefined()
+    expect(copy).toMatch(/精简|过长|上限/)
+    expect(copy).toMatch(/prompt/i)
+    expect(copy).not.toMatch(/一次只能生成/)
+  })
+
+  it('prompt 超长大小写变体 + 不同数字 → 同样命中专属文案', () => {
+    for (const msg of [
+      'Image API 400: prompt exceeds 8000 characters',
+      'Image API 400: Prompt Exceeds 32000 characters',
+    ]) {
+      const copy = translateUpstreamFailure(msg)
+      expect(copy).toBeDefined()
+      expect(copy).toMatch(/精简|过长|上限/)
+    }
+  })
+
+  // 回归保护：新分支正则不得过宽，吃掉既有的 n must be 1 / keyframe 文案。
+  it('回归：n must be 1 仍走通用参数文案（新 prompt 分支不误伤）', () => {
+    const msg =
+      'Image API 400: {"error":{"message":"n must be 1","type":"invalid_request","code":"invalid_request"}}'
+    const copy = translateUpstreamFailure(msg)
+    expect(copy).toMatch(/一次只能生成/)
+  })
+
+  it('回归：keyframe mode cannot set aspect_ratio 仍走关键帧文案（新 prompt 分支排其后）', () => {
+    const msg =
+      'Agnes video create 400: {"code":"invalid_request","message":"keyframe mode cannot set aspect_ratio","data":{"param":"aspect_ratio"}}'
+    const copy = translateUpstreamFailure(msg)
+    expect(copy).toMatch(/关键帧|画幅/)
+    expect(copy).not.toMatch(/一次只能生成/)
+  })
 })

@@ -702,6 +702,7 @@ async function copyValue(text: string) {
                 title: target?.nodeLabel ?? '未命名节点',
                 userMessage: diagnosticMessage,
                 errorCode: diagnostic?.code,
+                providerSnippet: providerSnippet || null,
               })"
             >
               让 Agent 诊断

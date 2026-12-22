@@ -31,6 +31,31 @@ export function buildCopyForNode(
   })
 }
 
+/**
+ * 「让 Agent 诊断」按钮预填文本（2026-12-22 修复②）。
+ *
+ * 服务端 `getGenerationDiagnostic` 已把 errorRaw 经 redactProviderSnippet 脱敏成
+ * providerSnippet 返回，抽屉也已显示；但旧预填文本只带 userMessage + errorCode，
+ * agent 拿不到上游真因（prompt exceeds 10000 characters 等）⇒ 被冒用的
+ * 「一次只能生成 1 张」文案锚定在错误调参方向。此处把既有脱敏片段拼进文本。
+ *
+ * ⚠️ providerSnippet 已是服务端脱敏产物，前端不得再脱敏（避免二次处理失真）。
+ * 缺失/null/纯空白时退化为旧文本，不产生空段（D-6）。
+ */
+export function buildAgentDiagnoseText(info: {
+  title: string
+  userMessage: string
+  errorCode?: string
+  providerSnippet?: string | null
+}): string {
+  const reason = info.errorCode
+    ? `${info.userMessage}，错误码：${info.errorCode}`
+    : info.userMessage
+  const snippet = typeof info.providerSnippet === 'string' ? info.providerSnippet.trim() : ''
+  const tail = snippet ? `（上游原文：${snippet}）` : ''
+  return `节点「${info.title}」生成失败了（原因：${reason}）${tail}，帮我诊断并给下一步建议`
+}
+
 export interface ShortGenerationError {
   userMessage: string
   errorCode?: ErrorCode
