@@ -51,6 +51,8 @@ export type CanvasNodeAgentDiagnoseFn = (info: {
   title: string
   userMessage: string
   errorCode?: string
+  /** 服务端已脱敏的 errorRaw（getGenerationDiagnostic.providerSnippet）；缺失时预填文本退化为旧行为。 */
+  providerSnippet?: string | null
 }) => void
 export const CANVAS_AGENT_DIAGNOSE_KEY: InjectionKey<CanvasNodeAgentDiagnoseFn> = Symbol('canvasAgentDiagnose')
 

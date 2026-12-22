@@ -235,7 +235,7 @@ import { useAgentStore } from '@/stores/agent'
 import { dedupeNodesById, mergeCanvasNodesFromServer } from '@/pages/canvas/canvasNodeMerge'
 import { useSelectedNodeEditor, type EditableFlowNode, EDITABLE_NODE_TYPES } from '@/composables/useSelectedNodeEditor'
 import type { CanvasEdgeLike } from '@/composables/useUpstreamNodeContext'
-import { buildPollingFailurePatch, getRecordFailureMessage } from '@/utils/generationDiagnostic'
+import { buildAgentDiagnoseText, buildPollingFailurePatch, getRecordFailureMessage } from '@/utils/generationDiagnostic'
 import { resolveDismissFailurePatch, resolveHistoricalFailurePatch } from '@/utils/historicalFailure'
 import { resolveRetryIntent } from '@/utils/agentRetryIntent'
 
@@ -5610,10 +5610,7 @@ function repairNodeTitle(nodeId: string): string {
 }
 // PR1「让 Agent 诊断」：诊断抽屉按钮 → 预填 composer（不自动发送，等用户显式发送）
 provide(CANVAS_AGENT_DIAGNOSE_KEY, (info) => {
-  const reason = info.errorCode
-    ? `${info.userMessage}，错误码：${info.errorCode}`
-    : info.userMessage
-  const text = `节点「${info.title}」生成失败了（原因：${reason}），帮我诊断并给下一步建议`
+  const text = buildAgentDiagnoseText(info)
   useAgentStore().requestAgentDiagnose(text)
 })
 

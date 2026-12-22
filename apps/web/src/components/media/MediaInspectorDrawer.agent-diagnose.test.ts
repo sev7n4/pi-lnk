@@ -172,11 +172,29 @@ describe('让 Agent 诊断入口（PR1 Task3）', () => {
       title: string
       userMessage: string
       errorCode?: string
+      providerSnippet?: string | null
     }
     expect(call.nodeId).toBe('node-1')
     expect(call.title).toBe('节点 1')
     expect(call.userMessage).toBe('上游超时')
     expect(call.errorCode).toBe('upstream_timeout')
+    expect(call.providerSnippet).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('diagnostic 带 providerSnippet → 调用点透传给 agentDiagnose（D-5 接线）', async () => {
+    diagnosticPayload = {
+      ...diagnosticPayload,
+      providerSnippet: 'Image API 400: prompt exceeds 10000 characters',
+    }
+    const wrapper = await openDiagnosticDrawer()
+    await switchToDiagnosticTab(wrapper)
+    const btn = bodyButtons().find((b) => (b.textContent ?? '').includes('让 Agent 诊断'))
+    btn!.click()
+    await flushPromises()
+    expect(diagnoseFn).toHaveBeenCalledTimes(1)
+    const call = diagnoseFn.mock.calls[0][0] as { providerSnippet?: string | null }
+    expect(call.providerSnippet).toBe('Image API 400: prompt exceeds 10000 characters')
     wrapper.unmount()
   })
 

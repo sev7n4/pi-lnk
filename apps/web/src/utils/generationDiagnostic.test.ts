@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { NODE_GENERATION_STATUS } from '@/constants/dockStudio'
 import {
+  buildAgentDiagnoseText,
   buildCopyForNode,
   buildPollingFailurePatch,
   createDiagnosticCache,
@@ -405,5 +406,41 @@ describe('modelFallback 暴露被替换的模型', () => {
       }),
     })
     expect(failed).toBe('上游 503')
+  })
+})
+
+describe('buildAgentDiagnoseText · 让 Agent 诊断预填文本（D-5/D-6）', () => {
+  // D-5：providerSnippet（服务端已脱敏的 errorRaw）必须拼进预填文本，
+  // 让 agent 看到 prompt exceeds 真因，而不是只看到冒用的「参数不支持」。
+  it('有 providerSnippet → 拼进文本，agent 能看到 de Raw 真因', () => {
+    const text = buildAgentDiagnoseText({
+      title: '分镜图 1',
+      userMessage: '生成参数不被该模型支持（如一次只能生成 1 张），请按模型限制调整后重试',
+      errorCode: 'invalid_input',
+      providerSnippet: 'Image API 400: {"message":"prompt exceeds 10000 characters"}',
+    })
+    expect(text).toContain('节点「分镜图 1」生成失败')
+    expect(text).toContain('错误码：invalid_input')
+    expect(text).toContain('prompt exceeds 10000 characters')
+    expect(text).toContain('帮我诊断并给下一步建议')
+  })
+
+  // D-6：providerSnippet 缺失/null/空 → 退化为原行为，不产生空括号段。
+  it('providerSnippet 缺失/null/空 → 文本与旧行为一致，无空段', () => {
+    const base = {
+      title: '节点',
+      userMessage: '上游超时',
+      errorCode: 'upstream_timeout',
+    }
+    const oldText = `节点「节点」生成失败了（原因：上游超时，错误码：upstream_timeout），帮我诊断并给下一步建议`
+    expect(buildAgentDiagnoseText(base)).toBe(oldText)
+    expect(buildAgentDiagnoseText({ ...base, providerSnippet: null })).toBe(oldText)
+    expect(buildAgentDiagnoseText({ ...base, providerSnippet: '   ' })).toBe(oldText)
+  })
+
+  it('无 errorCode → 原因段不含错误码', () => {
+    const text = buildAgentDiagnoseText({ title: 'X', userMessage: '失败' })
+    expect(text).toContain('（原因：失败）')
+    expect(text).not.toContain('错误码')
   })
 })
