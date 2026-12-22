@@ -565,6 +565,9 @@ export function createCanvasWriteTools(
 			label: "挂引用",
 			description:
 				"Attach ordered canvas node ids (image-* / video-*) as refs. Never pass sidebar chip keys (I1/I2/@I*). Use apply_sidebar_attachments for chips.",
+			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+			// 原 `canvas_daily_ops` 规则 21 前半句逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
+			promptGuidelines: ["引用已有媒体节点用 attach_refs。"],
 			parameters: Type.Object({
 				node_id: Type.String({ description: "Target node id" }),
 				ref_order: Type.Array(Type.String(), { description: "Ordered reference node ids" }),
@@ -1430,6 +1433,9 @@ export function createCanvasWriteTools(
 				"Self-loops and cycles in edges are rejected server-side (fail-closed); duplicate same-direction edges are skipped idempotently. " +
 				"Nodes are placed server-side (no coordinates accepted) and laid out in a tidy chain. " +
 				"Does NOT start generation: call propose_generation per node afterwards.",
+			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+			// 原 `canvas_daily_ops` 规则 23 逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
+			promptGuidelines: ["多节点用 create_nodes_batch。"],
 			parameters: Type.Object({
 				items: Type.Array(
 					Type.Object({

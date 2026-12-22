@@ -33,10 +33,9 @@ import {
   RULE_10_WRITE_GUARD,
 } from "./prompt-registry.fallback";
 import {
+	assembleStaticSegment,
 	describeRegistry,
 	loadRegistry,
-	renderStatic,
-	renderStaticFallback,
 	resolveRegistryRoot,
 } from "./prompt-registry.loader";
 
@@ -133,8 +132,10 @@ export class PiPromptAssembler {
 	async assembleStatic(input: { ruleGroups?: RuleGroup[] }): Promise<string> {
 		// 有意每次重读目录（会话创建不是热路径）：Registry 文件变了重启即生效，不引入缓存失效的复杂度。
 		const groups = input.ruleGroups ?? ["core"];
-		const snapshot = loadRegistry(resolveRegistryRoot());
-		const text = snapshot.degraded ? renderStaticFallback(groups) : renderStatic(snapshot, groups);
+		// ⭐ 走**共享装配入口**（spec 2026-12-23-prompt-single-truth-design.md §4.2 / P2）：
+		// 生产与 eval 必须装配出**逐字节相同**的静态段 ⇒ 两边都调 `assembleStaticSegment`，
+		// 杜绝「eval 自带一份尾部副本 ⇒ 与生产漂移且无人发现」。
+		const { text } = assembleStaticSegment(resolveRegistryRoot(), groups);
 		this.logRegistryOnce();
 		this.recordLayers([layer("rules", "rules", text)], "");
 		return text;

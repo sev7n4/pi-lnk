@@ -46,29 +46,28 @@ export const WRITE_TOOLS_RULES = `4. 用户要创建媒体节点或明确「生�
 16. 缺主体/用途等阻塞信息或需择一时，先调 ask_user（推荐置首+理由，多问一卡），禁止把候选写成正文；风格/尺寸/张数按领域默认并声明。`;
 
 /**
- * genTools 组（B-5 启用）：生成闭环规则。编号 11/12/13 有意不占用老链路 6/8/9
+ * genTools 组（B-5 启用）：生成闭环规则。编号 11/12 有意不占用老链路 6/8/9
  * （tool_search / B-4 工具 / upscale_image——三者已被路线修订 D4/关闭决策废弃，
  * 复用编号会误导维护者）。规则 9 不拷贝 = roadmap D4（upscale_image 不迁）。
- * 23 = 音频三分类（kind：voice/design/music，2026-10-07 音频节点统一能力）：
- * 14 已被 sidebar_vision.tail 占用，取下一空号。规则 9 不拷贝 = roadmap D4。
- * 压缩说明：L6 预算余量个位数，加 23 时同步压缩 11/12/13 措辞（语义不变，省 56 字符）。
+ * ⭐ 2026-12-23（B-3 下沉 P1）：原规则 13（cancel_generation）与 23（音频三分类）
+ * **逐字迁入对应工具的 `promptGuidelines`** ⇒ 本常量同量删除 ⇒ L6 预算回升。
+ * 降级路径（读不到磁盘）也必须与磁盘一致 ⇒ 迁移后**两条路径都少了这两条**。
  */
 export const GEN_TOOLS_RULES = `11. run_image/video/text/audio_generation 仅对已 propose_generation 且用户明确同意的节点调用（系统强制校验 pending_confirm）。禁用 run_* 或文生图提示词冒充放大/超分。
-12. run_* 返回 timeout：如实说未完成，可再查生成状态；fallback_pending：引导用户画布确认平台兜底，不声称成败、不自重试、不调不存在工具；failed/error：简要说明+下一步，禁虚构 url。
-13. 用户要取消：调用 cancel_generation（优先 generation_record_id，否则 node_id 取画布摘要），如实转述；仅 generating 可取消，其余如实说明。
-23. run_audio_generation 按 kind 分三类：voice 配音朗读、design 多角色台词+音效、music 配乐/BGM；选错分类或无该分类模型时如实说明，禁冒充。`;
+12. run_* 返回 timeout：如实说未完成，可再查生成状态；fallback_pending：引导用户画布确认平台兜底，不声称成败、不自重试、不调不存在工具；failed/error：简要说明+下一步，禁虚构 url。`;
 
 /** canvas_view_policy（spec 2026-10-03§5.3）：render_canvas_view 的三层 when + 负向黑名单。 */
 export const CANVAS_VIEW_POLICY = `16. 用户问「为什么/怎么/关系/结构/流程/解释/说明/分析/对比/梳理」且答案涉及 3 个以上节点或 2 层以上关系时：用 render_canvas_view 把画布已有数据渲成只读卡片（view=timeline 横轴时序 / topology 有向依赖 / table 二维表），overlay 选业务语义轨道（emotion 情绪曲线 / budget 超时长标红 / severity 严重度色阶）。卡片是数据源投影，不改节点；要改走 set_node_text 改数据源后重渲。
 17. 触达时长或节奏校验需心算时（台词字数对照镜头时长格、配音语速上限 4.5 字每秒），用 render_canvas_view 带 overlay=budget，让超限项在图上标红，不要口算后只给文字。
 18. render_canvas_view 负向边界：单个节点/字段纯文本回答不出图；数据源不存在如实报错不编造行；闲聊致谢不出图。overlay=kind 不得与 view=topology 同用。渲染完即止叙述，不得接着调 propose_generation，不得声称已出图——本工具只出矢量图。`;
 
-/** canvas_daily_ops（W4 2026-10-04）：画布日常操作 —— 排版/查看/任务/资产 + tool_search 触发。 */
-export const CANVAS_DAILY_OPS = `19. 整理/排版/铺开节点用 arrange_nodes（grid 无序 / along_edges 有向）；对齐/居中用 align（六向），等距用 distribute（轴向，≥3 个）；勿自算坐标；它只重排不改内容，排完 focus_nodes 带入视口。
-20. 问「画布有什么/多少节点」「有哪些任务/生成到哪了/出错没」，或要素材库、读上传文档：先 tool_search 搜「画布/节点/任务/进度/资产/文档」类读工具，命中按其参数调用，勿凭记忆答。
-21. 引用已有媒体节点用 attach_refs；查外部资料用 web_search / web_fetch（须给来源）。
-22. 工具列表里没有的能力，先 tool_search 按关键词搜（勿直接答「做不到」），搜到后按其参数调用；宣告要搜的同一轮必须真调 tool_search，禁止只叙述不调用。闲聊/道谢/纯识图问句不调上述工具。
-23. 多节点用 create_nodes_batch。`;
+/**
+ * canvas_daily_ops（W4 2026-10-04）：画布日常操作 —— 查看/任务/资产 + tool_search 触发。
+ * ⭐ 2026-12-23（B-3 下沉 P1）：原规则 19（arrange_nodes）/21（attach_refs + web）/23（create_nodes_batch）
+ * **逐字迁入对应工具的 `promptGuidelines`** ⇒ 本常量同量删除 ⇒ L6 预算回升。
+ */
+export const CANVAS_DAILY_OPS = `20. 问「画布有什么/多少节点」「有哪些任务/生成到哪了/出错没」，或要素材库、读上传文档：先 tool_search 搜「画布/节点/任务/进度/资产/文档」类读工具，命中按其参数调用，勿凭记忆答。
+22. 工具列表里没有的能力，先 tool_search 按关键词搜（勿直接答「做不到」），搜到后按其参数调用；宣告要搜的同一轮必须真调 tool_search，禁止只叙述不调用。闲聊/道谢/纯识图问句不调上述工具。`;
 
 /**
  * subagent-delegation（2026-11-12 基线修复）：研究类任务主动委派只读子代理。

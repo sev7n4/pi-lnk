@@ -127,12 +127,80 @@ for (const file of skillFiles) {
 	for (const n of names) if (hit(n, txt)) (bySkill.get(n) ?? bySkill.set(n, []).get(n)!).push(rel);
 }
 
+/**
+ * ⭐ **第三个点名来源：工具定义里的 `promptGuidelines`**（spec 2026-12-23-prompt-single-truth-design.md §5.3）。
+ *
+ * ## 为什么必须扫它（此前是盲区）
+ *
+ * `renderToolGuidelinesBlock` 取 **`registered` 全集**（`session-manager.ts`）⇒
+ * **延迟集工具的 `promptGuidelines` 也会被渲染进每轮 prompt**，
+ * 且渲染格式带工具名前缀（`- <tool>: <rule>`）⇒ **模型看得见它的名字**。
+ *
+ * 而延迟集工具的 **schema 不下发**（vendor 只发 active 工具的 schema）⇒
+ * 形成「**看得见名字、拿不到 schema**」的形态 ⇒ 模型按名字直调 ⇒
+ * 吃 vendor 硬编码的 `Tool X is unavailable` 且**无恢复路径**（`drive/tools.ts:686`）。
+ *
+ * ⛔ 这与 A1 要防的「延迟即不可达」是**同一个失效模式**，
+ * 但旧版 A1 只扫规则 + skills 两个来源 ⇒ **漏掉工具定义这一路**。
+ *
+ * ## 本仓既有实例（本单实测复现）
+ *
+ * `clone_voice` / `design_voice` / `transcribe` 三者在延迟集，却各带 `promptGuidelines`
+ * ⇒ 每轮 prompt 都会出现 `- clone_voice: …` 而其 schema 不下发。
+ *
+ * ## 判据（两条，缺一不可）
+ *
+ * ① **延迟集工具不得携带 `promptGuidelines`**——渲染格式带工具名前缀
+ *    （`- <tool>: <rule>`）⇒ 它**自己的名字**也会进 prompt，而 schema 不下发
+ *    ⇒ 同样是「看得见名字、拿不到 schema」。
+ * ② **任何工具的 `promptGuidelines` 不得点名延迟集工具**——那是「点名他人」。
+ *
+ * 引导若必须存在，应写进工具自身的 `description`（它随 schema 一起下发
+ * ⇒ 名字与 schema 同步可见，不会出现半可见态）。
+ */
+const byGuideline = new Map<string, string[]>();
+/** 携带 promptGuidelines 的**延迟集**工具（判据①）。 */
+const deferredWithGuidelines: string[] = [];
+for (const file of walk(TOOLS_DIR, [".ts"]).filter((f) => !f.endsWith(".test.ts"))) {
+	const src = readFileSync(file, "utf8");
+	const rel = file.slice(TOOLS_DIR.length + 1);
+	// ⚠️ **必须剥注释**再判：注释里讨论「promptGuidelines」这个词是合法的
+	//（本仓多处注释说明该机制），若不剥会把「讨论」判成「声明」⇒ 假红。
+	const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	// 按「工具块」切分：每个 `name: "x"` 到下一个 `name: "y"` 之前是一块。
+	const nameHits = [...code.matchAll(/name:\s*"([a-z_0-9]+)"/g)];
+	for (let i = 0; i < nameHits.length; i++) {
+		const toolName = nameHits[i][1]!;
+		const start = nameHits[i]!.index;
+		const end = i + 1 < nameHits.length ? nameHits[i + 1]!.index : code.length;
+		const block = code.slice(start, end);
+		const guidelineBlocks = [...block.matchAll(/promptGuidelines:\s*\[([\s\S]*?)\]/g)];
+		if (guidelineBlocks.length === 0) continue;
+		// ① 延迟集工具自带引导 ⇒ 它的名字会经渲染前缀进 prompt，而 schema 不下发。
+		if (!alwaysOn.has(toolName) && registered.has(toolName)) {
+			deferredWithGuidelines.push(`${toolName}（${rel}）`);
+		}
+		for (const g of guidelineBlocks) {
+			for (const n of names) {
+				if (n === toolName) continue; // 工具自己的名字由渲染前缀给出，非「点名他人」
+				if (hit(n, g[1]!)) {
+					(byGuideline.get(n) ?? byGuideline.set(n, []).get(n)!).push(`${rel}（${toolName} 的工具级引导）`);
+				}
+			}
+		}
+	}
+}
+
 /* ---------- 4. 断言 ---------- */
 const deferred = names.filter((n) => !alwaysOn.has(n));
 
 // A1（红线）
 for (const n of deferred) {
-	const where = [...(byRule.get(n) ?? []).map((f) => `规则 ${f}`), ...(bySkill.get(n) ?? []).map((f) => `skill ${f}`)];
+	const where = [
+		...(byRule.get(n) ?? []).map((f) => `规则 ${f}`),
+		...(bySkill.get(n) ?? []).map((f) => `skill ${f}`),
+		...(byGuideline.get(n) ?? []).map((f) => `工具引导 ${f}`),
+	];
 	if (where.length) {
 		fail(
 			`A1 延迟集 ∩ 资产点名 ≠ ∅：\`${n}\` 在延迟集，却被 ${where.join(" / ")} 按名字点名。\n` +
@@ -145,6 +213,19 @@ for (const n of deferred) {
 // A2 幽灵项
 for (const n of alwaysOn) {
 	if (!registered.has(n)) fail(`A2 ALWAYS_ON 里有未注册的工具名 \`${n}\`（已删除或拼错？）。`);
+}
+// A2b（新增，spec 2026-12-23-prompt-single-truth-design.md §5.3）：延迟集工具不得携带 promptGuidelines。
+// ⛔ 延迟集工具的 schema 不下发（vendor 只发 active 工具的 schema），
+// 而 guidelines 渲染格式带工具名前缀（`- <tool>: <rule>`）⇒ 名字进 prompt、schema 不在
+// ⇒ 模型按名字直调 → 吃 vendor "Tool X is unavailable" 且无恢复路径（同一失效模式）。
+// 引导若必须存在 ⇒ 写进工具自身的 `description`（随 schema 一起下发 ⇒ 名字与 schema 同步可见）。
+if (deferredWithGuidelines.length) {
+	fail(
+		`A2b 延迟集工具携带 promptGuidelines：${deferredWithGuidelines.join(", ")}。\n` +
+			`     guidelines 取 registered 全集渲染（带 "- <tool>: " 前缀）⇒ 工具名进每轮 prompt，\n` +
+			`     但延迟集工具的 schema 不下发 ⇒ 「看得见名字、拿不到 schema」⇒ 直调即报 unavailable。\n` +
+			`     修法：把引导并入该工具的 description（随 schema 下发），或把工具移进 ALWAYS_ON_TOOL_NAMES。`,
+	);
 }
 // A3 常驻未注册（防御性，正常恒成立，因为 A2 已覆盖命名空间）
 // A4 回归锁

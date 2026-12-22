@@ -97,6 +97,13 @@ export function createArrangeNodesTools(client?: NestClient): LnkpiTool[] {
 			"只想查看布局用 get_canvas_summary / get_canvas_layout——「看一眼」不要触发重排。" +
 			"【参数】mode 只接受 grid|along_edges|align|distribute；align 必带 align_mode、distribute 必带 axis；" +
 			"写错或缺参会直接报错并列出允许值（不要猜、不要留空）。",
+		// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+		// 原 `canvas_daily_ops` 规则 19 的「工具专属」部分逐字迁入此处。
+		// 该规则段的「排完 focus_nodes 带入视口」属 focus_nodes 纪律，已同步迁入 focus_nodes。
+		// 迁移后 registry 侧同量删除 ⇒ L6 静态段下降（提示词预算回升）。
+		promptGuidelines: [
+			"整理/排版/铺开节点用 arrange_nodes（grid 无序 / along_edges 有向）；对齐/居中用 align（六向），等距用 distribute（轴向，≥3 个）；勿自算坐标；它只重排不改内容。",
+		],
 
 		parameters: Type.Object({
 			node_ids: Type.Array(Type.String(), {

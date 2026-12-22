@@ -34,14 +34,14 @@ entries:
     order: 45
     contentHash: 8715971800d8
   - id: gen_tool_policy
-    version: 1.5.0
+    version: 1.6.0
     order: 50
-    contentHash: 32d6983714d4
+    contentHash: 11b6db483b98
   - id: write_guard
     version: 1.0.0
     order: 60
     contentHash: e0f6673a9974
   - id: canvas_daily_ops
-    version: 1.4.1
+    version: 1.5.0
     order: 46
-    contentHash: 36df4f730890
+    contentHash: 10047762e89d
