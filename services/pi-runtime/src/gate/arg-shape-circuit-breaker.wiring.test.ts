@@ -39,12 +39,44 @@ describe("P2 同参失败熔断接线（tool_end 观测层）", () => {
     const hardIdx = src.indexOf("level === \"hard\"");
     assert.ok(steerIdx > 0, "soft 分级触发 steer");
     assert.ok(hardIdx > 0, "hard 分级触发 hardStop");
-    assert.ok(src.indexOf("this.turnBudgetSteer(entry)") > steerIdx, "soft 分支复用 turnBudgetSteer");
-    assert.ok(src.indexOf("this.turnBudgetHardStop(entry)") > hardIdx, "hard 分支复用 turnBudgetHardStop");
+    assert.ok(src.indexOf("void this.argShapeSteer(entry)") > steerIdx, "soft 用独立 argShapeSteer");
+    assert.ok(src.indexOf("this.argShapeHardStop(entry, tool)") > hardIdx, "hard 用独立 argShapeHardStop");
+  });
+
+  it("arg-shape 中止不污染 turn-budget 语义（独立 reason / 幂等闸 / 指标）", () => {
+    // 独立方法存在
+    assert.match(src, /private async argShapeSteer\(entry: SessionEntry\)/);
+    assert.match(src, /private argShapeHardStop\(entry: SessionEntry, toolName: string\)/);
+    // 独立 reason（不是 turn_budget）
+    assert.match(src, /cancelRun\("arg_shape_failed"\)/);
+    // 独立幂等闸，不碰 turnBudget.settled
+    const hardStopBody = src.slice(
+      src.indexOf("private argShapeHardStop"),
+      src.indexOf("startSweeper()"),
+    );
+    assert.match(hardStopBody, /entry\.argShapeStopped = true/);
+    assert.ok(!hardStopBody.includes("turnBudget.settled"), "arg-shape 硬停不得设 turnBudget.settled");
+    assert.ok(!hardStopBody.includes("observeTurnBudgetExceeded"), "arg-shape 硬停不得递增 turn-budget 指标");
+    // soft 不得复用 turn-budget 文案/指标
+    const steerBody = src.slice(src.indexOf("private async argShapeSteer"), src.indexOf("private argShapeHardStop"));
+    assert.ok(!steerBody.includes("observeTurnBudgetWarned"), "arg-shape soft 不得递增 turn-budget 指标");
+    assert.match(steerBody, /ARG_SHAPE_SOFT_HINT/, "soft 用独立文案常量");
   });
 
   it("run_end 清 breaker + 签名缓存（跨 run 不串）", () => {
     assert.match(src, /entry\.argShapeBreaker\.reset\(/);
     assert.match(src, /entry\.argShapeSignatures\.clear\(\)/);
+  });
+});
+
+import { readFileSync as rfs } from "node:fs";
+const idxSrc = rfs(new URL("../index.ts", import.meta.url), "utf8");
+
+describe("D-6 接线：index.ts after_tool 三分支均追加 camera 留痕", () => {
+  it("import appendCameraShapeTrace 且三个 return 分支都调用（删任一分支 ⇒ 本测试红）", () => {
+    assert.match(idxSrc, /import\s*\{[^}]*appendCameraShapeTrace[^}]*\}\s*from\s*"\.\/tools\/preset-shape-guard\.js"/);
+    const calls = idxSrc.match(/appendCameraShapeTrace\(/g) ?? [];
+    // 1 次 import 里的名字不算调用；实际调用应 ≥3（三个分支各一次）
+    assert.ok(calls.length >= 3, `after_tool 三分支各需一次 appendCameraShapeTrace，实际 ${calls.length} 处`);
   });
 });

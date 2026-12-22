@@ -96,6 +96,7 @@ import {
   argsSignature,
   errorSignature,
 } from "./gate/arg-shape-circuit-breaker.js";
+import { ARG_SHAPE_SOFT_HINT, ARG_SHAPE_HARD_REASON } from "./tools/preset-shape-guard.js";
 import { planGateEnabled } from "./runtime-config.js";
 import type { PendingToolRegistry } from "./pending-registry.js";
 import type { SkillRegistry } from "./skills/registry.js";
@@ -680,6 +681,8 @@ interface SessionEntry {
 	argShapeBreaker: ArgShapeBreaker;
 	/** P2：toolCallId → args 结构签名（tool_start 缓存，tool_end 消费后删除）。 */
 	argShapeSignatures: Map<string, string>;
+	/** P2：本 run 已执行 arg-shape 硬停（独立于 turnBudget.settled，防重复中止）。 */
+	argShapeStopped?: boolean;
 	/** C4：per-entry turn 预算覆盖（子代理=30）。undefined = 用全局 turnBudgetLimit。 */
 	turnBudgetLimit?: number;
 	/**
@@ -1847,6 +1850,8 @@ export class SessionManager {
 				if (harnessType === "run_start") {
 					// C2 turnBudget：开新计数窗口（重置 count/warned/settled，spec §3.1）。
 					turnBudgetRunStart(entry.turnBudget, evt.runId ?? "");
+					// P2：arg-shape 硬停闸按 run 重置（独立于 turnBudget）。
+					entry.argShapeStopped = false;
 					// 回合身份：本 run 内所有事件都戳这个 id（下游据此做「一次 run 一条账」）。
 					entry.currentRunId = evt.runId;
 				}
@@ -1918,10 +1923,11 @@ export class SessionManager {
 							entry.argShapeBreaker.note(tool, combined, evt.runId ?? "");
 							const level = entry.argShapeBreaker.level(tool, combined, evt.runId ?? "");
 							if (level === "soft") {
-								this.metrics?.observeTurnBudgetWarned();
-								void this.turnBudgetSteer(entry);
-							} else if (level === "hard") {
-								this.turnBudgetHardStop(entry);
+								// 独立文案（含正确示例），不复用 turn-budget 的"轮次预算将尽"提示。
+								void this.argShapeSteer(entry);
+							} else if (level === "hard" && !entry.argShapeStopped) {
+								// 独立中止：reason=arg_shape_failed，不碰 turnBudget.settled/指标。
+								this.argShapeHardStop(entry, tool);
 							}
 						}
 					}
@@ -2285,6 +2291,57 @@ export class SessionManager {
 		void this.forceSettleLaneOperation(entry)
 			.then((settled) => {
 				if (settled) entry.prompting = false;
+			})
+			.catch(() => {});
+	}
+
+	/**
+	 * P2 软着陆（spec §5.5）：同参校验失败 2 次 ⇒ 用独立文案（含正确示例）插话。
+	 * ⚠️ 刻意不复用 turnBudgetSteer 的"轮次预算将尽"文案与指标——语义不同。
+	 * fail-soft：steer 失败只告警，不影响事件分发主链路。
+	 */
+	private async argShapeSteer(entry: SessionEntry): Promise<void> {
+		try {
+			const lane = await entry.harness.lane(MAIN_LANE, this.context);
+			const res = await lane.steer(ARG_SHAPE_SOFT_HINT, undefined, this.context);
+			if (!res.ok) {
+				console.warn(
+					`[pi-runtime] arg-shape steer rejected: session=${entry.id}: ${describeQueueError(res.error)}`,
+				);
+			}
+		} catch (err) {
+			console.warn(
+				`[pi-runtime] arg-shape steer failed (fail-soft): session=${entry.id}: ` +
+					`${err instanceof Error ? err.message : String(err)}`,
+			);
+		}
+	}
+
+	/**
+	 * P2 硬停（spec §5.5）：同参校验失败 3 次 ⇒ 中止本轮并要求如实告知用户。
+	 * 复用 cancelRun + forceSettle 的**机械动作**（同 stallWatchdog），但：
+	 * - reason=arg_shape_failed（不是 turn_budget，不污染中止原因分类）；
+	 * - 不碰 turnBudget.settled / observeTurnBudgetExceeded（独立幂等闸 argShapeStopped）；
+	 * - 硬停后由 ARG_SHAPE_HARD_REASON 经 console.warn 留痕供观测（模型侧已由 soft steer 给过示例）。
+	 */
+	private argShapeHardStop(entry: SessionEntry, toolName: string): void {
+		entry.argShapeStopped = true;
+		const cancelRun = entry.cancelRun;
+		entry.cancelRun = undefined;
+		if (cancelRun) {
+			entry.userAborted = true;
+			try {
+				cancelRun("arg_shape_failed");
+			} catch {
+				/* 解不开也要继续走 force-settle */
+			}
+		}
+		console.warn(
+			`[pi-runtime] arg-shape circuit breaker: tool=${toolName} 同参校验失败达上限，中止本轮 session=${entry.id}。${ARG_SHAPE_HARD_REASON}`,
+		);
+		void this.forceSettleLaneOperation(entry)
+			.then((settled) => {
+				if (settled.aborted) entry.prompting = false;
 			})
 			.catch(() => {});
 	}

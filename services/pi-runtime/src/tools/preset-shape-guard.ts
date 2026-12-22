@@ -76,6 +76,17 @@ export const CAMERA_SHAPE_TRACE =
   "正确格式示例：{\"camera\":{\"body\":\"Sony Venice\",\"lens\":\"Cooke S4\",\"focal\":\"35mm\",\"aperture\":\"f/4\"}}。" +
   "后续请直接传嵌套 camera 格式，勿再传顶层四字段。";
 
+/**
+ * P2 熔断文案（spec §5.5）：soft 追加正确示例，hard 要求结束本轮如实告知用户。
+ * 与 turn-budget 的通用"轮次预算将尽"文案刻意分离——语义不同，不共用。
+ */
+export const ARG_SHAPE_SOFT_HINT =
+  "工具参数格式连续出错：请按嵌套格式传 camera，例如 " +
+  '{"camera":{"body":"Sony Venice","lens":"Cooke S4","focal":"35mm","aperture":"f/4"}}' +
+  "。修正后重试，或如实告诉用户当前无法设置模板。";
+export const ARG_SHAPE_HARD_REASON =
+  "工具参数格式连续多次失败，已中止本轮。请结束本轮并把失败原因如实告诉用户，不要反复重试同一错误格式。";
+
 /** after_tool 留痕：仅 preset 工具 + 成功 + 标记在场时追加一条模型可见文本。 */
 export function appendCameraShapeTrace<T extends { type: string }>(
   content: readonly T[],
