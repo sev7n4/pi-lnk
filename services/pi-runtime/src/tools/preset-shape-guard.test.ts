@@ -1,0 +1,74 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeCameraShape,
+  CAMERA_SHAPE_MARK,
+} from "./preset-shape-guard.js";
+
+const FLAT = {
+  node_id: "n1",
+  style: "高级感", color: "冷调", composition: "三分法", rhythm: "缓慢",
+  body: "auto", lens: "auto", focal: "auto", aperture: "auto",
+};
+
+describe("D-1 扁平四字段（生产 102 次形态）聚合为嵌套 camera", () => {
+  it("聚合四字段、从顶层移除、打标记", () => {
+    const r = normalizeCameraShape(FLAT);
+    assert.equal(r.normalized, true);
+    assert.equal(r.marked, true);
+    assert.deepEqual(r.args.camera, { body: "auto", lens: "auto", focal: "auto", aperture: "auto" });
+    for (const k of ["body", "lens", "focal", "aperture"]) assert.ok(!(k in r.args), `${k} 应从顶层移除`);
+    assert.equal(r.args.node_id, "n1");
+    assert.equal(r.args.style, "高级感");
+    assert.equal((r.args as Record<string, unknown>)[CAMERA_SHAPE_MARK], true);
+  });
+});
+
+describe("D-2 已嵌套 camera 幂等", () => {
+  it("原样返回、不打标记", () => {
+    const args = { node_id: "n1", camera: { body: "Sony Venice", lens: "Cooke S4", focal: "35mm", aperture: "f/4" } };
+    const r = normalizeCameraShape(args);
+    assert.equal(r.normalized, false);
+    assert.equal(r.marked, false);
+    assert.deepEqual(r.args, args);
+  });
+});
+
+describe("D-3 顶层与 camera 共存：显式优先 + 补缺", () => {
+  it("显式 camera 的子键不被顶层覆盖，缺失子键被补", () => {
+    const r = normalizeCameraShape({
+      node_id: "n1",
+      camera: { body: "Sony Venice", lens: "Cooke S4" },
+      focal: "50mm", aperture: "f/2",
+    });
+    assert.equal(r.normalized, true);
+    assert.deepEqual(r.args.camera, { body: "Sony Venice", lens: "Cooke S4", focal: "50mm", aperture: "f/2" });
+  });
+});
+
+describe("D-4/D-8 content/body 不被误归一、其他工具零外溢", () => {
+  it("set_node_text 形态的 content 不被改名", () => {
+    const args = { node_id: "n1", content: "正文" };
+    const r = normalizeCameraShape(args);
+    assert.equal(r.normalized, false);
+    assert.equal(r.args.content, "正文");
+    assert.ok(!("body" in (r.args as Record<string, unknown>)));
+  });
+  it("只有单个 body 也聚合（R-C2 至少一个字段）", () => {
+    const r = normalizeCameraShape({ node_id: "n1", body: "only" });
+    assert.equal(r.normalized, true);
+    assert.deepEqual(r.args.camera, { body: "only" });
+  });
+});
+
+describe("D-5 缺必填子键仍交给 schema 拒绝（归一函数不补默认值）", () => {
+  it("只补已有字段，不伪造缺失字段", () => {
+    const r = normalizeCameraShape({ node_id: "n1", body: "auto" });
+    assert.ok(!("lens" in (r.args.camera as Record<string, unknown>)));
+  });
+  it("非对象入参原样返回", () => {
+    const r = normalizeCameraShape("not an object");
+    assert.equal(r.normalized, false);
+    assert.deepEqual(r.args, {});
+  });
+});
