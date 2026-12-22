@@ -91,6 +91,11 @@ import {
 	turnBudgetRunStart,
 	type TurnBudgetState,
 } from "./gate/turn-budget.js";
+import {
+  ArgShapeBreaker,
+  argsSignature,
+  errorSignature,
+} from "./gate/arg-shape-circuit-breaker.js";
 import { planGateEnabled } from "./runtime-config.js";
 import type { PendingToolRegistry } from "./pending-registry.js";
 import type { SkillRegistry } from "./skills/registry.js";
@@ -671,6 +676,10 @@ interface SessionEntry {
 	stallSettled?: boolean;
 	/** C2 turnBudget per-run 状态（run_start/turn_start/run_end 事件维护；纯内存，重启即失）。 */
 	turnBudget: TurnBudgetState;
+	/** P2：同参校验失败熔断器（tool_end 观测层驱动；复用 turn-budget 硬停通道）。 */
+	argShapeBreaker: ArgShapeBreaker;
+	/** P2：toolCallId → args 结构签名（tool_start 缓存，tool_end 消费后删除）。 */
+	argShapeSignatures: Map<string, string>;
 	/** C4：per-entry turn 预算覆盖（子代理=30）。undefined = 用全局 turnBudgetLimit。 */
 	turnBudgetLimit?: number;
 	/**
@@ -1441,6 +1450,8 @@ export class SessionManager {
 			droppedFromSeq: 0,
 			activityStep: 0,
 			turnBudget: createTurnBudgetState(),
+			argShapeBreaker: new ArgShapeBreaker(),
+			argShapeSignatures: new Map(),
 			turnBudgetLimit: opts.turnBudgetLimit,
 			// ⚠️ base 必须回落到构造时的 systemPromptDefault：`POST /sessions` 的 systemPrompt 是可选
 			// 字段（app.ts:113），传空串 / 不传时这里**不能**退化成「没有 base prompt」——
@@ -1845,6 +1856,9 @@ export class SessionManager {
 					this.observeLlmRunOutcome(entry, evt);
 					// C2 turnBudget：关计数窗口（下一 run 的 run_start 会重置，此处保底）。
 					turnBudgetRunEnd(entry.turnBudget);
+					// P2：run 结束清同参失败计数 + 签名缓存（跨 run 不串）。
+					entry.argShapeBreaker.reset(entry.currentRunId ?? "");
+					entry.argShapeSignatures.clear();
 					// run 已结束 ⇒ 之后到达的事件（如收尾后的 compaction）不该再挂这个身份，
 					// 否则下游会把它们并进刚结束的那一轮账里。
 					entry.currentRunId = undefined;
@@ -1855,6 +1869,10 @@ export class SessionManager {
 						// （各工具内部自埋会与这里双计，故已全部删除）。
 					if (metrics && evt.toolCallId) {
 						metrics.toolMetrics().observeStart({ toolCallId: evt.toolCallId });
+					}
+					// P2：缓存 args 结构签名（只键名+嵌套层级，不含值）——tool_end 消费。
+					if (evt.toolCallId) {
+						entry.argShapeSignatures.set(evt.toolCallId, argsSignature(evt.args));
 					}
 					// 图形化表达观测（D1）：工具名 + 参数名 + 校验过的 view。
 					// 参数**值**不进 —— 只传名字（见 `tool-args.ts` 的安全判据）。
@@ -1886,6 +1904,26 @@ export class SessionManager {
 						channel: entry.identity.provider,
 						model: entry.identity.model,
 					});
+					}
+					// P2：同参校验失败熔断（独立于 metrics 开关——止损不是观测特性）。
+					// 校验失败只发 tool_end（不触发 before/after_tool hook），故信号在此取。
+					if (harnessType === "tool_end" && evt.toolCallId) {
+						const sig = entry.argShapeSignatures.get(evt.toolCallId) ?? "";
+						entry.argShapeSignatures.delete(evt.toolCallId);
+						const resultText = extractResultText(evt.result);
+						const errSig = errorSignature(resultText);
+						if (errSig && evt.isError === true && sig) {
+							const tool = evt.toolName ?? "unknown";
+							const combined = `${errSig}|${sig}`;
+							entry.argShapeBreaker.note(tool, combined, evt.runId ?? "");
+							const level = entry.argShapeBreaker.level(tool, combined, evt.runId ?? "");
+							if (level === "soft") {
+								this.metrics?.observeTurnBudgetWarned();
+								void this.turnBudgetSteer(entry);
+							} else if (level === "hard") {
+								this.turnBudgetHardStop(entry);
+							}
+						}
 					}
 					if (harnessType === "turn_start") {
 					entry.activityStep = 0;
