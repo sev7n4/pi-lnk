@@ -305,7 +305,11 @@ export function createVoiceStudioMcpTools(
 				'Params: url = uploads audio reference (sidebar A{n} row url= field or canvas audio node url); name = display name. ' +
 				"Returns profile_id — pass it as run_audio_generation's voice param to speak with the cloned voice. " +
 				"COMPLIANCE: only audio the user uploaded to this canvas (uploads reference); external URLs are refused; " +
-				"the user must own the voice rights. VS-side failures (duplicate name, audio too short, quality gate) surface as explicit errors — relay them, never silently fall back.",
+				"the user must own the voice rights. VS-side failures (duplicate name, audio too short, quality gate) surface as explicit errors — relay them, never silently fall back. " +
+				// ⭐ 引导并入 description（spec 2026-12-23-prompt-single-truth-design.md §5.3 / A2b）：
+				// 本工具在**延迟集** ⇒ schema 不下发 ⇒ 它的工具级引导会让名字进 prompt
+				// 而 schema 不在（看得到、调不到）。description 随 schema 一起下发 ⇒ 名字与 schema 同步可见。
+				"After cloning, register the returned voice id in the node params / character bible and reuse the same id for the same role across the whole story.",
 			parameters: Type.Object({
 				url: Type.String({
 					description:
@@ -324,11 +328,6 @@ export function createVoiceStudioMcpTools(
 					Type.String({ description: "参考音频语言（ISO 代码或 Auto，默认 Auto）" }),
 				),
 			}),
-			promptGuidelines: [
-				"仅当用户明确要求克隆音色且素材是用户自己上传的音频时使用；外部 URL / 他人声音素材一律拒绝并说明合规边界。",
-				"克隆成功后把返回的音色 id 登记进节点参数/角色 bible，同角色全剧复用同一音色 id。",
-				"引擎报错（重名/音频过短/质检不过）时如实转达，不静默换云端音色冒充克隆结果。",
-			],
 			execute: async (_id, p: { url: string; name: string; ref_text?: string; instruct?: string; language?: string }, _u, tc: LnkpiToolContext) => {
 				const url = (p?.url ?? "").trim();
 				const name = (p?.name ?? "").trim();
@@ -387,7 +386,10 @@ export function createVoiceStudioMcpTools(
 				"Design a brand-new voice profile from a free-text description (gender / age / pitch / style / accents, " +
 				"Chinese dialects supported: e.g. sichuan, dongbei). Params: name = display name; description = trait words. " +
 				"Returns profile_id for run_audio_generation's voice param. Descriptions that map to no supported trait are " +
-				"refused with the unmatched words — relay them and ask the user to rephrase instead of guessing.",
+				"refused with the unmatched words — relay them and ask the user to rephrase instead of guessing. " +
+				// ⭐ 引导并入 description（spec 2026-12-23-prompt-single-truth-design.md §5.3 / A2b）：
+				// 本工具在延迟集 ⇒ schema 不下发 ⇒ 工具级引导会让名字进 prompt 而 schema 不在。
+				"After designing, register the returned voice id in the character bible and reuse the same id for the same role across the whole story.",
 			parameters: Type.Object({
 				name: Type.String({ description: '音色显示名（如「毒舌老板娘」）。落库名自动加 lnk-<用户>- 前缀。' }),
 				description: Type.String({
@@ -396,10 +398,6 @@ export function createVoiceStudioMcpTools(
 				}),
 				language: Type.Optional(Type.String({ description: "音色语言（ISO 代码或 Auto，默认 Auto）" })),
 			}),
-			promptGuidelines: [
-				"描述映射不到任何设计属性（unmatched 非空且报错）时，把 unmatched 词如实转达并请用户改描述，不要编造音色。",
-				"设计成功后把音色 id 登记进角色 bible，同角色全剧复用。",
-			],
 			execute: async (_id, p: { name: string; description: string; language?: string }, _u, tc: LnkpiToolContext) => {
 				const name = (p?.name ?? "").trim();
 				const description = (p?.description ?? "").trim();
@@ -453,7 +451,10 @@ export function createVoiceStudioMcpTools(
 			description:
 				"Transcribe an audio file to text (QC read-back, subtitles, dictation). Params: node_id (canvas audio node) " +
 				"OR url (uploads audio reference), exactly one; language optional (omit for auto-detect). " +
-				"Returns { text, language, duration }. Use it to QC generated audio against the script (逐字保真核对).",
+				"Returns { text, language, duration }. Use it to QC generated audio against the script (逐字保真核对). " +
+				// ⭐ 引导并入 description（spec 2026-12-23-prompt-single-truth-design.md §5.3 / A2b）：
+				// 本工具在延迟集 ⇒ schema 不下发 ⇒ 工具级引导会让名字进 prompt 而 schema 不在。
+				"Long audio may take a while to transcribe — that is normal. The target node must be an audio node (it has a produced url).",
 			parameters: Type.Object({
 				node_id: Type.Optional(
 					Type.String({ description: "画布音频节点 id（与本工具的 url 二选一）" }),
@@ -463,10 +464,6 @@ export function createVoiceStudioMcpTools(
 				),
 				language: Type.Optional(Type.String({ description: "语言提示（ISO 代码，缺省自动检测）" })),
 			}),
-			promptGuidelines: [
-				"生成配音后可转写回读做 QC（台词逐字保真核对），长音频转写耗时较长属正常。",
-				"node_id 与 url 必须二选一；节点须是 audio 节点（有产物 url）。",
-			],
 			execute: async (
 				_id,
 				p: { node_id?: string; url?: string; language?: string },

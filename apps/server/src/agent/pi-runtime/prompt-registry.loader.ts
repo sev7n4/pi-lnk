@@ -259,6 +259,45 @@ export function renderStatic(snapshot: PromptRegistrySnapshot, groups: readonly 
     .join("\n");
 }
 
+/**
+ * ⭐ **静态段装配的唯一入口**（spec 2026-12-23-prompt-single-truth-design.md §4.2 / P2）。
+ *
+ * ## 为什么要有这个函数
+ *
+ * 此前生产（`PiPromptAssembler.assembleStatic`）与 eval（`loadStaticPromptForEval`）
+ * **各写一份装配逻辑**：eval 虽然 import 了本 loader，但**在共享函数之外**又追加了
+ * 自己的 `PLAN_CONVENTION_TAIL` 副本 ⇒ 两份必然漂移。
+ * 实证漂移已发生：生产于 C1 删除了 ⟦plan⟧/⟦task-done⟧ 教学段
+ * （`apps/server/src/agent/agent.service.ts`），eval 仍在注入 ⇒
+ * **eval 测的是一个生产中不存在的 prompt**，且该漂移无任何机制发现。
+ *
+ * ⇒ 本函数把「读盘 → 过滤 → 渲染 → 降级」收敛为**一处**，
+ * 生产与 eval 都调它 ⇒ 结构上不可能再漂移。
+ *
+ * ## 语义
+ *
+ * - **降级**：读盘失败 ⇒ 用内嵌常量（`renderStaticFallback`）⇒ 与生产的
+ *   `assembleStatic` 行为**逐字一致**（生产同样在 degraded 时走 fallback）。
+ * - **不追加任何尾部**：尾部（skills index / `<tool_guidelines>` / 动态段）由
+ *   pi-runtime 每轮装配，**不属于静态段** ⇒ 本函数刻意不碰。
+ *
+ * @param root registry 根目录（生产走 `resolveRegistryRoot()`；eval 可显式传）。
+ * @param groups 规则组（生产 `["core","writeTools","genTools"]`）。
+ */
+export function assembleStaticSegment(
+  root: string,
+  groups: readonly string[],
+): { text: string; degraded: boolean; registryVersion: string; registryHash: string } {
+  const snapshot = loadRegistry(root);
+  const text = snapshot.degraded ? renderStaticFallback(groups) : renderStatic(snapshot, groups);
+  return {
+    text,
+    degraded: snapshot.degraded,
+    registryVersion: snapshot.registryVersion,
+    registryHash: snapshot.registryHash,
+  };
+}
+
 /** fallback 路径：直接用内嵌常量出静态段（容器读不到目录时的退路）。 */
 export function renderStaticFallback(groups: readonly string[]): string {
   const coreOn = groups.includes("core");

@@ -45,6 +45,9 @@ export function createUiCommandTools(): LnkpiTool[] {
 			name: "focus_nodes",
 			label: "定位到多个节点",
 			description: "Pan/zoom the canvas viewport to multiple nodes (UI command)",
+			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+			// 原 `canvas_daily_ops` 规则 19 的尾句逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
+			promptGuidelines: ["排完节点用 focus_nodes 带入视口。"],
 			parameters: Type.Object({ node_ids: Type.Array(Type.String(), { description: "Canvas node ids" }) }),
 			execute: async (_id, p: { node_ids: string[] }) => {
 				return uiResult([{ type: "focus_nodes", nodeIds: p.node_ids }]);

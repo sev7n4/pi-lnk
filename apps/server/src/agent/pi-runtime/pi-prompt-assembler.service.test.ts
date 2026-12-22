@@ -5,6 +5,7 @@ import {
 	promptHash,
 } from "./pi-prompt-assembler.service";
 import {
+	assembleStaticSegment,
 	loadRegistry,
 	renderStatic,
 	renderStaticFallback,
@@ -83,7 +84,15 @@ describe("PiPromptAssembler 静态段（assembleStatic：规则组文本，会�
 		// ⭐ W4（2026-10-04）：画布日常操作规则必须进 writeTools 组
 		// —— L1 实测 `tool-discovery-001`（话术「把 30 个节点按左右关系重新排一下」
 		// 期望 arrange_nodes，实际只调 get_canvas_summary/layout）的根因就是它缺位。
-		expect(prompt.includes("arrange_nodes")).toBe(true);
+		//
+		// ⚠️ 2026-12-23（B-3 下沉 P1）：规则 19 的「工具专属」段**已逐字迁入
+		// `arrange_nodes` 工具的 promptGuidelines** ⇒ **Nest 静态段**不再含该工具名，
+		// 但模型仍看得到（pi-runtime 每轮把 `<tool_guidelines>` 段追加到 systemPrompt）。
+		// ⇒ 本断言改为校验「**下沉后的纪律仍在整个 prompt 里**」：
+		// 静态段无它（预算已回收），工具引导里有它（行为未丢）。
+		// ⭐ 等量置换的逐字对账见 services/pi-runtime/src/tools/prompt-downshift.test.ts。
+		expect(prompt.includes("arrange_nodes")).toBe(false);
+		expect(prompt.includes("tool_search 搜「画布/节点/任务/进度/资产/文档」")).toBe(true);
 		// ⭐ 2026-10-06 减点名第一批：规则 20/21 改写为能力描述 + tool_search 指引，
 		// 读类诊断工具名不再出现在下发静态段（对应 tiering.ts 的下沉）。
 		expect(prompt.includes("tool_search 搜「画布/节点/任务/进度/资产/文档」")).toBe(true);
@@ -201,11 +210,15 @@ describe("genTools 规则组（B-5 生成闭环）", () => {
 		expect(prompt.includes("11. run_image/video/text/audio_generation")).toBe(true);
 		expect(prompt.includes("12. run_* 返回 timeout")).toBe(true);
 		expect(prompt.includes("fallback_pending")).toBe(true);
-		expect(prompt.includes("cancel_generation")).toBe(true);
+		// ⚠️ 2026-12-23（B-3 下沉 P1）：规则 13（cancel_generation）**已逐字迁入该工具的
+		// promptGuidelines** ⇒ Nest 静态段不再含该工具名；模型仍看得到（pi-runtime 的
+		// `<tool_guidelines>` 段）。等量置换对账见 tools/prompt-downshift.test.ts。
+		expect(prompt.includes("cancel_generation")).toBe(false);
 		// 音频三分类（2026-10-07）：规则 23 随 genTools 注入，按 kind 描述三类能力
-		expect(prompt.includes("23. run_audio_generation 按 kind 分三类")).toBe(true);
-		expect(prompt.includes("design 多角色台词+音效")).toBe(true);
-		expect(prompt.includes("music 配乐/BGM")).toBe(true);
+		// ⚠️ 同上：规则 23 已下沉到 `run_audio_generation` 的 promptGuidelines ⇒ 静态段不再含它。
+		expect(prompt.includes("23. run_audio_generation 按 kind 分三类")).toBe(false);
+		expect(prompt.includes("design 多角色台词+音效")).toBe(false);
+		expect(prompt.includes("music 配乐/BGM")).toBe(false);
 		// 旧文案「只做配音/朗读，不做 BGM/音效/配乐」必须已消失（能力已统一，不得残留否定声明）
 		expect(prompt.includes("不做 BGM/音效/配乐")).toBe(false);
 		// 规则 4/5（writeTools）与第 10 条守卫（writeTools 已启用 → 退出）不受影响
@@ -509,12 +522,39 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 	// 全组合 3085→3111（余量 115→89）；todoTools 组合 3171→3197 逼近硬线，故正文压到 25 字符，
 	// 其余信号词（核对/联网查资料）移至 spawn_subagent description（L1，不占 prompt-registry 预算）。
 	const BASELINE: Record<string, number> = {
-		// 2026-12-01 根治 D5：规则 14 消歧改写（+21），四组合各 +21；全组合余量 3200−3198=2
+		// 2026-12-23（B-3 下沉 P1，spec 2026-12-23-prompt-single-truth-design.md §4.1）：
+		// 工具专属条文逐字下沉到工具的 promptGuidelines（不占 L6）：
+		//   canvas_daily_ops 19/21/23、gen_tool_policy 13/23
+		// ⇒ core 不变（773）；writeTools −225（2807→2582）；genTools −201（1164→963）；
+		//   全组合 3198→2772 ⇒ **余量 2 → 428**（死锁解除：加新能力不必先删旧规则）。
+		// ⚠️ 等量置换的逐字对账见 services/pi-runtime/src/tools/prompt-downshift.test.ts。
 		core: 773,
-		"core+writeTools": 2807,
-		"core+genTools": 1164,
-		"core+writeTools+genTools": 3198,
+		"core+writeTools": 2582,
+		"core+genTools": 963,
+		"core+writeTools+genTools": 2772,
 	};
+
+	/**
+	 * ⭐ **生产服务路径 ≡ 共享装配入口**（spec 2026-12-23-prompt-single-truth-design.md §4.2 / J2 的生产侧）。
+	 *
+	 * ## 为什么这条**不**是同义反复
+	 *
+	 * eval 侧的 J2（`services/pi-runtime/src/eval/registry.parity.test.ts`）断言
+	 * 「eval 装配结果 == 生产 `assembleStaticSegment` 的结果」——**若生产服务
+	 * 在共享函数之外又做了任何加工**（追加头部、截断、替换），那条断言**仍会绿**
+	 * （因为它只比对共享函数的直出结果）。
+	 *
+	 * ⇒ 本条从**生产服务的真实出口**（`PiPromptAssembler.assembleStatic`）取数，
+	 * 与共享函数的直出结果比对 ⇒ 生产侧一旦偏离共享入口，本条立即红。
+	 */
+	it("生产服务 assembleStatic 的输出 ≡ 共享装配入口 assembleStaticSegment（生产侧无二次加工）", async () => {
+		const asm = makeAssembler({ nodes: [] });
+		for (const groups of [["core"], ["core", "writeTools"], ["core", "genTools"], ["core", "writeTools", "genTools"]] as const) {
+			const viaService = await asm.assembleStatic({ ruleGroups: groups as never });
+			const viaShared = assembleStaticSegment(resolveRegistryRoot(), groups as never).text;
+			expect(viaService).toBe(viaShared);
+		}
+	});
 
 	it("长度基线锁：四组合静态段长度与预算余量（规则正文改动 ⇒ 红灯）", () => {
 		for (const [name, groups] of Object.entries(GROUPS)) {
@@ -549,7 +589,11 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 		// 全组合 3111→3177（余量 89→23）；短句已压到不撞 3200 硬线。
 		// **本断言不做"余量必须为正"的门禁**——那是 `prompt-lint` 的 L6 职责，
 		// 且抬预算属人工决策；这里只如实锁住实测值，避免文档/基线与实跑漂移。
-		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(2);
+		//
+		// ⚠️ 2026-12-23（B-3 下沉 P1）：余量 2 → **428**。此前余量仅 2 字符 ⇒
+		// 「加任何一条新规则都必须先删一条旧规则」——能力上限被预算锁死。
+		// 本单把工具专属条文下沉到工具定义（不占 L6）⇒ 余量 428。
+		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(428);
 	});
 
 	// ── case 1：no_gen_claim.gen / .nogen 互斥（§8.1 表格 #1）──────────────

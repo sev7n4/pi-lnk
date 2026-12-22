@@ -186,6 +186,11 @@ export function createGenerationTools(
 			description:
 				"Run audio generation for a canvas media node using node audio params. Requires pending confirmation. `kind` selects the audio sub-type: voice (default, TTS 配音) | design (综合音频：多角色台词+音效+氛围) | music (音乐/BGM). Sub-type-specific params may be passed inline and take precedence over node params: voice uses voice/emotion; design uses roles/scripts/instruction; music uses caption/lyrics/instrumental. Pick the kind that matches the request instead of defaulting to voice; if the requested kind's model is unavailable the tool returns an explicit error — report it, do not silently fall back." +
 				PRESENTATION_DISCIPLINE,
+			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+			// 原 `gen_tool_policy` 规则 23 逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
+			promptGuidelines: [
+				"run_audio_generation 按 kind 分三类：voice 配音朗读、design 多角色台词+音效、music 配乐/BGM；选错分类或无该分类模型时如实说明，禁冒充。",
+			],
 			parameters: Type.Object({
 				node_id: Type.String({
 					description: "Media node id to generate for (from canvas summary, not title text)",
@@ -273,6 +278,11 @@ export function createGenerationTools(
 			label: "取消生成",
 			description:
 				"Cancel an in-progress generation by generation_record_id or node_id (at least one; resolve node_id from canvas summary, not title text). Only generating records can be cancelled.",
+			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+			// 原 `gen_tool_policy` 规则 13 逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
+			promptGuidelines: [
+				"用户要取消：调用 cancel_generation（优先 generation_record_id，否则 node_id 取画布摘要），如实转述；仅 generating 可取消，其余如实说明。",
+			],
 			parameters: Type.Object({
 				generation_record_id: Type.Optional(Type.String({ description: "GenerationRecord id" })),
 				node_id: Type.Optional(Type.String({ description: "Canvas node id" })),

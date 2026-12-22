@@ -143,6 +143,9 @@ export function buildWebTools(deps: { fetchImpl?: typeof fetch; now?: () => numb
 			summary: "Search the web, returns LLM-ready title/url/content blocks.",
 			description:
 				"Search the web via Tavily. Returns up to max_results entries with title, url and a cleaned content excerpt. Use before web_fetch to discover sources.",
+			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
+			// 原 `canvas_daily_ops` 规则 21 后半句逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
+			promptGuidelines: ["查外部资料用 web_search / web_fetch（须给来源）。"],
 			parameters: Type.Object({
 				query: Type.String({ description: "search query" }),
 				max_results: Type.Optional(Type.Number({ description: "1-10, default 5" })),

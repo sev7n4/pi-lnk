@@ -51,7 +51,7 @@ import {
 	type IdentityObservation,
 	type PlanSnapshot,
 } from "./golden-cases.js";
-import { loadStaticPromptForEval, PLAN_CONVENTION_TAIL, type StaticPromptResult } from "./registry.js";
+import { loadStaticPromptForEval, type StaticPromptResult } from "./registry.js";
 import type { EvalTranscript } from "./transcript.js";
 
 /**
@@ -559,21 +559,24 @@ export async function runL1(options: L1RunOptions): Promise<RunSummary> {
 	const results: CaseResult[] = [];
 
 	// ⭐ 方案 A：用**真实规则集**装配静态段。给显式 staticPrompt 才用之，
-	// 否则现装（读prompt-registry + renderStatic，见 registry.ts）。
+	// 否则现装（读prompt-registry + 生产的共享装配入口，见 registry.ts）。
 	// 装配失败**直接抛**不降级：拿不到规则集就跑出来的行为数据
 	// 对应的是「不知道是哪个 prompt」⇒ 不该产出 baseline。
 	// 只装一次，两个用途（给 driver 的 prompt + 报告里的元信息）。
 	// ⚠️ 显式给了 staticPrompt 就**不装** registry：装配要读磁盘 + import 生产 loader，
 	// 那是「跑真实回归」才需要的；测试传prompt 是为了**隔离**这两件事。
-	const registryInfo = options.staticPrompt
-		? undefined
-		: await loadStaticPromptForEval({ extraTail: PLAN_CONVENTION_TAIL });
+	// ⭐ P2 后**不再传任何尾部**：此前本行传 `extraTail: PLAN_CONVENTION_TAIL`
+	// （生产已于 C1 删除该教学段 ⇒ eval 测的是生产不存在的 prompt）⇒ 现已消除。
+	const registryInfo = options.staticPrompt ? undefined : await loadStaticPromptForEval();
 	const staticPrompt = options.staticPrompt ?? registryInfo!.prompt;
-	// ⚠️ 覆盖盲区：方案 A 绕过了 Nest 的 PiPromptAssembler。
+	// ⚠️ 覆盖盲区：方案 A 绕过了 Nest 的 PiPromptAssembler 的**动态段**部分。
 	// 这句会进baseline 报告 —— 不写的话会有人拿「A 跑通了」论证装配层没问题。
+	// ⭐ P2 后**静态段**已与生产同源（同一 `assembleStaticSegment` 函数），
+	// 剩余盲区只有动态段（画布快照 / 侧栏素材 / skills index / `<tool_guidelines>`）。
 	const coverageNote =
-		"方案 A 直调 loadRegistry+renderStatic，**未覆盖 Nest 装配层**" +
-		"（动态段拼装 / STATIC_BUDGET 截断 / 静态段-动态段分工）。补齐需方案 B（runner 经 Nest 跑）。";
+		"方案 A 的**静态段与生产同源**（P2：共用 `assembleStaticSegment`，逐字节相等）；" +
+		"**未覆盖 Nest 动态段**（画布快照 / 侧栏素材 / skills index / `<tool_guidelines>` 段）。" +
+		"补齐需方案 B（runner 经 Nest 跑）。";
 
 	for (const [i, testCase] of cases.entries()) {
 		const started = Date.now();
