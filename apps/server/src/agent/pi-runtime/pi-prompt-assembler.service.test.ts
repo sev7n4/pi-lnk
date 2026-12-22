@@ -5,6 +5,7 @@ import {
 	promptHash,
 } from "./pi-prompt-assembler.service";
 import {
+	assembleStaticSegment,
 	loadRegistry,
 	renderStatic,
 	renderStaticFallback,
@@ -532,6 +533,28 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 		"core+genTools": 963,
 		"core+writeTools+genTools": 2772,
 	};
+
+	/**
+	 * ⭐ **生产服务路径 ≡ 共享装配入口**（spec 2026-12-23-prompt-single-truth-design.md §4.2 / J2 的生产侧）。
+	 *
+	 * ## 为什么这条**不**是同义反复
+	 *
+	 * eval 侧的 J2（`services/pi-runtime/src/eval/registry.parity.test.ts`）断言
+	 * 「eval 装配结果 == 生产 `assembleStaticSegment` 的结果」——**若生产服务
+	 * 在共享函数之外又做了任何加工**（追加头部、截断、替换），那条断言**仍会绿**
+	 * （因为它只比对共享函数的直出结果）。
+	 *
+	 * ⇒ 本条从**生产服务的真实出口**（`PiPromptAssembler.assembleStatic`）取数，
+	 * 与共享函数的直出结果比对 ⇒ 生产侧一旦偏离共享入口，本条立即红。
+	 */
+	it("生产服务 assembleStatic 的输出 ≡ 共享装配入口 assembleStaticSegment（生产侧无二次加工）", async () => {
+		const asm = makeAssembler({ nodes: [] });
+		for (const groups of [["core"], ["core", "writeTools"], ["core", "genTools"], ["core", "writeTools", "genTools"]] as const) {
+			const viaService = await asm.assembleStatic({ ruleGroups: groups as never });
+			const viaShared = assembleStaticSegment(resolveRegistryRoot(), groups as never).text;
+			expect(viaService).toBe(viaShared);
+		}
+	});
 
 	it("长度基线锁：四组合静态段长度与预算余量（规则正文改动 ⇒ 红灯）", () => {
 		for (const [name, groups] of Object.entries(GROUPS)) {
