@@ -37,6 +37,7 @@ import { registerResultSignalListener } from "./result-signal-wiring.js";
 import { governImagePayload } from "./payload-images.js";
 import { readRecord, readStringField, readBooleanField } from "./hook-contract.js";
 import { appendVideoContract } from "./tools/video-prompt-contract.js";
+import { appendCameraShapeTrace } from "./tools/preset-shape-guard.js";
 import {
 	DEFAULT_TOOL_RESULT_MAX_CHARS,
 	capToolResult,
@@ -247,15 +248,18 @@ const manager = new SessionManager(
 			// （纠偏不是治理特性，关治理不关纠偏）。无需纠偏时保持逐字节旧行为（return undefined）。
 			if (hookCfg.toolResultBudget === false) {
 				const patched = appendVideoContract(event.content, event.toolName, event.isError, event.args);
-				return patched.length === event.content.length ? undefined : { content: patched };
+				const traced = appendCameraShapeTrace(patched, event.toolName, event.isError, event.args);
+				return traced.length === event.content.length ? undefined : { content: traced };
 			}
 			const capped = capToolResult(event.content, hookCfg.toolResultMaxChars ?? DEFAULT_TOOL_RESULT_MAX_CHARS);
 			if (!capped.trimmed) {
 				const patched = appendVideoContract(event.content, event.toolName, event.isError, event.args);
-				return patched.length === event.content.length ? undefined : { content: patched };
+				const traced = appendCameraShapeTrace(patched, event.toolName, event.isError, event.args);
+				return traced.length === event.content.length ? undefined : { content: traced };
 			}
 			metrics.observeToolResultTrim(event.toolName);
-			return { content: appendVideoContract(capped.content, event.toolName, event.isError, event.args) };
+			const patched = appendVideoContract(capped.content, event.toolName, event.isError, event.args);
+			return { content: appendCameraShapeTrace(patched, event.toolName, event.isError, event.args) };
 			});
 			// P1 信号 listener（spec 2026-10-12-tool-details-contract-design.md §4/§6）：
 			// ⭐ 必须注册在上方合并 after_tool listener 之后——HookMap 多 listener 链式 replace

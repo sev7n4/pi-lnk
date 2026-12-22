@@ -16,6 +16,7 @@ import type { NodeStatusData } from "../session-manager.js";
 import type { PendingToolRegistry } from "../pending-registry.js";
 import { NestToolError } from "./nest-client.js";
 import { assertTextNodeFormat, TEXT_NODE_FORMATS } from "./text-format.js";
+import { normalizeCameraShape } from "./preset-shape-guard.js";
 import {
 	detectCrossToolMisroute,
 	misrouteMessage,
@@ -397,6 +398,9 @@ export function createCanvasWriteTools(
 			name: "set_video_prompt_preset",
 			label: "设置视频提示词模板",
 			executionMode: "sequential",
+			// camera 形态归一（spec 2026-12-22）：模型常把 camera 写成扁平四字段，
+			// prepareArguments 在校验前聚合为嵌套对象，零改 vendor 校验器。
+			prepareArguments: (args: unknown) => normalizeCameraShape(args).args,
 			description:
 				"Select professional prompt presets for a video node before propose_generation. " +
 				"Call list_video_prompt_presets first; pass each value EXACTLY as listed there (do not invent labels or ids). " +
