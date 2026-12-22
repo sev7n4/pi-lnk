@@ -72,3 +72,34 @@ describe("D-5 缺必填子键仍交给 schema 拒绝（归一函数不补默认�
     assert.deepEqual(r.args, {});
   });
 });
+
+import { appendCameraShapeTrace } from "./preset-shape-guard.js";
+
+describe("D-6 归一发生时 after_tool 追加模型可见留痕", () => {
+  const base = [{ type: "text" as const, text: '{"ok":true}' }];
+  it("set_video_prompt_preset 成功 + 标记在场 ⇒ 追加提示", () => {
+    const out = appendCameraShapeTrace(base, "set_video_prompt_preset", false, { [CAMERA_SHAPE_MARK]: true });
+    assert.equal(out.length, base.length + 1);
+    assert.match(out[out.length - 1].text, /camera 参数已由平台自动归一为嵌套对象/);
+  });
+  it("其他工具 / isError / 无标记 ⇒ 内容不变（零外溢）", () => {
+    assert.deepEqual(appendCameraShapeTrace(base, "upsert_media_node", false, { [CAMERA_SHAPE_MARK]: true }), base);
+    assert.deepEqual(appendCameraShapeTrace(base, "set_video_prompt_preset", true, { [CAMERA_SHAPE_MARK]: true }), base);
+    assert.deepEqual(appendCameraShapeTrace(base, "set_video_prompt_preset", false, {}), base);
+  });
+});
+
+import { createCanvasWriteTools } from "./canvas-write.js";
+import type { NestClient } from "./nest-client.js";
+
+describe("D-1 接线：真实 preset 工具的 prepareArguments 归一扁平入参", () => {
+  it("经过真实工具定义（含 prepareArguments）后 camera 是嵌套对象", () => {
+    const tools = createCanvasWriteTools({ post: async () => ({}) } as never as NestClient);
+    const tool = tools.find((t) => t.name === "set_video_prompt_preset");
+    assert.ok(tool, "preset 工具应注册");
+    const prepared = (tool as unknown as { prepareArguments: (a: unknown) => unknown }).prepareArguments(FLAT);
+    assert.deepEqual((prepared as Record<string, unknown>).camera, {
+      body: "auto", lens: "auto", focal: "auto", aperture: "auto",
+    });
+  });
+});

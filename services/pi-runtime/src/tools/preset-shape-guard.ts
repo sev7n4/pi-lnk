@@ -70,3 +70,18 @@ export function normalizeCameraShape(args: unknown): CameraShapeResult {
   out[CAMERA_SHAPE_MARK] = true;
   return { args: out, normalized: true, marked: true };
 }
+
+export const CAMERA_SHAPE_TRACE =
+  "camera 参数已由平台自动归一为嵌套对象（body/lens/focal/aperture 聚合为 camera）。后续请直接传嵌套 camera 格式，勿再传顶层四字段。";
+
+/** after_tool 留痕：仅 preset 工具 + 成功 + 标记在场时追加一条模型可见文本。 */
+export function appendCameraShapeTrace<T extends { type: string }>(
+  content: readonly T[],
+  toolName: string,
+  isError: boolean,
+  args: unknown,
+): T[] {
+  if (toolName !== "set_video_prompt_preset" || isError) return [...content];
+  if (!isRecord(args) || args[CAMERA_SHAPE_MARK] !== true) return [...content];
+  return [...content, { type: "text", text: CAMERA_SHAPE_TRACE } as unknown as T];
+}
