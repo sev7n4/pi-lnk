@@ -28,7 +28,7 @@
  * ⭐ 2 与 1 必须分开：把「上游 503」当成「行为退化」会让 CI 阻塞，
  * 而正确的处置是重跑或修环境。
  */
-import { runL1 } from "./runner.js";
+import { formatJsonReport, runL1 } from "./runner.js";
 import { loadEvalByokOverride } from "./byok.js";
 import { archiveEvalCanvas, createEvalCanvas, decideProvisioning, seedEvalCanvas, type NestEndpoint } from "./provision.js";
 
@@ -140,40 +140,7 @@ async function main(): Promise<void> {
 	}
 
 	if (args.json) {
-		process.stdout.write(
-			`${JSON.stringify(
-				{
-					pass: summary.pass,
-					fail: summary.fail,
-					error: summary.error,
-					total: summary.total,
-					passRate: summary.passRate,
-					degraded: summary.degraded,
-					totalTokens: summary.totalTokens,
-					...(summary.canvasSessionId ? { canvasSessionId: summary.canvasSessionId } : {}),
-					...(provisioned
-						? {
-								canvasProvisioned: true,
-								canvasTitle: provisioned.title,
-								canvasSeeded: provisioned.seeded,
-								canvasArchivedAs: provisioned.archiveTitle,
-							}
-						: {}),
-					...(summary.staticPrompt
-						? {
-								registryHash: summary.staticPrompt.registryHash,
-								registryVersion: summary.staticPrompt.registryVersion,
-								chars: summary.staticPrompt.chars,
-								appliedIds: summary.staticPrompt.appliedIds,
-								degraded: summary.staticPrompt.degraded,
-							}
-						: {}),
-					results: summary.results,
-				},
-				null,
-				2,
-			)}\n`,
-		);
+		process.stdout.write(formatJsonReport(summary, provisioned));
 	} else {
 		process.stdout.write(`${summary.report}\n`);
 	}

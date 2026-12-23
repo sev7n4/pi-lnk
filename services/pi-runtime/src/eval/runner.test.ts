@@ -7,7 +7,15 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { collectAttemptUsage, pickRunUsage, summarize, verdictOf, type CaseResult, type RunSummary } from "./runner.js";
+import {
+	collectAttemptUsage,
+	formatJsonReport,
+	pickRunUsage,
+	summarize,
+	verdictOf,
+	type CaseResult,
+	type RunSummary,
+} from "./runner.js";
 import type { GoldenCase } from "./golden-cases.js";
 import type { EvalTranscript } from "./transcript.js";
 
@@ -751,5 +759,37 @@ describe("collectAttemptUsage（多数表决后的成本不丢失）", () => {
 			]),
 			{ input: 32, output: 14, total: 46, cacheRead: 1200 },
 		);
+	});
+});
+
+describe("formatJsonReport（--json 报告与退出码同源）", () => {
+	it("⭐ 全 error 时顶层 degraded=true，不被 staticPrompt 的 false 静默覆盖", () => {
+		// 2026-12-23 L1 生产复测实测：2/2 error + 静态段正常 ⇒ cli exit 2，
+		// 但旧 JSON report 写 degraded:false（同名键被 JSON.stringify 去重保留后者），
+		// 产出「报告说没退化、退出码说退化」的自相矛盾。
+		const errorResult: CaseResult = {
+			caseId: "c1b-q3-01",
+			verdict: "error",
+			failures: ["402 Insufficient Balance"],
+			durationMs: 1,
+			toolNames: [],
+		};
+		const summary = summarize([errorResult, { ...errorResult, caseId: "c1b-q3-07" }], {
+			staticPrompt: {
+				prompt: "x",
+				registryVersion: "1.5.0",
+				registryHash: "1952c909d1a4",
+				appliedIds: ["media_tool_policy"],
+				chars: 2772,
+				degraded: false,
+			},
+		});
+		assert.equal(summary.degraded, true, "全 error 应判环境退化（与 cli exit 2 同源）");
+		const raw = formatJsonReport(summary);
+		assert.equal((raw.match(/"degraded"/g) ?? []).length, 1, "JSON 只允许一个 degraded 键");
+		const parsed = JSON.parse(raw);
+		assert.equal(parsed.degraded, true, "顶层 degraded 必须反映本轮环境退化");
+		assert.equal(parsed.staticPromptDegraded, false, "静态段降级须另键记录");
+		assert.equal(parsed.registryHash, "1952c909d1a4", "静态段来源信息不丢");
 	});
 });
