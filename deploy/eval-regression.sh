@@ -24,6 +24,14 @@ CLI_JS="${EVAL_CLI_JS:-cli.js}"
 REPORT_FILE="${EVAL_REPORT_FILE:-/tmp/l1-eval-report.json}"
 LOG_FILE="${EVAL_LOG_FILE:-/tmp/l1-eval-stderr.log}"
 
+# ⚠️ CLI 文件缺失是环境退化（bundle 路径错），绝不能让 node 的 MODULE_NOT_FOUND
+#   以 exit 1 误判为「行为退化」卡闸。
+if [[ ! -f "$CLI_JS" ]]; then
+  echo "::warning::L1 环境退化（missing-cli）：找不到 eval CLI ${CLI_JS}，检查 bundle 路径；勿改提示词。"
+  echo "L1_EVAL_VERDICT=DEGRADED (missing-cli)"
+  exit 0
+fi
+
 # ⚠️ 不能用 set -e：需要捕获 cli.js 的退出码并分流。
 "$NODE_BIN" "$CLI_JS" --strict --json "$@" >"$REPORT_FILE" 2>"$LOG_FILE"
 rc=$?
