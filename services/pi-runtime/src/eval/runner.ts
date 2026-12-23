@@ -859,6 +859,9 @@ async function runStepsAttempt(
 			const run = await runEvalCase(
 				{
 					baseUrl: options.baseUrl,
+					// ⭐ C-1b 多轮 steps 路径同样必须透传 BYOK 覆盖：
+					//   漏传会让多轮 case 回落 AGNES 429（2026-12-23 L1 基线 8 条 error 实证）。
+					...(options.llmOverride ? { llmOverride: options.llmOverride } : {}),
 					...(options.caseTimeoutMs !== undefined ? { timeoutMs: options.caseTimeoutMs } : {}),
 				},
 				{

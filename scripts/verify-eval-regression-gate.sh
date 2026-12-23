@@ -15,6 +15,7 @@
 #   S7  编译产物契约 ⇒ 两次 tsc 均带 --types node / --typeRoots，且排除 *.test.ts
 #   S8  pod 内路径链 ⇒ EVAL_CLI_JS 指向 $RUN_DIR/eval/cli.js，CLI 缺失按环境退化告警不卡闸
 #   S9  ESM 相对 import 扩展名 ⇒ 生产 loader 相对 import 必须带 .js（否则 ESM bundle 报 ERR_MODULE_NOT_FOUND）
+#   S10 BYOK 全路径透传 ⇒ 单轮与多轮 runEvalCase 调用均透传 llmOverride（否则多轮回落 AGNES 429）
 set +e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -170,6 +171,18 @@ if [[ -f "$LOADER" ]]; then
     || fail "S9 生产 loader 存在无 .js 扩展名的相对 import（$bad_imports）"
 else
   fail "S9 找不到生产 loader $LOADER"
+fi
+
+# S10：单轮与多轮两条 runEvalCase 路径均透传 BYOK 覆盖
+RUNNER="${REPO_ROOT}/services/pi-runtime/src/eval/runner.ts"
+if [[ -f "$RUNNER" ]]; then
+  calls=$(grep -c 'await runEvalCase(' "$RUNNER" || true)
+  passthrough=$(grep -c 'llmOverride: options.llmOverride' "$RUNNER" || true)
+  [[ "$calls" -ge 2 && "$passthrough" -ge "$calls" ]] \
+    && pass "S10 单轮与多轮路径均透传 BYOK llmOverride" \
+    || fail "S10 BYOK 透传缺失（calls=$calls passthrough=$passthrough）"
+else
+  fail "S10 找不到 runner $RUNNER"
 fi
 
 echo "----"
