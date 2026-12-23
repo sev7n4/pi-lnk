@@ -125,6 +125,7 @@ flowchart TD
 | S8 pod 内路径链 | 桩 CLI | `EVAL_CLI_JS` 指向 `$RUN_DIR/eval/cli.js`（对齐 `--rootDir`）；CLI 缺失按环境退化告警、不误判行为退化 |
 | S9 ESM import 扩展名 | — | 生产 loader 全部相对 import 带 `.js`，保证 ESM bundle 在 Node 下可解析 |
 | S10 BYOK 全路径透传 | — | `runner.ts` 单轮与多轮两处 `runEvalCase` 均透传 `llmOverride` |
+| S11 Step Summary 真判定 | — | 抽取 workflow 的 summary 生成片段真跑 PASS / DEGRADED 两种输入：必须显示 `L1_EVAL_VERDICT` 真值，禁止用 `${{ job.status }}` 冒充结果（exit 2 时 `success` ≠ 行为通过） |
 
 ### 4.2 变异自检（每条已验必红）
 
@@ -138,7 +139,8 @@ flowchart TD
 8. pod `EVAL_CLI_JS` 指错路径 ⇒ S8a 转红；
 9. 删 missing-cli 守卫 ⇒ S8b 转红；
 10. loader 相对 import 去掉 `.js` ⇒ S9 转红；
-11. 删多轮 `runStepsAttempt` 的 BYOK 透传 ⇒ S10 转红。
+11. 删多轮 `runStepsAttempt` 的 BYOK 透传 ⇒ S10 转红；
+12. Step Summary 把分流真判定改回 `结果：${{ job.status }}` ⇒ S11a 转红。
 
 ### 4.3 静态门禁
 

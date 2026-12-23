@@ -185,6 +185,35 @@ else
   fail "S10 找不到 runner $RUNNER"
 fi
 
+# S11：Step Summary 必须展示分流真判定，不得以 job.status 冒充结果
+# 直接抽取 workflow 里 Publish 步骤的 summary 生成片段真跑两遍（PASS / DEGRADED），
+# 而不是只做文本匹配 —— 否则把「判定」改回「结果：${{ job.status }}」会假绿。
+SUMMARY_SNIPPET="${WORK}/publish-snippet.sh"
+{
+  echo 'set -uo pipefail'
+  awk '/set -uo pipefail/{flag=1;next} flag && /\} >> "\$GITHUB_STEP_SUMMARY"/{print;exit} flag{print}' "$WORKFLOW" \
+    | sed 's/\${{ job.status }}/success/g'
+} > "$SUMMARY_SNIPPET"
+printf 'L1_EVAL_VERDICT=DEGRADED (exit 2)\n' > "$WORK/l1-gate.log"
+GITHUB_STEP_SUMMARY="$WORK/summary-degraded.md" RUNNER_TEMP="$WORK" RUN_ID="999" \
+  bash "$SUMMARY_SNIPPET" >/dev/null 2>&1
+if grep -q "判定：DEGRADED (exit 2)" "$WORK/summary-degraded.md" \
+  && ! grep -q "结果：success" "$WORK/summary-degraded.md" \
+  && grep -q "流水线状态：success" "$WORK/summary-degraded.md"; then
+  pass "S11a exit 2 环境退化在 Step Summary 显式标 DEGRADED，不以 success 冒充通过"
+else
+  fail "S11a Step Summary 把环境退化误报为通过（$(cat "$WORK/summary-degraded.md" 2>/dev/null | tr '\n' ' ')）"
+fi
+printf 'L1_EVAL_VERDICT=PASS (exit 0)\n' > "$WORK/l1-gate.log"
+GITHUB_STEP_SUMMARY="$WORK/summary-pass.md" RUNNER_TEMP="$WORK" RUN_ID="999" \
+  bash "$SUMMARY_SNIPPET" >/dev/null 2>&1
+grep -q "判定：PASS (exit 0)" "$WORK/summary-pass.md" \
+  && pass "S11b exit 0 在 Step Summary 显式标 PASS" \
+  || fail "S11b Step Summary 未展示 PASS 判定"
+grep -q 'tee "\$RUNNER_TEMP/l1-gate.log"' "$WORKFLOW" \
+  && pass "S11c 门禁输出被捕获供 Step Summary 取真判定" \
+  || fail "S11c 门禁输出未捕获到 l1-gate.log"
+
 echo "----"
 echo "verify-eval-regression-gate: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

@@ -140,18 +140,25 @@ jobs:
           [[ "$INTERVAL" =~ ^[0-9]+$ ]] || { echo "::error::interval 必须是正整数"; exit 1; }
           ARGS="--timeout $TIMEOUT --interval $INTERVAL"
           [[ -n "$ONLY" ]] && ARGS="$ARGS --only $ONLY"
-          ssh -T deploy-cvm "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl exec -n pi-lnk-runtime $POD -- sh /tmp/evalrun-$RUN_ID/deploy/eval-run-in-pod.sh /tmp/evalrun-$RUN_ID $ARGS"
+          ssh -T deploy-cvm "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl exec -n pi-lnk-runtime $POD -- sh /tmp/evalrun-$RUN_ID/deploy/eval-run-in-pod.sh /tmp/evalrun-$RUN_ID $ARGS" \
+            2>&1 | tee "$RUNNER_TEMP/l1-gate.log"
 
       - name: Publish result & cleanup
         if: always()
         env:
           RUN_ID: '${{ github.run_id }}'
         run: |
+          set -uo pipefail
+          # 分流判定来自 deploy/eval-regression.sh 的真实输出，不可用 job.status 冒充：
+          # exit 2 环境退化时 job.status=success，但不代表行为通过。
+          VERDICT="$(grep -m1 '^L1_EVAL_VERDICT=' "$RUNNER_TEMP/l1-gate.log" 2>/dev/null | cut -d= -f2- || true)"
+          [[ -n "$VERDICT" ]] || VERDICT="UNKNOWN (未取到分流判定，检查门禁日志)"
           {
             echo "### L1 行为回归（按需门禁）"
             echo
             echo "- 运行 ID：$RUN_ID"
-            echo "- 结果：${{ job.status }}"
+            echo "- 判定：$VERDICT"
+            echo "- 流水线状态：${{ job.status }}（success 仅代表门禁未卡闸，不等于行为通过）"
             echo "- 退出码语义：1 = 行为退化（卡闸）；2 = 环境退化（告警不卡闸）"
             echo "- 覆盖边界：静态段与生产同源，未覆盖 Nest 动态段（见 \`services/pi-runtime/src/eval/registry.ts\`）"
           } >> "$GITHUB_STEP_SUMMARY"
