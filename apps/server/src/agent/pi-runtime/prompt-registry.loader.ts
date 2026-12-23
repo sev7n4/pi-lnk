@@ -20,7 +20,7 @@ import {
   MEMORY_SCOPE_RULES,
   WRITE_TOOLS_RULES,
   SUBAGENT_DELEGATION_RULES,
-} from "./prompt-registry.fallback";
+} from "./prompt-registry.fallback.js";
 
 /** L4 白名单：group / unlessGroup 出现未知值即报错。 */
 // B-3（2026-11-15）：todoTools 组随 task_tool.md 迁入工具 promptGuidelines 而删除——

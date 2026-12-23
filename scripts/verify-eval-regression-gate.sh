@@ -14,6 +14,7 @@
 #   S6  流水线静态面 ⇒ 无 push/schedule，AGENTS.md 已声明，调用链完整
 #   S7  编译产物契约 ⇒ 两次 tsc 均带 --types node / --typeRoots，且排除 *.test.ts
 #   S8  pod 内路径链 ⇒ EVAL_CLI_JS 指向 $RUN_DIR/eval/cli.js，CLI 缺失按环境退化告警不卡闸
+#   S9  ESM 相对 import 扩展名 ⇒ 生产 loader 相对 import 必须带 .js（否则 ESM bundle 报 ERR_MODULE_NOT_FOUND）
 set +e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -158,6 +159,18 @@ missing_rc=$?
   && ! grep -q "::error::" "$missing_out" \
   && pass "S8b CLI 缺失按环境退化告警，不误判行为退化" \
   || fail "S8b CLI 缺失分流错误（rc=$missing_rc）"
+
+# S9：生产 loader 的 ESM 相对 import 必须带 .js 扩展名
+LOADER="${REPO_ROOT}/apps/server/src/agent/pi-runtime/prompt-registry.loader.ts"
+if [[ -f "$LOADER" ]]; then
+  bad_imports=$(grep -oE 'from "\./[^"]+"' "$LOADER" | sed 's/from "//;s/"$//' | grep -v '\.js$' || true)
+  rel_count=$(grep -c 'from "\./' "$LOADER" || true)
+  [[ "$rel_count" -gt 0 && -z "$bad_imports" ]] \
+    && pass "S9 生产 loader 相对 import 均带 .js（ESM bundle 可解析）" \
+    || fail "S9 生产 loader 存在无 .js 扩展名的相对 import（$bad_imports）"
+else
+  fail "S9 找不到生产 loader $LOADER"
+fi
 
 echo "----"
 echo "verify-eval-regression-gate: $PASS passed, $FAIL failed"
