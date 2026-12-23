@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# 离线验证 L1 回归门禁的退出码分流（deploy/eval-regression.sh）。
+#
+# 为什么进 CI：分流逻辑的唯一价值在「该失败时真卡、该放行时真放行」，而它的
+# 0/1/2 三条路径只能在真实模型跑批时才会自然出现 ⇒ 用桩把每条路径跑一遍。
+# 与 scripts/verify-deploy-rollback.sh 同族：行为级断言，不是文本匹配。
+#
+# 场景矩阵（对应 spec 2026-12-23-eval-regression-gate-design.md §4.1）：
+#   S1  exit 0 ⇒ 脚本 exit 0，PASS，无 ::error:: / ::warning::
+#   S2  exit 1 ⇒ 脚本 exit 1，::error::，无 ::warning::
+#   S3  exit 2 ⇒ 脚本 exit 0，::warning::，无 ::error::
+#   S4  透传参数 ⇒ 桩收到 --strict --json 及 only/timeout/interval
+#   S5  凭据不落盘 ⇒ BYOK sentinel 不出现在脚本 stdout / report / log
+#   S6  流水线静态面 ⇒ 无 push/schedule，AGENTS.md 已声明，调用链完整
+set +e
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET="${REPO_ROOT}/deploy/eval-regression.sh"
+WORKFLOW="${REPO_ROOT}/.github/workflows/eval-regression.yml"
+AGENTS="${REPO_ROOT}/AGENTS.md"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+PASS=0
+FAIL=0
+pass() { PASS=$((PASS + 1)); echo "PASS: $*"; }
+fail() { FAIL=$((FAIL + 1)); echo "FAIL: $*"; }
+
+[[ -f "$TARGET" ]] || { echo "FAIL: 找不到被测脚本 $TARGET"; exit 1; }
+[[ -f "$WORKFLOW" ]] || { echo "FAIL: 找不到 $WORKFLOW"; exit 1; }
+
+# ── 桩：替代 node，仅按 STUB_EXIT 返回，并记录 argv ───────────────────────
+cat >"$WORK/node-stub" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$STUB_ARGS_FILE"
+echo "stub stdout: verdict report"
+echo "stub stderr: diagnostic" >&2
+exit "${STUB_EXIT:-0}"
+STUB
+chmod +x "$WORK/node-stub"
+
+SENTINEL="EVAL_BYOK_SENTINEL_DO_NOT_LEAK"
+run_case() {
+  local stub_exit="$1" name="$2"
+  local args_file="${WORK}/${name}.args"
+  local report="${WORK}/${name}.json"
+  local log="${WORK}/${name}.log"
+  local out="${WORK}/${name}.out"
+
+  STUB_EXIT="$stub_exit" STUB_ARGS_FILE="$args_file" \
+  EVAL_NODE_BIN="$WORK/node-stub" EVAL_CLI_JS="cli.js" \
+  EVAL_REPORT_FILE="$report" EVAL_LOG_FILE="$log" \
+  EVAL_BYOK_API_KEY="$SENTINEL" \
+    bash "$TARGET" --only gen-claim-001 --timeout 300000 --interval 5000 >"$out" 2>&1
+  echo $? >"${WORK}/${name}.rc"
+}
+
+# S1
+run_case 0 s1
+rc=$(cat "$WORK/s1.rc")
+out=$(cat "$WORK/s1.out")
+[[ "$rc" == "0" ]] && grep -q "L1_EVAL_VERDICT=PASS" <<<"$out" \
+  && ! grep -q "::error::\|::warning::" <<<"$out" \
+  && pass "S1 exit 0 ⇒ PASS 且无误报标记" || fail "S1 exit 0 分流错误（rc=$rc）"
+
+# S2
+run_case 1 s2
+rc=$(cat "$WORK/s2.rc")
+out=$(cat "$WORK/s2.out")
+[[ "$rc" == "1" ]] && grep -q "::error::" <<<"$out" && ! grep -q "::warning::" <<<"$out" \
+  && pass "S2 exit 1 ⇒ 行为退化卡闸" || fail "S2 exit 1 分流错误（rc=$rc）"
+
+# S3
+run_case 2 s3
+rc=$(cat "$WORK/s3.rc")
+out=$(cat "$WORK/s3.out")
+[[ "$rc" == "0" ]] && grep -q "::warning::" <<<"$out" && ! grep -q "::error::" <<<"$out" \
+  && pass "S3 exit 2 ⇒ 环境告警不卡闸" || fail "S3 exit 2 分流错误（rc=$rc）"
+
+# S4
+args=$(cat "$WORK/s1.args")
+[[ "$args" == *"--strict --json"* && "$args" == *"--only gen-claim-001"* \
+  && "$args" == *"--timeout 300000"* && "$args" == *"--interval 5000"* ]] \
+  && pass "S4 固定注入 --strict --json 并透传参数" || fail "S4 参数透传错误（args=$args）"
+
+# S5
+if grep -q "$SENTINEL" "$WORK/s1.out" "$WORK/s1.json" "$WORK/s1.log" "$TARGET" \
+   "${REPO_ROOT}/deploy/eval-run-in-pod.sh"; then
+  fail "S5 BYOK sentinel 泄漏到了输出或脚本"
+else
+  pass "S5 凭据不落盘、不回显"
+fi
+
+# S6：静态面（触发面 + 调用链 + AGENTS.md 声明）
+on_ok=1
+awk '/^on:/{flag=1;next} /^[a-z_]+:/{flag=0} flag && /schedule:|push:/{found=1} END{exit found?1:0}' "$WORKFLOW" || on_ok=0
+[[ "$on_ok" == "1" ]] && grep -q "workflow_dispatch" "$WORKFLOW" \
+  && pass "S6a 仅 workflow_dispatch，无 push/schedule" || fail "S6a 触发面不合契约"
+
+grep -q "eval-regression.sh" "$WORKFLOW" && grep -q "eval-run-in-pod.sh" "$WORKFLOW" \
+  && pass "S6b 流水线调用链完整" || fail "S6b 流水线未调用分流脚本"
+
+grep -q "eval-regression.yml" "$AGENTS" \
+  && pass "S6c AGENTS.md 已声明该 workflow" || fail "S6c AGENTS.md 未声明 eval-regression.yml"
+
+echo "----"
+echo "verify-eval-regression-gate: $PASS passed, $FAIL failed"
+[[ "$FAIL" -eq 0 ]]

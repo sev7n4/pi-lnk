@@ -262,6 +262,7 @@ stdout 为空 → `grep -c` 输出 0 ⇒ 看起来"符号不存在"，实际是*
 | `prompt-lint.yml` | paths 触发：`prompt-registry/**`、`prompt-registry.*`、`prompt-lint.ts` | 提示词门禁 |
 | `observability-watchdog.yml` | **`schedule`（每 30 分钟）+ `workflow_dispatch`，无 push 触发** | 观测巡检断言（须 SSH 进 CVM 跑，Prometheus 只在 NodePort 内网可达） |
 | `disk-watchdog.yml` | **`schedule`（每 30 分钟）+ `workflow_dispatch`，无 push 触发** | 磁盘水位巡检断言（SSH 进 CVM 跑 `deploy/disk-watchdog.sh`，失败即 CI 红） |
+| `eval-regression.yml` | **纯 `workflow_dispatch`，无 push / 无 schedule** | L1 行为回归按需门禁（部署形态 runtime + 真实模型；退出码 1 卡闸 / 2 环境告警；L0 契约层在 `ci.yml` 硬卡） |
 
 ⚠️ **最容易踩的静默失败**：改 `services/pi-runtime/**`、`skills/**`、`vendor/**` 后 push 到 master，
 `runtime-deploy.yml` **不会自动跑** —— CI 全绿但线上没有任何变化。

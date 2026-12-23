@@ -101,6 +101,9 @@ jobs:
       - name: Verify deploy rollback guard (offline stubs)
         run: bash scripts/verify-deploy-rollback.sh
 
+      - name: Verify L1 eval regression gate (offline stubs)
+        run: bash scripts/verify-eval-regression-gate.sh
+
   build:
     name: Build monorepo
     runs-on: ubuntu-latest
