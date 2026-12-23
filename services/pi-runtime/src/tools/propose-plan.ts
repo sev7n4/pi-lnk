@@ -16,6 +16,7 @@ import type { Metrics } from "../metrics.js";
 import { askUserTimeoutMs } from "../runtime-config.js";
 import { overwriteTodos } from "./todo.js";
 import { markPlanDecision, type PlanDecision } from "../gate/plan-gate.js";
+import { PlanChangeSetSchema, issuePlanChangeIds, type ProposePlanChange } from "./plan-change-schema.js";
 
 function parsePlanAnswer(values: string[]): { decision: PlanDecision; feedback?: string } {
 	if (values.includes("execute")) return { decision: "execute" };
@@ -68,6 +69,10 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 					description: "确认卡用途标识：剧本冻结征确认时传 script_freeze；其余调用不传",
 				}),
 			),
+			// D2：机器可读变更承诺（CanvasAction 5 类意图 op 子集）；服务端签发新建节点 id 并随确认卡展示。
+			changes: Type.Optional(
+				PlanChangeSetSchema,
+			),
 		}),
 		execute: async (
 			id: string,
@@ -78,6 +83,7 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 				assumptions?: string[];
 				scope?: { inScope: string[]; outOfScope: string[] };
 				intent?: "script_freeze";
+				changes?: ProposePlanChange[];
 			},
 			onUpdate: AgentHarnessToolUpdateCallback<{ ok: boolean; canvasCommands: unknown[] }> | undefined,
 			tc: LnkpiToolContext,
@@ -86,9 +92,12 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 			// A-3（spec docs/superpowers/specs/2026-11-15-a3-propose-plan-assumptions-design.md）：
 			// 声明式假设/范围结构化透传 —— question.plan 供确认卡渲染、details.plan 供 transcript/eval
 			// 取证；缺省键不出现（键不出现纪律）；plan-gate decision 语义零改动（gate 只消费 decision）。
+			// D2：服务端签发新建节点 id + 同步改写承诺内边引用；签发失败（缺 id / 重复占位）⇒ fail-soft 不附 changes。
+			const issued = p.changes?.length ? issuePlanChangeIds(p.changes, id) : null;
 			const planMeta = {
 				...(p.assumptions?.length ? { assumptions: p.assumptions } : {}),
 				...(p.scope ? { scope: p.scope } : {}),
+				...(issued ? { changes: issued.changes } : {}),
 			};
 			metrics.observePlanAssumptions(Boolean(p.assumptions?.length));
 			// ① 步骤落 C1 管道：全 pending（方案尚未被确认执行）
@@ -158,9 +167,19 @@ export function createProposePlanTool(registry: PendingToolRegistry, metrics: Me
 			markPlanDecision(tc.sessionId, decision);
 			metrics.observePlanDecision(decision);
 			if (decision === "execute") {
+				const reserved = issued?.reservedNodeIds.length ? { reservedNodeIds: issued.reservedNodeIds } : {};
+				const idContract = issued?.reservedNodeIds.length
+					? `承诺变更中的新建节点必须使用这些服务端签发 id：${issued.reservedNodeIds.join("、")}；不得自造其他 id。`
+					: "";
 				return build(
-					{ decision, confirmed: true },
-					JSON.stringify({ ok: true, confirmed: true, decision: "execute", message: "用户已确认方案：立即开始执行第 1 步，并用 todo_write 逐项更新状态。" }),
+					{ decision, confirmed: true, ...reserved },
+					JSON.stringify({
+						ok: true,
+						confirmed: true,
+						decision: "execute",
+						...reserved,
+						message: `用户已确认方案：立即开始执行第 1 步，并用 todo_write 逐项更新状态。${idContract}`,
+					}),
 				);
 			}
 			return build(

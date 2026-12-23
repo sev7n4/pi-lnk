@@ -107,6 +107,21 @@ export type DeliveryExecutionBusEvent = {
 export type DeliveryExecutionListener = (ev: DeliveryExecutionBusEvent) => void
 
 /**
+ * plan_reconciliation 总线事件（D2，spec 2026-12-23-d2-plan-change-preview-design.md §3.3）：
+ * 承诺变更集与实际落库动作的意图维度对账收据。
+ * ⚠️ 与 delivery_execution 同纪律：易失瞬时态，刻意无迟到回放；
+ * 承诺无样本行时**不发事件**（零噪音判据，见 §4.1）。
+ */
+export type PlanReconciliationBusEvent = {
+  /** 路由键：与 runEventStream 订阅键同口径（threadId?.trim() || sessionId）。 */
+  sessionId?: string
+  digest: string
+  result: import('@lnkpi/shared').PlanReconciliation
+}
+
+export type PlanReconciliationListener = (ev: PlanReconciliationBusEvent) => void
+
+/**
  * 迟到订阅回放窗口（2026-11-04 结算实时性根治，机制 A 防御）：
  * 仅回放保留时刻距今不超过该窗口的最近一笔 turn_settled。
  *
@@ -145,6 +160,8 @@ export class SessionEventBus {
   private readonly userUtteranceEmitters = new Map<string, EventEmitter>()
   /** delivery_execution 执行进度事件注册表（A4b，见 DeliveryExecutionBusEvent）。 */
   private readonly deliveryExecutionEmitters = new Map<string, EventEmitter>()
+  /** plan_reconciliation 对账收据事件注册表（D2，见 PlanReconciliationBusEvent）。 */
+  private readonly planReconciliationEmitters = new Map<string, EventEmitter>()
 
   /**
    * 迟到订阅回放（2026-11-04 结算实时性根治，机制 A 防御）：按会话保留最近一笔
@@ -268,11 +285,22 @@ export class SessionEventBus {
     return this.subscribe(this.deliveryExecutionEmitters, sessionId, 'delivery_execution', fn)
   }
 
+  /** AgentService 在承诺对账完成时调用；无路由键静默丢弃，无迟到回放。 */
+  emitPlanReconciliation(ev: PlanReconciliationBusEvent): void {
+    if (!ev.sessionId) return
+    this.planReconciliationEmitters.get(ev.sessionId)?.emit('plan_reconciliation', ev)
+  }
+
+  /** runEventStream 订阅本会话的对账收据；结束时退订。无回放（见 emit 侧注释）。 */
+  subscribeSessionPlanReconciliation(sessionId: string, fn: PlanReconciliationListener): () => void {
+    return this.subscribe(this.planReconciliationEmitters, sessionId, 'plan_reconciliation', fn)
+  }
+
   private subscribe(
     registry: Map<string, EventEmitter>,
     key: string,
-    event: 'credit_tx' | 'turn_settled' | 'turn_ack' | 'turn_not_submitted' | 'user_utterance' | 'delivery_execution',
-    fn: CreditTxListener | TurnSettledListener | TurnAckListener | TurnNotSubmittedListener | UserUtteranceListener | DeliveryExecutionListener,
+    event: 'credit_tx' | 'turn_settled' | 'turn_ack' | 'turn_not_submitted' | 'user_utterance' | 'delivery_execution' | 'plan_reconciliation',
+    fn: CreditTxListener | TurnSettledListener | TurnAckListener | TurnNotSubmittedListener | UserUtteranceListener | DeliveryExecutionListener | PlanReconciliationListener,
   ): () => void {
     let emitter = registry.get(key)
     if (!emitter) {

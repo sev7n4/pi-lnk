@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import type { PlanChangeSet } from '@lnkpi/shared'
 /**
  * ask_user 选项卡组件（spec 2026-10-28-askuser-card-visual-refinement，承接 2026-10-28-askuser-mobile-multi-question-redesign T0-T2）：
  * - 交互契约不变：单题卡点选即提交（B-6）/ 多题卡分页单题推进（T1）/ 答满自动提交（S3）/
@@ -22,7 +23,7 @@ interface AskUserQuestion {
 	id: string
 	question: string
 	options: { label: string; value: string }[]
-	plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[]; assumptions?: string[]; scope?: { inScope: string[]; outOfScope: string[] } }
+	plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[]; assumptions?: string[]; scope?: { inScope: string[]; outOfScope: string[] }; changes?: PlanChangeSet }
 	multiSelect?: boolean
 	allowOther?: boolean
 	intent?: 'script_freeze'
@@ -50,6 +51,49 @@ const currentIndex = ref(0)
 
 const isMulti = computed(() => props.questions.length > 1)
 const current = computed(() => props.questions[currentIndex.value] ?? props.questions[0])
+
+/** D2：承诺变更集的统计与逐条明细（权威校验后的服务端签发 id，只读展示） */
+const planChangeView = computed(() => {
+	const changes = current.value?.plan?.changes
+	if (!changes?.length) return null
+	const counts = { addNode: 0, updateNode: 0, removeNode: 0, addEdge: 0, removeEdge: 0 }
+	const lines: Array<{ label: string; detail: string }> = []
+	const titleOf = (data?: Record<string, unknown>) =>
+		typeof data?.title === 'string' ? data.title : ''
+	for (const a of changes) {
+		const p = a.payload
+		if (a.type === 'add_node') {
+			counts.addNode += 1
+			lines.push({ label: '新增节点', detail: [p.nodeType, titleOf(p.data)].filter(Boolean).join(' · ') })
+		} else if (a.type === 'update_node') {
+			counts.updateNode += 1
+			lines.push({ label: '修改节点', detail: [p.id, titleOf(p.data)].filter(Boolean).join(' · ') })
+		} else if (a.type === 'remove_node') {
+			counts.removeNode += 1
+			lines.push({ label: '删除节点', detail: p.id ?? '' })
+		} else if (a.type === 'add_edge') {
+			counts.addEdge += 1
+			lines.push({ label: '新增连线', detail: `${p.source ?? ''} → ${p.target ?? ''}` })
+		} else if (a.type === 'remove_edge') {
+			counts.removeEdge += 1
+			lines.push({ label: '删除连线', detail: `${p.source ?? ''} → ${p.target ?? ''}`.replace(/ → $/, '') || (p.id ?? '') })
+		}
+	}
+	const nodeParts = [
+		counts.addNode ? `新增 ${counts.addNode}` : '',
+		counts.updateNode ? `修改 ${counts.updateNode}` : '',
+		counts.removeNode ? `删除 ${counts.removeNode}` : '',
+	].filter(Boolean)
+	const edgeParts = [
+		counts.addEdge ? `新增 ${counts.addEdge}` : '',
+		counts.removeEdge ? `删除 ${counts.removeEdge}` : '',
+	].filter(Boolean)
+	const summary = [
+		nodeParts.length ? `节点 ${nodeParts.join(' / ')}` : '',
+		edgeParts.length ? `连线 ${edgeParts.join(' / ')}` : '',
+	].filter(Boolean).join(' · ')
+	return { summary, lines }
+})
 
 const answeredCount = computed(() =>
 	props.questions.filter(
@@ -288,6 +332,16 @@ function submitOther(q: AskUserQuestion) {
 						<span class="ask-plan-scope-tag">排除</span>{{ current.plan.scope.outOfScope.join("；") }}
 					</p>
 				</div>
+			</div>
+			<!-- D2：机器可读变更承诺预览（缺省键不出现，旧卡形态不变） -->
+			<div v-if="planChangeView" class="ask-plan-meta ask-plan-changes" data-test="plan-changes">
+				<span class="ask-plan-meta-label">将要发生的变更</span>
+				<p class="ask-plan-scope-row">{{ planChangeView.summary }}</p>
+				<ul class="ask-plan-assumptions">
+					<li v-for="(line, i) in planChangeView.lines" :key="i" class="ask-plan-change-row">
+						<span class="ask-plan-scope-tag">{{ line.label }}</span>{{ line.detail }}
+					</li>
+				</ul>
 			</div>
 			</div>
 			<!-- D2 基数信号：单选用 ○ / 多选用 ☑，稳定标签，不随选项增减变化 -->
@@ -604,6 +658,12 @@ function submitOther(q: AskUserQuestion) {
 	background: var(--lnk-accent-subtle);
 	color: var(--lnk-accent-text);
 	font-size: var(--lnk-text-xs);
+}
+/* D2：变更承诺明细行（只消费既有 L2/L3 令牌） */
+.ask-plan-change-row {
+	font-size: var(--lnk-text-xs);
+	color: var(--lnk-text-secondary);
+	line-height: var(--lnk-lh-xs);
 }
 .ask-skip {
 	flex: none;

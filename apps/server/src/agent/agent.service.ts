@@ -62,7 +62,8 @@ import {
   buildSelectionDigest,
 } from '@lnkpi/shared'
 // 交付物 2 · FR-1：自由文本确认意图判定（确定性词表，服务端事实驱动）。
-import { classifyFreeTextIntent } from '@lnkpi/shared'
+import { classifyFreeTextIntent, reconcilePlanCommitment } from '@lnkpi/shared'
+import { parseCanvasIds, PlanCommitmentStore } from './pi-runtime/plan-commitment'
 
 /**
  * 自由文本确认时写入 `answers` 的保留键。
@@ -89,6 +90,7 @@ import {
   SessionEventBus,
   type TurnSettledBusEvent,
   type DeliveryExecutionBusEvent,
+  type PlanReconciliationBusEvent,
   type TurnAckBusEvent,
   type TurnNotSubmittedBusEvent,
   type UserUtteranceBusEvent,
@@ -437,6 +439,9 @@ export interface ConversationAck {
 
 @Injectable()
 export class AgentService implements OnModuleInit {
+  /** D2 承诺快照（纯内存、零 DI 依赖，路由键 = threadId?.trim() || sessionId）。 */
+  private readonly planCommitments = new PlanCommitmentStore()
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(MaterialService) private readonly materialService: MaterialService,
@@ -1785,6 +1790,18 @@ export class AgentService implements OnModuleInit {
         },
       )
     }
+    // ── D2 补桥：承诺变更对账收据 → 前端 SSE 长连接（与 S-17 同款订阅/唤醒纪律）──
+    let planReconciliationUnsub: (() => void) | undefined
+    if (typeof this.eventBus?.subscribeSessionPlanReconciliation === 'function') {
+      planReconciliationUnsub = subscribeByRoute<PlanReconciliationBusEvent>(
+        (key, fn) => this.eventBus!.subscribeSessionPlanReconciliation(key, fn),
+        (ev) => {
+          const { sessionId: _routeKey, ...rest } = ev
+          queue.push({ type: 'plan_reconciliation', data: rest } as unknown as AgentStreamEvent)
+          notify?.()
+        },
+      )
+    }
     // turn_settled 补桥：streamConversation 结算块在 drain 模式下 emit（见
     // streamOpts.bridgeSettledToBus），本通道订阅注入。剥掉路由用 sessionId 再下发
     // （键不出现纪律：与重放通道的 executionEvents data 契约一致）。
@@ -1910,6 +1927,7 @@ export class AgentService implements OnModuleInit {
       turnAckUnsub?.()
       utteranceUnsub?.()
       deliveryExecutionUnsub?.()
+      planReconciliationUnsub?.()
     }
   }
 
@@ -3913,6 +3931,21 @@ export class AgentService implements OnModuleInit {
         for (const u of unsubs) u()
       }
     })()
+    // D2：承诺变更对账收据投影（服务端直产，不经模型）。与 delivery_execution 同按
+    // G-4 双键订阅（emit 键 = api sessionId，订阅键覆盖 {sessionKey, sessionId}）；无回放。
+    const planReconciliationUnsub = (() => {
+      if (typeof this.eventBus?.subscribeSessionPlanReconciliation !== 'function') return undefined
+      const keys = sessionKey === sessionId ? [sessionKey] : [sessionKey, sessionId]
+      const unsubs = keys.map((key) =>
+        this.eventBus!.subscribeSessionPlanReconciliation(key, (ev) => {
+          const { sessionId: _routeKey, ...rest } = ev
+          creditQueue.push({ type: 'plan_reconciliation', data: rest } as unknown as AgentStreamEvent)
+        }),
+      )
+      return () => {
+        for (const u of unsubs) u()
+      }
+    })()
     // 可观测性专项 ④ + P1 skillId 转接：文本 /skill 命令优先，dock skillId 兜底；未知名 fail-soft 原文发送。
     // listSkills 仅在可能需要校验时调用（有命令或有 skillId/skillIds），失败降级 null（fail-soft）
     // P1 标尺④修复 + M1-3：dock 传的 UI 短 id（canvas/product-visual）先经内置映射，
@@ -4317,7 +4350,48 @@ export class AgentService implements OnModuleInit {
         // 直通前端 AgentSideRail canvas_command 分支；不得进 canvasActions（那是画布数据动作通道）。
         // B-6：tool_execution_update 也参与提取——阻塞 ask_user 卡片只在 update 快照
         // （onUpdate → partialResult.details.canvasCommands）里，end 事件只有答案文本
-        for (const cmd of extractCanvasCommands(event)) {
+        for (const rawCmd of extractCanvasCommands(event)) {
+          let cmd = rawCmd
+          // D2：确认卡的机器可读变更承诺由 Nest 权威校验（现有画布引用闭包 + 派生字段净化）。
+          // 校验失败 ⇒ 从对外下发的 cmd 中删掉 changes 键（fail-soft 回退纯散文确认卡），
+          // 保证前端渲染的承诺集一定是可执行且已净化的版本。
+          if (cmd.type === 'ask_user' && cmd.callId) {
+            const questions = (cmd as unknown as {
+              questions?: Array<{ id?: string; plan?: { changes?: unknown } & Record<string, unknown> }>
+            }).questions
+            const hasChanges = questions?.some((q) => q?.plan && 'changes' in q.plan)
+            if (hasChanges) {
+              const row = await this.prisma.session.findUnique({
+                where: { id: sessionId },
+                select: { canvasData: true },
+              })
+              const { nodeIds, edgeIds } = parseCanvasIds(row?.canvasData)
+              let accepted: ReturnType<PlanCommitmentStore['accept']>
+              try {
+                accepted = this.planCommitments.accept({
+                  sessionId: sessionKey,
+                  callId: cmd.callId,
+                  rawChanges: questions!.find((q) => q?.plan && 'changes' in q.plan)!.plan!.changes,
+                  existingNodeIds: nodeIds,
+                  existingEdgeIds: edgeIds,
+                })
+              } catch (err) {
+                this.piLogger?.warn?.(
+                  `plan_changes accept failed (key=${sessionKey}): ${err instanceof Error ? err.message : String(err)}`,
+                )
+                accepted = { ok: false, reason: 'internal_error' }
+              }
+              const sanitizedQuestions = questions!.map((q) => {
+                if (!q?.plan || !('changes' in q.plan)) return q
+                if (!accepted.ok) {
+                  const { changes: _drop, ...rest } = q.plan
+                  return { ...q, plan: rest }
+                }
+                return { ...q, plan: { ...q.plan, changes: accepted.changes } }
+              })
+              cmd = { ...cmd, questions: sanitizedQuestions } as typeof cmd
+            }
+          }
           // P2（判据 P1c-6）：终态门不再下发活卡片。propose-plan.ts 的 timeout/aborted
           // 分支仍会经 tool_execution_end 携带 canvasCommands（卡片 payload 与结算态无关），
           // 前端重放会把已 answered/expired 的 question part 翻回 pending_answer。
@@ -4633,6 +4707,8 @@ export class AgentService implements OnModuleInit {
       creditUnsub?.()
       // A4b：流收口退订执行进度订阅（同 R1 纪律）。
       deliveryExecutionUnsub?.()
+      // D2：流收口退订对账收据订阅（同 R1 纪律）。
+      planReconciliationUnsub?.()
     }
 
     // ── D4（multi-device Task 6）：流末尾回传服务端裁定的回合归属 ──
@@ -5394,6 +5470,26 @@ export class AgentService implements OnModuleInit {
             return null
           })
         digestActions = digestResult?.actions ?? []
+      }
+    }
+
+    // D2：承诺 vs 实际落库动作的意图维度对账。
+    // ⭐ 即使 canvasActions 为空也要对账（「承诺了却什么都没做」必须暴露 promised_only 偏差）；
+    //    无承诺的普通会话零事件（零噪音判据）。emit 键 = api sessionId（G-4 双键订阅纪律）。
+    const commitmentKey = threadId?.trim() || sessionId
+    const commitment = this.planCommitments.get(commitmentKey)
+    if (commitment) {
+      const reconciliation = reconcilePlanCommitment(commitment.changes, canvasActions)
+      try {
+        this.eventBus?.emitPlanReconciliation({
+          sessionId: commitmentKey,
+          digest: commitment.digest,
+          result: reconciliation,
+        })
+      } catch (err) {
+        this.piLogger?.warn?.(
+          `plan_reconciliation emit failed (key=${commitmentKey}): ${err instanceof Error ? err.message : String(err)}`,
+        )
       }
     }
     return digestActions
