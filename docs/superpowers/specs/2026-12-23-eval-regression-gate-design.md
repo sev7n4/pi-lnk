@@ -85,6 +85,7 @@ flowchart TD
   ⚠️ **runbook §3.4 的 `--module commonjs` 已失效**：PR #1143 引入 `import.meta.url` 后，CJS 编译报 TS1343；改 ESM。
   ⚠️ **CI-only 编译坑（2026-12-23 首次真实 dispatch 实证）**：直接给 `tsc` 传文件列表会脱离 tsconfig，CI runner 仓库根无 `@types/node` ⇒ 报 TS2307/TS2580/TS2503（本地因历史安装恰好有而假绿）；且裸 `src/eval/*.ts` 会把 `*.test.ts` 编进 bundle。修法 = 显式 `--types node --typeRoots services/pi-runtime/node_modules/@types` + 逐个排除 `*.test.ts`，由 S7 离线桩验。
   ⚠️ **bundle 脚本目录契约**：两份部署脚本必须落在 `$BUNDLE/deploy/`（与 workflow 的 `$RUN_DIR/deploy/eval-run-in-pod.sh` 及该脚本内的 `bash deploy/eval-regression.sh` 对齐）；拷到 bundle 根会导致 pod 内 `cannot open ...: No such file`（exit 2）。S7b 钉死两文件路径。
+  ⚠️ **pod CLI 路径契约**：eval 编译产物在 `$BUNDLE/eval/cli.js`（`--rootDir services/pi-runtime/src`），`eval-run-in-pod.sh` 必须显式 `EVAL_CLI_JS="$RUN_DIR/eval/cli.js"`；`eval-regression.sh` 对 CLI 缺失前置守卫并按环境退化告警（exit 0 + `::warning::`），防止 node `MODULE_NOT_FOUND` 的 exit 1 误判为行为退化卡闸。S8 钉死。
 - 传包：复用 `observability-watchdog.yml` 的 SSH 配置，经 `kubectl exec -i` 送入 pi-runtime pod 的 `/tmp/evalrun-${GITHUB_RUN_ID}`；结束后清理临时目录与 SSH key。
 - 凭据：`EVAL_BYOK_*` 与 `PI_EVAL_USER_ID` 仅由 GitHub secret 注入进程环境，不写进 tar、不写进脚本文件、不回显。缺失时 `cli.ts` 自然走 AGNES 或退出 2，由分流逻辑告警。
 
@@ -119,6 +120,7 @@ flowchart TD
 | S5 凭据不落盘 | 0 | 传入的 `EVAL_BYOK_API_KEY` 不出现在 tar/日志/脚本产物中 |
 | S6 流水线静态面 | — | `eval-regression.yml` 无 `schedule` / `push` 触发，调用 `eval-regression.sh`，且 AGENTS.md 已声明 |
 | S7 编译 bundle 契约 | 桩 `tsc` | 两次编译均带 `--types node` 与 `--typeRoots`，无 `*.test.ts` 入参；bundle 含 ESM `package.json`、MANIFEST、规则与 `deploy/` 下两份脚本；workflow 调下沉脚本 |
+| S8 pod 内路径链 | 桩 CLI | `EVAL_CLI_JS` 指向 `$RUN_DIR/eval/cli.js`（对齐 `--rootDir`）；CLI 缺失按环境退化告警、不误判行为退化 |
 
 ### 4.2 变异自检（每条已验必红）
 
@@ -128,7 +130,9 @@ flowchart TD
 4. 删 `--types node --typeRoots` ⇒ S7a 转红；
 5. 放开 `*.test.ts` 编入 bundle ⇒ S7a 转红；
 6. workflow 回退裸 `tsc` ⇒ S7b 转红；
-7. bundle 脚本拷到根目录而非 `deploy/` ⇒ S7b 转红。
+7. bundle 脚本拷到根目录而非 `deploy/` ⇒ S7b 转红；
+8. pod `EVAL_CLI_JS` 指错路径 ⇒ S8a 转红；
+9. 删 missing-cli 守卫 ⇒ S8b 转红。
 
 ### 4.3 静态门禁
 
@@ -143,6 +147,6 @@ flowchart TD
 
 ## 6. 验收锚与后续顺序
 
-1. 离线判据 S1–S7 全绿 + 7 条变异自检必红；`verify-claims` / `verify-spec-figures` / `verify-links` 全绿。
+1. 离线判据 S1–S8 全绿 + 9 条变异自检必红；`verify-claims` / `verify-spec-figures` / `verify-links` 全绿。
 2. 报告 §1.3 / §3 步 2 纠偏落档，消除「eval 不在 CI」的过时陈述。
 3. 地基立住后，再按报告 §3 顺序评估 D2（变更预览与执行对账）与 D1 Step2/Step3（规则改写与常驻收缩）；后者改动提示词语义，须以 L1 基线对账为前提。

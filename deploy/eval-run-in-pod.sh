@@ -15,6 +15,7 @@ if [ -f eval.env ]; then
   rm -f eval.env
 fi
 
+EVAL_CLI_JS="$RUN_DIR/eval/cli.js" \
 PI_RUNTIME_URL="${PI_RUNTIME_URL:-http://127.0.0.1:8100}" \
 PI_EVAL_LOADER_PATH="$RUN_DIR/prompt-registry.loader.js" \
 PI_RUNTIME_REGISTRY_ROOT="$RUN_DIR/prompt-registry" \

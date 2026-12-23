@@ -13,6 +13,7 @@
 #   S5  凭据不落盘 ⇒ BYOK sentinel 不出现在脚本 stdout / report / log
 #   S6  流水线静态面 ⇒ 无 push/schedule，AGENTS.md 已声明，调用链完整
 #   S7  编译产物契约 ⇒ 两次 tsc 均带 --types node / --typeRoots，且排除 *.test.ts
+#   S8  pod 内路径链 ⇒ EVAL_CLI_JS 指向 $RUN_DIR/eval/cli.js，CLI 缺失按环境退化告警不卡闸
 set +e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +41,7 @@ echo "stub stderr: diagnostic" >&2
 exit "${STUB_EXIT:-0}"
 STUB
 chmod +x "$WORK/node-stub"
+: >"$WORK/cli.js" # 桩 CLI 文件（供 missing-cli 守卫通过）
 
 SENTINEL="EVAL_BYOK_SENTINEL_DO_NOT_LEAK"
 run_case() {
@@ -50,7 +52,7 @@ run_case() {
   local out="${WORK}/${name}.out"
 
   STUB_EXIT="$stub_exit" STUB_ARGS_FILE="$args_file" \
-  EVAL_NODE_BIN="$WORK/node-stub" EVAL_CLI_JS="cli.js" \
+  EVAL_NODE_BIN="$WORK/node-stub" EVAL_CLI_JS="$WORK/cli.js" \
   EVAL_REPORT_FILE="$report" EVAL_LOG_FILE="$log" \
   EVAL_BYOK_API_KEY="$SENTINEL" \
     bash "$TARGET" --only gen-claim-001 --timeout 300000 --interval 5000 >"$out" 2>&1
@@ -138,6 +140,24 @@ STUB
     fail "S7b bundle 契约或 workflow 调用链不完整"
   fi
 fi
+
+# S8：pod 内路径链与 missing-cli 守卫（2026-12-23 第三次真实 dispatch 实证）
+POD_SH="${REPO_ROOT}/deploy/eval-run-in-pod.sh"
+if [[ -f "$POD_SH" ]] && grep -q 'EVAL_CLI_JS="\$RUN_DIR/eval/cli.js"' "$POD_SH" \
+   && grep -q -- '--rootDir services/pi-runtime/src' "$COMPILE"; then
+  pass "S8a pod CLI 路径契约与 bundle eval/cli.js 布局一致"
+else
+  fail "S8a pod CLI 路径契约未指向 \$RUN_DIR/eval/cli.js"
+fi
+
+missing_out="${WORK}/missing-cli.out"
+EVAL_NODE_BIN="$WORK/node-stub" EVAL_CLI_JS="${WORK}/nonexistent-cli.js" \
+  bash "$TARGET" >"$missing_out" 2>&1
+missing_rc=$?
+[[ "$missing_rc" == "0" ]] && grep -q "::warning::" "$missing_out" \
+  && ! grep -q "::error::" "$missing_out" \
+  && pass "S8b CLI 缺失按环境退化告警，不误判行为退化" \
+  || fail "S8b CLI 缺失分流错误（rc=$missing_rc）"
 
 echo "----"
 echo "verify-eval-regression-gate: $PASS passed, $FAIL failed"
