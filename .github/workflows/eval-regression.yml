@@ -1,0 +1,172 @@
+name: Eval Regression (L1, on demand)
+
+# L1 行为回归按需门禁（spec 2026-12-23-eval-regression-gate-design.md）。
+#
+# 为什么不在 ci.yml 里跑：L1 的被测对象是**部署形态**的 pi-runtime + 真实 Nest 画布
+# + 真实模型；普通 PR CI 三样全无，硬接只会稳定 exit 2（不卡闸 = 假绿闸门），
+# 或把生产密钥塞进每个 PR（安全红线 + 不可控费用）。
+# L0 契约层（golden-cases.test.ts / registry.parity.test.ts）已由 ci.yml 的 pnpm test 硬卡。
+#
+# 无 schedule、无 push：只在改提示词/工具/规则后人工触发，费用与时长可控。
+# 退出码分流由 deploy/eval-regression.sh 唯一实现（1 卡闸 / 2 环境告警不卡闸），
+# 并由 scripts/verify-eval-regression-gate.sh 在 ci.yml 用桩离线验证。
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: '可选：只跑指定 case id（逗号分隔，留空跑全量 39 条）'
+        required: false
+        default: ''
+      timeout:
+        description: '单条 case 超时（ms）'
+        required: false
+        default: '300000'
+      interval:
+        description: 'case 间隔（ms，默认 5000 规避限流）'
+        required: false
+        default: '5000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-regression
+  cancel-in-progress: false # 行为回归不该被另一次手动触发取消 —— 取消会让一次结论凭空消失
+
+jobs:
+  l1:
+    name: L1 behavior regression (deployed runtime)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compile eval ESM bundle
+        run: |
+          set -euo pipefail
+          BUNDLE="$RUNNER_TEMP/eval-bundle"
+          mkdir -p "$BUNDLE/prompt-registry/rules"
+          TSC="services/pi-runtime/node_modules/.bin/tsc"
+          # ⚠️ 必须是 ESM + 包内 package.json {"type":"module"}：
+          #   registry.ts 用了 import.meta.url（P2 修 __dirname 死代码引入），
+          #   runbook §3.4 的 --module commonjs 会报 TS1343。
+          #   eval 源码与生产 loader 均只依赖 node 内置模块，无需带 node_modules 入 pod。
+          "$TSC" services/pi-runtime/src/eval/*.ts \
+            --outDir "$BUNDLE" --rootDir services/pi-runtime/src \
+            --module es2022 --target es2022 --moduleResolution node \
+            --skipLibCheck --esModuleInterop
+          "$TSC" apps/server/src/agent/pi-runtime/prompt-registry.loader.ts \
+                 apps/server/src/agent/pi-runtime/prompt-registry.fallback.ts \
+            --outDir "$BUNDLE" --rootDir apps/server/src/agent/pi-runtime \
+            --module es2022 --target es2022 --moduleResolution node \
+            --skipLibCheck --esModuleInterop
+          printf '{"type":"module"}\n' > "$BUNDLE/package.json"
+          cp prompt-registry/MANIFEST.yaml "$BUNDLE/prompt-registry/"
+          cp prompt-registry/rules/*.md "$BUNDLE/prompt-registry/rules/"
+          cp deploy/eval-regression.sh deploy/eval-run-in-pod.sh "$BUNDLE/"
+          # 与 runbook §3.4 同款：防 macOS xattr 破坏 GNU tar
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$RUNNER_TEMP/eval.tgz" -C "$BUNDLE" .
+
+      - name: Configure SSH to CVM
+        run: |
+          set -euo pipefail
+          SSH_HOST="${{ secrets.TENCENT_CLOUD_IP || secrets.DEPLOY_HOST }}"
+          SSH_KEY="${{ secrets.TENCENT_CLOUD_SSH_KEY || secrets.DEPLOY_SSH_KEY }}"
+          [[ -n "$SSH_HOST" ]] || { echo "::error::SSH_HOST 为空（TENCENT_CLOUD_IP / DEPLOY_HOST 未配置）"; exit 1; }
+          [[ -n "$SSH_KEY" ]] || { echo "::error::SSH_KEY 为空（TENCENT_CLOUD_SSH_KEY / DEPLOY_SSH_KEY 未配置）"; exit 1; }
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          cat >> ~/.ssh/config <<EOF
+          Host deploy-cvm
+            HostName $SSH_HOST
+            User ${{ secrets.TENCENT_CLOUD_USER || secrets.DEPLOY_USER || 'root' }}
+            IdentityFile ~/.ssh/deploy_key
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+            ConnectTimeout 20
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Preflight — CVM & deployed runtime
+        run: |
+          set -euo pipefail
+          ssh -T deploy-cvm 'curl -sf --max-time 8 http://127.0.0.1:30100/healthz' \
+            || { echo "::error::CVM 上 pi-runtime 不可达（30100/healthz），L1 无法执行"; exit 1; }
+          echo "POD=$(ssh -T deploy-cvm 'KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n pi-lnk-runtime get pods -o jsonpath="{.items[0].metadata.name}"')" >> "$GITHUB_ENV"
+
+      - name: Upload bundle into pi-runtime pod
+        env:
+          RUN_ID: '${{ github.run_id }}'
+        run: |
+          set -euo pipefail
+          # 不用 heredoc 抢 stdin：tar 数据必须独占 ssh 的标准输入。
+          cat "$RUNNER_TEMP/eval.tgz" | ssh -T deploy-cvm \
+            "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl exec -i -n pi-lnk-runtime $POD -- sh -c 'mkdir -p /tmp/evalrun-$RUN_ID && tar xzf - -C /tmp/evalrun-$RUN_ID'"
+
+      - name: Pass BYOK env into pod
+        env:
+          EVAL_BYOK_API_KEY: '${{ secrets.EVAL_BYOK_API_KEY }}'
+          EVAL_BYOK_BASE_URL: '${{ secrets.EVAL_BYOK_BASE_URL }}'
+          EVAL_BYOK_MODEL: '${{ secrets.EVAL_BYOK_MODEL }}'
+          EVAL_BYOK_PROVIDER: '${{ secrets.EVAL_BYOK_PROVIDER }}'
+          EVAL_BYOK_REASONING: '${{ secrets.EVAL_BYOK_REASONING }}'
+          PI_EVAL_USER_ID: '${{ secrets.PI_EVAL_USER_ID }}'
+          RUN_ID: '${{ github.run_id }}'
+        run: |
+          set -euo pipefail
+          ENV_FILE="$RUNNER_TEMP/eval.env"
+          : > "$ENV_FILE"
+          for k in EVAL_BYOK_API_KEY EVAL_BYOK_BASE_URL EVAL_BYOK_MODEL EVAL_BYOK_PROVIDER EVAL_BYOK_REASONING PI_EVAL_USER_ID; do
+            v="${!k:-}"
+            [[ -n "$v" ]] && printf '%s=%s\n' "$k" "$v" >> "$ENV_FILE"
+          done
+          chmod 600 "$ENV_FILE"
+          cat "$ENV_FILE" | ssh -T deploy-cvm \
+            "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl exec -i -n pi-lnk-runtime $POD -- sh -c 'umask 077; cat > /tmp/evalrun-$RUN_ID/eval.env'"
+          rm -f "$ENV_FILE"
+
+      - name: Run L1 regression gate
+        env:
+          ONLY: '${{ github.event.inputs.only }}'
+          TIMEOUT: '${{ github.event.inputs.timeout }}'
+          INTERVAL: '${{ github.event.inputs.interval }}'
+          RUN_ID: '${{ github.run_id }}'
+        run: |
+          set -euo pipefail
+          # 白名单校验：参数最终进 pod 的 sh 命令行，禁止任何 shell 元字符。
+          [[ "$ONLY" =~ ^[a-zA-Z0-9_,.-]*$ ]] || { echo "::error::only 参数含非法字符"; exit 1; }
+          [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { echo "::error::timeout 必须是正整数"; exit 1; }
+          [[ "$INTERVAL" =~ ^[0-9]+$ ]] || { echo "::error::interval 必须是正整数"; exit 1; }
+          ARGS="--timeout $TIMEOUT --interval $INTERVAL"
+          [[ -n "$ONLY" ]] && ARGS="$ARGS --only $ONLY"
+          ssh -T deploy-cvm "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl exec -n pi-lnk-runtime $POD -- sh /tmp/evalrun-$RUN_ID/deploy/eval-run-in-pod.sh /tmp/evalrun-$RUN_ID $ARGS"
+
+      - name: Publish result & cleanup
+        if: always()
+        env:
+          RUN_ID: '${{ github.run_id }}'
+        run: |
+          {
+            echo "### L1 行为回归（按需门禁）"
+            echo
+            echo "- 运行 ID：$RUN_ID"
+            echo "- 结果：${{ job.status }}"
+            echo "- 退出码语义：1 = 行为退化（卡闸）；2 = 环境退化（告警不卡闸）"
+            echo "- 覆盖边界：静态段与生产同源，未覆盖 Nest 动态段（见 \`services/pi-runtime/src/eval/registry.ts\`）"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ssh -T deploy-cvm "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl exec -n pi-lnk-runtime $POD -- rm -rf /tmp/evalrun-$RUN_ID" || true
+          rm -f ~/.ssh/deploy_key
