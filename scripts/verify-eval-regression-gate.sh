@@ -12,6 +12,7 @@
 #   S4  透传参数 ⇒ 桩收到 --strict --json 及 only/timeout/interval
 #   S5  凭据不落盘 ⇒ BYOK sentinel 不出现在脚本 stdout / report / log
 #   S6  流水线静态面 ⇒ 无 push/schedule，AGENTS.md 已声明，调用链完整
+#   S7  编译产物契约 ⇒ 两次 tsc 均带 --types node / --typeRoots，且排除 *.test.ts
 set +e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -103,6 +104,40 @@ grep -q "eval-regression.sh" "$WORKFLOW" && grep -q "eval-run-in-pod.sh" "$WORKF
 
 grep -q "eval-regression.yml" "$AGENTS" \
   && pass "S6c AGENTS.md 已声明该 workflow" || fail "S6c AGENTS.md 未声明 eval-regression.yml"
+
+# S7：编译脚本离线契约（2026-12-23 首次真实 dispatch 的 CI-only 编译失败）
+COMPILE="${REPO_ROOT}/deploy/compile-eval-bundle.sh"
+if [[ ! -f "$COMPILE" ]]; then
+  fail "S7 找不到 deploy/compile-eval-bundle.sh"
+else
+  cat >"$WORK/tsc-stub" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_COMPILE_ARGS"
+STUB
+  chmod +x "$WORK/tsc-stub"
+  : >"$WORK/compile.args"
+  STUB_COMPILE_ARGS="$WORK/compile.args" \
+    TSC="$WORK/tsc-stub" bash "$COMPILE" "$WORK/bundle" >"$WORK/compile.out" 2>&1
+  compile_rc=$?
+  args_file="$WORK/compile.args"
+  lines=$(wc -l <"$args_file" 2>/dev/null || echo 0)
+  bad_types=$(grep -c -v -- '--types node' "$args_file" 2>/dev/null || true)
+  bad_roots=$(grep -c -v -- '--typeRoots services/pi-runtime/node_modules/@types' "$args_file" 2>/dev/null || true)
+  test_files=$(grep -c '\.test\.ts' "$args_file" 2>/dev/null || true)
+  [[ "$compile_rc" == "0" && "$lines" == "2" && "$bad_types" == "0" && "$bad_roots" == "0" && "$test_files" == "0" ]] \
+    && pass "S7a 两次 tsc 均显式带 node 类型根且排除 *.test.ts" \
+    || fail "S7a 编译参数不合契约（rc=$compile_rc lines=$lines bad_types=$bad_types bad_roots=$bad_roots test_files=$test_files）"
+
+  if [[ -f "$WORK/bundle/package.json" ]] && grep -q '"type":"module"' "$WORK/bundle/package.json" \
+     && [[ -f "$WORK/bundle/prompt-registry/MANIFEST.yaml" ]] \
+     && [[ -f "$WORK/bundle/eval-regression.sh" ]] \
+     && grep -q "compile-eval-bundle.sh" "$WORKFLOW" \
+     && ! grep -q '"\$TSC"' "$WORKFLOW"; then
+    pass "S7b bundle 契约完整且 workflow 调用下沉脚本"
+  else
+    fail "S7b bundle 契约或 workflow 调用链不完整"
+  fi
+fi
 
 echo "----"
 echo "verify-eval-regression-gate: $PASS passed, $FAIL failed"

@@ -81,8 +81,9 @@ flowchart TD
 ### 3.2 流水线契约
 
 - 触发：`workflow_dispatch`（无 `push`、无 `schedule`）。输入：`only`（可选 case id 列表）、`timeout`（默认 300000）、`interval`（默认 5000）；**不提供绕过卡闸的开关**，`--strict` 由分流脚本固定注入。
-- 编译：在 runner 上把 `src/eval/*.ts` 与生产 `prompt-registry.{loader,fallback}.ts` 编成 **ESM** + 包内 `package.json {"type":"module"}`，附 `prompt-registry/MANIFEST.yaml`、`rules/*.md` 与两份部署脚本，打 `eval.tgz`（`COPYFILE_DISABLE=1 tar --no-xattrs`）。
-  ⚠️ **runbook §3.4 的 `--module commonjs` 已失效**：PR #1143 引入 `import.meta.url` 后，CJS 编译报 TS1343；改 ESM 后在本地实测编译通过，且 `cli.js` 未就绪预检真返回 2、分流脚本真返回 0 + `::warning::`（eval 源码与生产 loader 均只依赖 node 内置模块，无需带 `node_modules` 入 pod）。
+- 编译：编译逻辑下沉到 `deploy/compile-eval-bundle.sh`（离线判据 S7 守卫），在 runner 上把 `src/eval/*.ts`（**排除 `*.test.ts`**）与生产 `prompt-registry.{loader,fallback}.ts` 编成 **ESM** + 包内 `package.json {"type":"module"}`，附 `prompt-registry/MANIFEST.yaml`、`rules/*.md` 与两份部署脚本，打 `eval.tgz`（`COPYFILE_DISABLE=1 tar --no-xattrs`）。
+  ⚠️ **runbook §3.4 的 `--module commonjs` 已失效**：PR #1143 引入 `import.meta.url` 后，CJS 编译报 TS1343；改 ESM。
+  ⚠️ **CI-only 编译坑（2026-12-23 首次真实 dispatch 实证）**：直接给 `tsc` 传文件列表会脱离 tsconfig，CI runner 仓库根无 `@types/node` ⇒ 报 TS2307/TS2580/TS2503（本地因历史安装恰好有而假绿）；且裸 `src/eval/*.ts` 会把 `*.test.ts` 编进 bundle。修法 = 显式 `--types node --typeRoots services/pi-runtime/node_modules/@types` + 逐个排除 `*.test.ts`，由 S7 离线桩验。
 - 传包：复用 `observability-watchdog.yml` 的 SSH 配置，经 `kubectl exec -i` 送入 pi-runtime pod 的 `/tmp/evalrun-${GITHUB_RUN_ID}`；结束后清理临时目录与 SSH key。
 - 凭据：`EVAL_BYOK_*` 与 `PI_EVAL_USER_ID` 仅由 GitHub secret 注入进程环境，不写进 tar、不写进脚本文件、不回显。缺失时 `cli.ts` 自然走 AGNES 或退出 2，由分流逻辑告警。
 
@@ -116,12 +117,16 @@ flowchart TD
 | S4 透传参数 | 任意 | 桩收到 `--strict`、`--json`、以及 `only`/`timeout`/`interval` |
 | S5 凭据不落盘 | 0 | 传入的 `EVAL_BYOK_API_KEY` 不出现在 tar/日志/脚本产物中 |
 | S6 流水线静态面 | — | `eval-regression.yml` 无 `schedule` / `push` 触发，调用 `eval-regression.sh`，且 AGENTS.md 已声明 |
+| S7 编译 bundle 契约 | 桩 `tsc` | 两次编译均带 `--types node` 与 `--typeRoots`，无 `*.test.ts` 入参；bundle 含 ESM `package.json`、MANIFEST、规则与分流脚本；workflow 调下沉脚本 |
 
 ### 4.2 变异自检（每条已验必红）
 
 1. 把 S3 的 `exit 2` 分支改为 `exit 1` ⇒ S3 转红；
 2. 去掉 `--strict` ⇒ S4 转红；
-3. 把 `::warning::` 误写成 `::error::` ⇒ S3 转红。
+3. 把 `::warning::` 误写成 `::error::` ⇒ S3 转红；
+4. 删 `--types node --typeRoots` ⇒ S7a 转红；
+5. 放开 `*.test.ts` 编入 bundle ⇒ S7a 转红；
+6. workflow 回退裸 `tsc` ⇒ S7b 转红。
 
 ### 4.3 静态门禁
 
@@ -136,6 +141,6 @@ flowchart TD
 
 ## 6. 验收锚与后续顺序
 
-1. 离线判据 S1–S6 全绿 + 3 条变异自检必红；`verify-claims` / `verify-spec-figures` / `verify-links` 全绿。
+1. 离线判据 S1–S7 全绿 + 6 条变异自检必红；`verify-claims` / `verify-spec-figures` / `verify-links` 全绿。
 2. 报告 §1.3 / §3 步 2 纠偏落档，消除「eval 不在 CI」的过时陈述。
 3. 地基立住后，再按报告 §3 顺序评估 D2（变更预览与执行对账）与 D1 Step2/Step3（规则改写与常驻收缩）；后者改动提示词语义，须以 L1 基线对账为前提。

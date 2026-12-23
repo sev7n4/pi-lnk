@@ -55,28 +55,13 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Compile eval ESM bundle
+        env:
+          BUNDLE: '${{ runner.temp }}/eval-bundle'
         run: |
           set -euo pipefail
-          BUNDLE="$RUNNER_TEMP/eval-bundle"
-          mkdir -p "$BUNDLE/prompt-registry/rules"
-          TSC="services/pi-runtime/node_modules/.bin/tsc"
-          # ⚠️ 必须是 ESM + 包内 package.json {"type":"module"}：
-          #   registry.ts 用了 import.meta.url（P2 修 __dirname 死代码引入），
-          #   runbook §3.4 的 --module commonjs 会报 TS1343。
-          #   eval 源码与生产 loader 均只依赖 node 内置模块，无需带 node_modules 入 pod。
-          "$TSC" services/pi-runtime/src/eval/*.ts \
-            --outDir "$BUNDLE" --rootDir services/pi-runtime/src \
-            --module es2022 --target es2022 --moduleResolution node \
-            --skipLibCheck --esModuleInterop
-          "$TSC" apps/server/src/agent/pi-runtime/prompt-registry.loader.ts \
-                 apps/server/src/agent/pi-runtime/prompt-registry.fallback.ts \
-            --outDir "$BUNDLE" --rootDir apps/server/src/agent/pi-runtime \
-            --module es2022 --target es2022 --moduleResolution node \
-            --skipLibCheck --esModuleInterop
-          printf '{"type":"module"}\n' > "$BUNDLE/package.json"
-          cp prompt-registry/MANIFEST.yaml "$BUNDLE/prompt-registry/"
-          cp prompt-registry/rules/*.md "$BUNDLE/prompt-registry/rules/"
-          cp deploy/eval-regression.sh deploy/eval-run-in-pod.sh "$BUNDLE/"
+          # 编译逻辑下沉为离线可桩验脚本（S7 判据在 ci.yml 守卫）：
+          #   显式 --types node --typeRoots + 排除 *.test.ts，避免 CI-only 编译失败。
+          bash deploy/compile-eval-bundle.sh "$BUNDLE"
           # 与 runbook §3.4 同款：防 macOS xattr 破坏 GNU tar
           COPYFILE_DISABLE=1 tar --no-xattrs -czf "$RUNNER_TEMP/eval.tgz" -C "$BUNDLE" .
 
