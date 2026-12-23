@@ -417,6 +417,52 @@ export function summarize(
 	};
 }
 
+/**
+ * `--json` 报告序列化（唯一实现点；cli.ts 与单测共用，保证报告与退出码同源）。
+ *
+ * ⚠️ 顶层 `degraded` = 本轮环境退化（`isDegraded`），与 cli 的 exit 2 同源；
+ *    staticPrompt 的降级另记 `staticPromptDegraded`，**绝不可复用同名键**：
+ *    `JSON.stringify` 对重复键只保留最后一个，旧实现里静态段 `degraded:false`
+ *    会静默覆盖顶层 `degraded:true`，产出「报告写 false、退出码却是 2」的自相矛盾。
+ */
+export function formatJsonReport(
+	summary: RunSummary,
+	provisioned?: { title: string; seeded: number; archiveTitle: string },
+): string {
+	return `${JSON.stringify(
+		{
+			pass: summary.pass,
+			fail: summary.fail,
+			error: summary.error,
+			total: summary.total,
+			passRate: summary.passRate,
+			degraded: summary.degraded,
+			totalTokens: summary.totalTokens,
+			...(summary.canvasSessionId ? { canvasSessionId: summary.canvasSessionId } : {}),
+			...(provisioned
+				? {
+						canvasProvisioned: true,
+						canvasTitle: provisioned.title,
+						canvasSeeded: provisioned.seeded,
+						canvasArchivedAs: provisioned.archiveTitle,
+					}
+				: {}),
+			...(summary.staticPrompt
+				? {
+						registryHash: summary.staticPrompt.registryHash,
+						registryVersion: summary.staticPrompt.registryVersion,
+						chars: summary.staticPrompt.chars,
+						appliedIds: summary.staticPrompt.appliedIds,
+						staticPromptDegraded: summary.staticPrompt.degraded,
+					}
+				: {}),
+			results: summary.results,
+		},
+		null,
+		2,
+	)}\n`;
+}
+
 export interface L1RunOptions extends RuntimeDriverOptions {
 	/** 只跑这些 case id（缺省跑全部）。用于快速迭代单条。 */
 	only?: string[];

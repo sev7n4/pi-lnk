@@ -111,7 +111,7 @@ flowchart TD
 
 ### 4.1 离线行为判据（进 `ci.yml` `deploy-guard`）
 
-`scripts/verify-eval-regression-gate.sh` 用桩替代 `node`，对 `deploy/eval-regression.sh` 执行完整场景矩阵（不是文本匹配）：
+`scripts/verify-eval-regression-gate.sh` 用桩替代 `node`，对 `deploy/eval-regression.sh` 与 workflow 的 summary 生成片段执行完整场景矩阵（不是文本匹配）；S12 落在 `eval/runner.test.ts` 的纯函数单测（随 `pnpm test` 进 CI）：
 
 | 场景 | 桩 `cli.js` 退出码 | 断言 |
 |---|---|---|
@@ -126,6 +126,7 @@ flowchart TD
 | S9 ESM import 扩展名 | — | 生产 loader 全部相对 import 带 `.js`，保证 ESM bundle 在 Node 下可解析 |
 | S10 BYOK 全路径透传 | — | `runner.ts` 单轮与多轮两处 `runEvalCase` 均透传 `llmOverride` |
 | S11 Step Summary 真判定 | — | 抽取 workflow 的 summary 生成片段真跑 PASS / DEGRADED 两种输入：必须显示 `L1_EVAL_VERDICT` 真值，禁止用 `${{ job.status }}` 冒充结果（exit 2 时 `success` ≠ 行为通过） |
+| S12 JSON 报告与退出码同源 | — | `runner.test.ts` 真跑 `formatJsonReport`：全 error + 静态段正常时，顶层 `degraded=true` 且只有一个 `"degraded"` 键，静态段降级另记 `staticPromptDegraded` |
 
 ### 4.2 变异自检（每条已验必红）
 
@@ -140,7 +141,8 @@ flowchart TD
 9. 删 missing-cli 守卫 ⇒ S8b 转红；
 10. loader 相对 import 去掉 `.js` ⇒ S9 转红；
 11. 删多轮 `runStepsAttempt` 的 BYOK 透传 ⇒ S10 转红；
-12. Step Summary 把分流真判定改回 `结果：${{ job.status }}` ⇒ S11a 转红。
+12. Step Summary 把分流真判定改回 `结果：${{ job.status }}` ⇒ S11a 转红；
+13. `formatJsonReport` 把 `staticPromptDegraded` 改回同名 `degraded` ⇒ S12 转红（2026-12-23 生产复测实测缺陷：JSON.stringify 重复键保留后者，报告写 false 而退出码是 2）。
 
 ### 4.3 静态门禁
 
