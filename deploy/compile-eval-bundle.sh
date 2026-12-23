@@ -20,7 +20,7 @@ BUNDLE="${1:?usage: compile-eval-bundle.sh <bundle-dir>}"
 TSC="${TSC:-services/pi-runtime/node_modules/.bin/tsc}"
 TYPES_ROOT="${TYPES_ROOT:-services/pi-runtime/node_modules/@types}"
 
-mkdir -p "$BUNDLE/prompt-registry/rules"
+mkdir -p "$BUNDLE/prompt-registry/rules" "$BUNDLE/deploy"
 
 FILES=()
 for f in services/pi-runtime/src/eval/*.ts; do
@@ -46,4 +46,4 @@ done
 printf '{"type":"module"}\n' > "$BUNDLE/package.json"
 cp prompt-registry/MANIFEST.yaml "$BUNDLE/prompt-registry/"
 cp prompt-registry/rules/*.md "$BUNDLE/prompt-registry/rules/"
-cp deploy/eval-regression.sh deploy/eval-run-in-pod.sh "$BUNDLE/"
+cp deploy/eval-regression.sh deploy/eval-run-in-pod.sh "$BUNDLE/deploy/"

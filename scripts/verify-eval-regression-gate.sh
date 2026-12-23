@@ -130,7 +130,7 @@ STUB
 
   if [[ -f "$WORK/bundle/package.json" ]] && grep -q '"type":"module"' "$WORK/bundle/package.json" \
      && [[ -f "$WORK/bundle/prompt-registry/MANIFEST.yaml" ]] \
-     && [[ -f "$WORK/bundle/eval-regression.sh" ]] \
+     && [[ -f "$WORK/bundle/deploy/eval-regression.sh" && -f "$WORK/bundle/deploy/eval-run-in-pod.sh" ]] \
      && grep -q "compile-eval-bundle.sh" "$WORKFLOW" \
      && ! grep -q '"\$TSC"' "$WORKFLOW"; then
     pass "S7b bundle 契约完整且 workflow 调用下沉脚本"
