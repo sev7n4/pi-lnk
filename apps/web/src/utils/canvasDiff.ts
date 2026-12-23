@@ -21,10 +21,10 @@
  *   （P1-C C2a 补的侧车通道；全量替换语义——侧车小而整体，无元素级 diff 必要）。
  * - sidecarChanged 旗标退役：C1 过渡期的 PUT 回退分支已无存在必要。
  */
-import type { CanvasAction, CanvasData } from '@lnkpi/shared'
+import { SERVER_OWNED_NODE_DATA_KEYS, type CanvasAction, type CanvasData } from '@lnkpi/shared'
 
 /**
- * 服务端专属键（与 sessions-canvas-patch.ts CLIENT_FORBIDDEN_NODE_DATA_KEYS 同名单——两份常量，勿漂移）。
+ * 服务端专属键（SSOT 在 @lnkpi/shared 的 SERVER_OWNED_NODE_DATA_KEYS，与服务端 PATCH 白名单同源）。
  *
  * P1b（2026-11-07 生产事故）：`digest` / `digestVersion` / `source` 一并收口。
  * 画布总览节点由系统管道写入，前端本地副本天然滞后；回合结束后的回拉/PATCH 循环
@@ -37,29 +37,8 @@ import type { CanvasAction, CanvasData } from '@lnkpi/shared'
  * 消费，diff 到变化一律丢弃，否则客户端整份式 PATCH 循环会抹掉 stale 标记旁路
  * L1 失效传播（spec 2026-11-15-d1-creative-asset-contract §11 风险 2）。
  */
-export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
-  'status',
-  'generationRecordId',
-  'generationStartedAt',
-  'errorMessage',
-  'proposalEpoch',
-  'digest',
-  'digestVersion',
-  'source',
-  'stale',
-  'contentHash',
-  'version',
-  // P1：身份 / 钉版 / 血统只由服务端单一写者投影，前端不得自报（与服务端名单 ratchet）
-  'assetId',
-  'pinnedVersion',
-  'derivedFrom',
-  // 交付执行事务与交付计划由服务端单一写者持有（A4b delivery-execution.service /
-  // agent-canvas-tools 写侧校验）。前端不认识 deliveryExecution，回拉/PATCH 循环的
-  // 「有→无⇒null」会抹掉服务端 running 事务 ⇒ 一次确认自动成片链断裂（2026-12-11
-  // 生产真机复现）。二者一律客户端禁写（与服务端名单 ratchet）。
-  'deliveryExecution',
-  'deliveryPlan',
-])
+// 单一真相下沉到 @lnkpi/shared 的 SERVER_OWNED_NODE_DATA_KEYS（承诺变更集与客户端 PATCH 共用）。
+export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = SERVER_OWNED_NODE_DATA_KEYS
 
 interface DiffNode {
   id: string

@@ -17,6 +17,7 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { PrismaService } from '../prisma/prisma.service'
 import { SessionsService } from './sessions.service'
 import { sanitizeClientOps, CLIENT_FORBIDDEN_NODE_DATA_KEYS } from './sessions-canvas-patch'
+import { SERVER_OWNED_NODE_DATA_KEYS } from '@lnkpi/shared'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -134,17 +135,15 @@ describe('sanitizeClientOps（C1a 纯函数）', () => {
     warn.mockRestore()
   })
 
-  it('双端 ratchet：web canvasDiff 与服务端禁写键名单逐字一致（防单侧放宽）', () => {
+  it('双端 ratchet：web canvasDiff 与服务端禁写键名单同源 SSOT（防单侧放宽）', () => {
+    expect(CLIENT_FORBIDDEN_NODE_DATA_KEYS).toBe(SERVER_OWNED_NODE_DATA_KEYS)
     const webSrc = readFileSync(
       fileURLToPath(new URL('../../../web/src/utils/canvasDiff.ts', import.meta.url)),
       'utf8',
     )
-    const block = webSrc.match(
-      /CLIENT_FORBIDDEN_NODE_DATA_KEYS[^=]*=\s*new Set\(\[([\s\S]*?)\]\)/,
-    )
-    expect(block, 'web 侧常量未找到').not.toBeNull()
-    const webKeys = [...(block?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]).sort()
-    expect(webKeys).toEqual([...CLIENT_FORBIDDEN_NODE_DATA_KEYS].sort())
+    // 判据从「两份文本逐字一致」升级为「同源引用 + 无手写副本」：单侧放宽必红。
+    expect(webSrc).toContain('SERVER_OWNED_NODE_DATA_KEYS')
+    expect(webSrc).not.toMatch(/CLIENT_FORBIDDEN_NODE_DATA_KEYS[^=]*=\s*new Set\(/)
   })
 
   it('非 whitelisted op 类型整体剥除；set_viewport 放行；脏输入安全', () => {

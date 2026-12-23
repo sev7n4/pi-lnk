@@ -17,7 +17,7 @@
  * agent/生成链路不受影响：它们走 agent-canvas-tools.persist，不经过本白名单。
  */
 import type { CanvasAction } from '@lnkpi/shared'
-import { isViewportUsable } from '@lnkpi/shared'
+import { isViewportUsable, SERVER_OWNED_NODE_DATA_KEYS } from '@lnkpi/shared'
 
 /**
  * 客户端不得写、只能由服务端链路推进的节点数据键。
@@ -27,31 +27,10 @@ import { isViewportUsable } from '@lnkpi/shared'
  * D-1（2026-11-15）：新增 stale / contentHash / version——只由服务端单一写者事务
  * 推进（agent-canvas-tools persist/commitStage 的失效传播），客户端不得回灌或清除，
  * 否则 L1 失效传播被旁路（spec 2026-11-15-d1-creative-asset-contract §11 风险 2）。
- * 与 apps/web/src/utils/canvasDiff.ts 同名常量必须逐字一致（双端 ratchet）。
+ * 名单 SSOT 已下沉到 @lnkpi/shared 的 SERVER_OWNED_NODE_DATA_KEYS，web 与 server 均接线到它。
  */
-export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
-  'status',
-  'generationRecordId',
-  'generationStartedAt',
-  'errorMessage',
-  'proposalEpoch',
-  'digest',
-  'digestVersion',
-  'source',
-  'stale',
-  'contentHash',
-  'version',
-  // P1：与 SERVER_OWNED_ASSET_FIELDS 双端 ratchet，客户端不得伪造身份 / 钉版 / 血统
-  'assetId',
-  'pinnedVersion',
-  'derivedFrom',
-  // A4b 交付执行事务 / 交付计划：服务端单一写者（delivery-execution.service 与
-  // agent-canvas-tools 写侧校验后落库）。客户端回拉/PATCH 的「有→无⇒null」会把
-  // running 事务抹成 null，执行器从此读不到事务 ⇒ 一次确认自动成片链断裂
-  // （2026-12-11 生产真机复现）。与 apps/web/src/utils/canvasDiff.ts 逐字一致。
-  'deliveryExecution',
-  'deliveryPlan',
-])
+// 单一真相下沉到 @lnkpi/shared 的 SERVER_OWNED_NODE_DATA_KEYS（承诺变更集与客户端 PATCH 共用）。
+export const CLIENT_FORBIDDEN_NODE_DATA_KEYS: ReadonlySet<string> = SERVER_OWNED_NODE_DATA_KEYS
 
 /** plain object 判定（侧车 op 载荷校验用；null/数组/标量均非）。 */
 function isPlainObject(v: unknown): v is Record<string, unknown> {

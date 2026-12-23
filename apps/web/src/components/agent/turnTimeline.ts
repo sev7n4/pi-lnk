@@ -16,7 +16,7 @@
  * - 状态行（D3/D4）不在此层——它读 store 的 activity/usage，由 SideRail 渲染。
  */
 
-import type { CanvasAction } from '@lnkpi/shared'
+import type { CanvasAction, PlanChangeSet, PlanReconciliation } from '@lnkpi/shared'
 import { summarizeToolArgs } from '@/components/agent/toolArgSummary'
 import { resolveModelDisplayName } from '@/utils/model-display'
 import {
@@ -31,7 +31,7 @@ export type QuestionItem = {
   options: { label: string; value: string }[]
   multiSelect?: boolean
   allowOther?: boolean
-  plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[] }
+  plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[]; changes?: PlanChangeSet }
   intent?: 'script_freeze'
 }
 
@@ -337,7 +337,7 @@ export type TimelineEvent =
           multiSelect?: boolean
           allowOther?: boolean
           /** P0-2（spec 2026-11-11）：propose_plan 确认卡内联方案（运行时透传；类型补齐于 P1-2）。 */
-          plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[] }
+          plan?: { summary: string; explanation?: string; steps: { content: string; activeForm?: string }[]; changes?: PlanChangeSet }
           intent?: 'script_freeze'
         }>
       }
@@ -353,6 +353,11 @@ export type TimelineEvent =
         explanation?: string
         steps: Array<{ content: string; activeForm?: string }>
       }
+    }
+  | {
+      /** D2：承诺变更 vs 实际落库动作的对账收据（服务端直产，投影为 notice part）。 */
+      type: 'plan_reconciliation'
+      data: { digest: string; result: PlanReconciliation }
     }
   | {
       type: 'error'
@@ -1093,6 +1098,27 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
           retryLabel: '可重新发送这条消息重试',
         })
       }
+      return
+    }
+    case 'plan_reconciliation': {
+      const { digest, result } = event.data
+      const id = `notice:plan-reconciliation:${digest}`
+      if (timeline.parts.some((p) => p.kind === 'notice' && p.id === id)) return
+      const text =
+        `变更对账：承诺 ${result.promised} / 落地 ${result.landed} / 一致 ${result.matched}` +
+        (result.deviations.length ? ` / 偏差 ${result.deviations.length}` : ' · 全部兑现')
+      const detail = result.deviations.length
+        ? result.deviations
+            .map((d) => `${d.kind}: ${d.op} ${d.targetId}${d.detail ? ` (${d.detail})` : ''}`)
+            .join('；')
+        : undefined
+      timeline.parts.push({
+        kind: 'notice',
+        id,
+        text,
+        ...(detail ? { detail } : {}),
+        tone: result.status === 'matched' ? 'info' : 'warn',
+      })
       return
     }
     case 'error': {

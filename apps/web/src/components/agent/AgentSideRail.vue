@@ -2903,6 +2903,10 @@ function handleEvent(event: { type: string; data: unknown }) {
       // 与 turn_settled 互斥走单口径，根治「生成费漏显 + 双计」。
       agent.trackCreditTx(event.data as CreditTxEvent['data'])
       break
+    case 'plan_reconciliation':
+      // D2：承诺变更 vs 实际落库动作的对账收据 → 时间线 notice part（复用既有渲染契约）。
+      agent.feedTimeline(event as Parameters<typeof agent.feedTimeline>[0])
+      break
     case 'turn_suspended': {
       // turn_suspended（2026-10-31 皮皮虾回合生产实证）：主流在阻塞等待边界被 pi lane
       // 挂起收尾的显式信号。run 仍活着、正等用户在画布确认/作答 —— **挂起 ≠ 断链**：

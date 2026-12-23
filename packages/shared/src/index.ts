@@ -71,6 +71,8 @@ export * from './publicMediaUrl'
 export * from './upstreamRefInline'
 export * from './textNodeFormat'
 export * from './agentContract'
+// D2 承诺变更集与执行对账（CanvasAction 意图子集 + 服务端专属字段名单 SSOT）
+export * from './planChangeSet'
 export * from './canvasLifecycle'
 // 画布动作落地 SSOT（Phase 5 收敛：web applyActionsToFlow 与 agent applyCanvasActions 均委托此处）
 export * from './canvasActionApplier'
