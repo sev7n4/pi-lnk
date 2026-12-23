@@ -360,8 +360,8 @@ D3 (eval 进 CI + prompt 单一真相)   ← 地基：无它则 D1/D2/D4 的效�
 |---|---|---|
 | **可提前全量落地（已闭环）** | D3① prompt 单一真相（#1143，L6 余量 2→428，共享 `assembleStaticSegment`） | ✅ 已合并上线 |
 | | D3③ 零样本守卫（`registry.parity.test.ts` J2 逐字符硬断言，L0 在 CI） | ✅ 已闭环；动态段盲区已显式声明 |
-| | D3② eval 按需门禁 + 退出码分流 + S1–S11 + Step Summary 真判定（#1144/#1146） | ✅ 已合并；部署/取证/复测进行中 |
-| | D2 确认卡变更预览 + 承诺执行对账（#1145，复用 `CanvasActionSchema`） | ✅ 代码已合并；runtime 部署激活中 |
+| | D3② eval 按需门禁 + 退出码分流 + S1–S11 + Step Summary 真判定（#1144/#1146） | ✅ 已合并上线，部署/取证/复测完成；复测抓到的 `--json` 重复 `degraded` 键缺陷由 #1148 修复 |
+| | D2 确认卡变更预览 + 承诺执行对账（#1145，复用 `CanvasActionSchema`） | ✅ 已合并并经 runtime 部署激活（生产 dist `reservedNodeIds` / `plan-change-schema.js` 取证通过） |
 | | D1 Step1 剩余（B-3 补完 + 工具引导下沉，L6 余量 428 ≥ 400 目标） | ✅ 已闭环（`prompt-lint` 1 条预警，硬线余量足） |
 | **不提前实施** | D4③ 子会话归属幂等 | ⛔ 已裁决暂不立项：`subagent-task.service.ts` 已有 `requestId=subagent:${callId}`，上游无同 `toolCallId` 重试 |
 | **必须等纯 BYOK 基线** | D1 Step2 规则改写 + Step3 常驻收缩 ≤28 + 同步改 A1 判据 | ⏳ 改提示词语义与工具可达性，无基线即不可证（报告 §4.3 + 用户 2026-12-23 授权口径） |
