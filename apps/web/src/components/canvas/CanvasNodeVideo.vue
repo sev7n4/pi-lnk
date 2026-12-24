@@ -4,7 +4,7 @@ import NodePendingPrompt from '@/components/canvas/NodePendingPrompt.vue'
 import NodeTaskCornerActions from '@/components/canvas/NodeTaskCornerActions.vue'
 import NodeStatusInfoButton from '@/components/canvas/NodeStatusInfoButton.vue'
 import VideoTimelineCard from '@/components/canvas/VideoTimelineCard.vue'
-import { api } from '@/services/api'
+import { requestTimelineRender } from '@/composables/useVideoTimelineEdit'
 import { isVideoTimeline } from '@lnkpi/shared'
 import { resolveVideoNodeDisplaySize } from '@/components/canvas/mediaNodeDisplaySize'
 import MediaInfoSummary from '@/components/media/MediaInfoSummary.vue'
@@ -97,13 +97,11 @@ const timelineAspectRatio = computed(() => {
   return typeof ratio === 'string' && /^\d+\s*:\s*\d+$/.test(ratio.trim()) ? ratio.trim() : undefined
 })
 
-async function requestTimelineRender() {
+async function onTimelineRenderRequest() {
   if (!timelineCard.value || !sessionId.value || !renderEnabled.value) return
   const busy = props.data.status === 'queued' || props.data.status === 'rendering'
   if (busy) return
-  if (!window.confirm('确认按当前时间线渲染成片？')) return
-  await api.post('/video-timeline/propose-render', { sessionId: sessionId.value, nodeId: props.id })
-  await api.post('/video-timeline/render', { sessionId: sessionId.value, nodeId: props.id })
+  await requestTimelineRender(sessionId.value, props.id)
 }
 /**
  * 节点尺寸：时间线是完整工作台，脱离普通视频 320px 长边包络，固定工作尺寸；
@@ -199,7 +197,7 @@ function openMediaInspector(e?: Event) {
       :status="data.status"
       :final-video-url="typeof data.url === 'string' ? data.url : undefined"
       :aspect-ratio="timelineAspectRatio"
-      @request-render="requestTimelineRender"
+      @request-render="onTimelineRenderRequest"
     />
     <div
       v-if="!timelineCard"

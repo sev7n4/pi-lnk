@@ -144,6 +144,15 @@ export const MOBILE_NODE_OPEN_EDITOR_KEY: InjectionKey<MobileNodeOpenEditorFn> =
 )
 
 /**
+ * 移动端时间线卡片 ⤢ → 打开 1:1 编辑浮层（A+B+C 2026-12-24 拍板）。
+ * 画布 fitView 把工作台压到 ≈0.356×，卡片脱离画布 transform 后仍是同一个
+ * VideoTimelineCard（compact 尺寸令牌），窗口由 MobileCanvasShell 唯一拥有。
+ */
+export type MobileNodeOpenTimelineEditorFn = (node: { id?: string; data?: any }) => void
+export const MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY: InjectionKey<MobileNodeOpenTimelineEditorFn> =
+  Symbol('mobileNodeOpenTimelineEditor')
+
+/**
  * 长按后抑制紧随的合成 click（2026-10-19 D-6）：touchend preventDefault 在个别
  * WebKit 版本不总抑制 click，节点组件与页面级 @node-click 经此对象双保险。
  * markSuppressed 记一个 350ms 短窗；窗口外的 click 一律放行。

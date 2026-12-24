@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
-import { CANVAS_MULTI_SELECT_ACTIVE_KEY } from '@/composables/canvasNodeActions'
+import {
+  CANVAS_MULTI_SELECT_ACTIVE_KEY,
+  MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY,
+} from '@/composables/canvasNodeActions'
 import { nodeTypeConfigs } from '@/components/mobile/nodeTypeConfigs'
 import MobileNodeWaveform from '@/components/mobile/MobileNodeWaveform.vue'
 import { useNodeWaveform } from '@/composables/useNodeWaveform'
@@ -376,8 +379,8 @@ const emptyCtaLabel = longPressLabel
 const TEXT_TILE_SIZE = { width: 280, height: 160 }
 const AUDIO_TILE_SIZE = { width: 280, height: 140 }
 
-/** 时间线工作台紧凑工作尺寸（与 PC 的 800×520 同结构同交互，仅尺寸差异）。 */
-const TIMELINE_COMPACT_SIZE = { width: 360, height: 480 }
+/** 时间线工作台流体紧凑尺寸（随视口适配、不满屏；与 PC 的 800×520 同结构同交互）。 */
+const TIMELINE_COMPACT_SIZE = { width: 'min(92vw, 420px)', height: 'min(72dvh, 520px)' }
 
 const tileSize = computed(() => {
   const data = (props.data ?? {}) as Record<string, unknown>
@@ -389,8 +392,8 @@ const tileSize = computed(() => {
 })
 
 const tileStyle = computed(() => ({
-  width: `${tileSize.value.width}px`,
-  height: `${tileSize.value.height}px`,
+  width: typeof tileSize.value.width === 'number' ? `${tileSize.value.width}px` : tileSize.value.width,
+  height: typeof tileSize.value.height === 'number' ? `${tileSize.value.height}px` : tileSize.value.height,
 }))
 
 /**
@@ -421,6 +424,8 @@ const timelineAspectRatio = computed(() => {
  *   但**用磁贴自有类名**（不改 PC 的 `.neo-node*` 样式 ⇒ PC 零 diff）。
  */
 const multiSelectActive = inject(CANVAS_MULTI_SELECT_ACTIVE_KEY, ref(false))
+/** 时间线 ⤢ 放大编辑：经页面注入键上抛，瓦片自身不依赖 store/router。 */
+const openTimelineEditor = inject(MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY, () => {})
 const isMultiSelected = computed(() => multiSelectActive.value && props.selected === true)
 /**
  * D4 / H1：选择模式是否激活（**统一取布尔**）。
@@ -677,6 +682,7 @@ defineExpose({ showHint })
         :final-video-url="typeof data?.url === 'string' ? data.url : undefined"
         :aspect-ratio="timelineAspectRatio"
         compact
+        @expand="openTimelineEditor({ id: id ?? '', data })"
       />
     </div>
     <div v-else-if="type === 'video' && data?.url" class="mobile-node-media-box">
