@@ -15,6 +15,9 @@ import { assertSafeOutboundUrl } from '../provider/ssrf'
 
 const UPLOADS_ROOT = join(process.cwd(), 'uploads')
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+// 外部上游 CDN 无响应时 fetch 会永久挂起，占死 video-timeline worker 的渲染槽；
+// 与 media-probe.service.ts 同用 AbortSignal.timeout，下载链路覆盖响应头 + body 流全程。
+const DOWNLOAD_TIMEOUT_MS = 180_000
 
 export type DownloadSource =
   | { kind: 'disk'; absPath: string; filename: string; mimeType?: string }
@@ -240,7 +243,9 @@ export async function openDownloadStream(
     }
   }
 
-  const upstream = await fetch(source.fetchUrl)
+  const upstream = await fetch(source.fetchUrl, {
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+  })
   if (!upstream.ok) {
     throw new BadRequestException(`上游资源不可达 (${upstream.status})`)
   }

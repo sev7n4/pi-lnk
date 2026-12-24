@@ -8,6 +8,7 @@ import {
   collectUrlsFromCanvasData,
   contentDispositionAttachment,
   MediaService,
+  openDownloadStream,
   sanitizeFilename,
 } from './media.service'
 import { PrismaService } from '../prisma/prisma.service'
@@ -136,5 +137,37 @@ describe('contentDispositionAttachment', () => {
     expect(contentDispositionAttachment('product-shot.png')).toBe(
       'attachment; filename="product-shot.png"; filename*=UTF-8\'\'product-shot.png',
     )
+  })
+})
+
+describe('openDownloadStream 超时护栏', () => {
+  it('外部上游挂起时由 AbortSignal 超时终止，不占死 worker 槽', async () => {
+    // AbortSignal.timeout 用的是原生 libuv 计时器，fake timers 无法推进；
+    // 这里以受控 signal 替代，验证「超时信号接线 + 上游挂起时可中断」这一生产行为。
+    const controller = new AbortController()
+    let capturedSignal: AbortSignal | null | undefined
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      capturedSignal = init?.signal
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          reject(capturedSignal?.reason ?? new Error('aborted'))
+        })
+      })
+    })
+    try {
+      const pending = openDownloadStream({
+        kind: 'remote',
+        fetchUrl: 'https://platform-outputs.example/hanging.mp4',
+        filename: 'hanging.mp4',
+      })
+      expect(timeoutSpy).toHaveBeenCalledWith(180_000)
+      expect(capturedSignal).toBe(controller.signal)
+      controller.abort(new Error('download timed out'))
+      await expect(pending).rejects.toThrow('download timed out')
+    } finally {
+      fetchSpy.mockRestore()
+      timeoutSpy.mockRestore()
+    }
   })
 })

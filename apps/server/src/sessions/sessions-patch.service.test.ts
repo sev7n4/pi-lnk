@@ -135,6 +135,31 @@ describe('sanitizeClientOps（C1a 纯函数）', () => {
     warn.mockRestore()
   })
 
+  it('视频时间线草稿 data.timeline 属服务端单一写者：陈旧客户端 PATCH 不得覆盖', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { sanitized, strippedKeys } = sanitizeClientOps([
+      {
+        type: 'update_node',
+        payload: {
+          id: 'vt_17fd84c5',
+          data: {
+            title: '保留标题',
+            timeline: {
+              version: 1,
+              clipCount: 1,
+              tracks: [{ nodeId: 'c1', durationSec: null }],
+            },
+          },
+        },
+      },
+    ])
+    expect(strippedKeys).toBe(1)
+    const data = (sanitized[0] as { payload: { data: Record<string, unknown> } }).payload.data
+    expect('timeline' in data).toBe(false)
+    expect(data).toEqual({ title: '保留标题' })
+    warn.mockRestore()
+  })
+
   it('双端 ratchet：web canvasDiff 与服务端禁写键名单同源 SSOT（防单侧放宽）', () => {
     expect(CLIENT_FORBIDDEN_NODE_DATA_KEYS).toBe(SERVER_OWNED_NODE_DATA_KEYS)
     const webSrc = readFileSync(
