@@ -194,6 +194,27 @@ export class VideoTimelineService {
     const timeline = node.data.timeline as VideoTimeline
     const errors = validateTimeline(timeline)
     if (errors.length) throw new BadRequestException(errors.join(','))
+    // ⭐ 同一草稿的在途渲染幂等：editly 单任务约十余分钟，重复提交只会堆积必败/重复产物。
+    const inFlight = await this.prisma.generationRecord.findFirst({
+      where: {
+        type: 'video_timeline_render',
+        sessionId: input.sessionId,
+        nodeId: input.nodeId,
+        status: { in: ['queued', 'generating'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    if (inFlight) {
+      return {
+        ok: true,
+        data: {
+          generationRecordId: inFlight.id,
+          draftNodeId: input.nodeId,
+          status: inFlight.status,
+          deduplicated: true,
+        },
+      }
+    }
     const record = await this.prisma.generationRecord.create({
       data: {
         userId: input.userId,

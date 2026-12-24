@@ -150,6 +150,15 @@ export function applyTimelineOps(
     if (op.op === 'trim') {
       const track = timeline.tracks.find((x) => x.nodeId === op.node_id)
       if (!track) return { ok: false, error: `unknown_track:${op.node_id}`, opIndex: i }
+      // ⭐ 字段名和数值双校验：旧调用误传 in_sec/out_sec 会让 undefined - undefined = NaN，
+      // 经 JSON 序列化成 null 落库 ⇒ visualDurationSec 变 0 ⇒ 渲染后护栏必报 duration_overflow。
+      if (
+        !Number.isFinite(op.source_in_sec) || op.source_in_sec < 0
+        || !Number.isFinite(op.source_out_sec) || op.source_out_sec <= op.source_in_sec
+        || (op.duration_sec !== undefined && (!Number.isFinite(op.duration_sec) || op.duration_sec <= 0))
+      ) {
+        return { ok: false, error: 'invalid_trim: source_in_sec/source_out_sec required (not in_sec/out_sec)', opIndex: i }
+      }
       track.sourceInSec = op.source_in_sec
       track.sourceOutSec = op.source_out_sec
       if (op.duration_sec !== undefined) track.durationSec = op.duration_sec
@@ -318,6 +327,9 @@ export function validateTimeline(t: VideoTimeline): string[] {
   if (!t.tracks.some((x) => x.type === 'video' || x.type === 'image')) errors.push('empty_visual_track')
   for (const track of t.tracks) {
     if (!track.nodeId || !track.url) errors.push(`missing_source:${track.nodeId || 'unknown'}`)
+    // ⭐ 时长护栏前置：NaN/null/非正 durationSec 会让 visualDurationSec 算成 0，
+    // 使 worker 在跑完十余分钟 editly 后才因 duration_overflow 判失败。
+    if (!Number.isFinite(track.durationSec) || track.durationSec <= 0) errors.push(`invalid_duration:${track.nodeId}`)
     if (track.type === 'audio') {
       if (track.audioTrackIndex !== 0 && track.audioTrackIndex !== 1) errors.push(`invalid_audio_index:${track.nodeId}`)
       if (track.startSec < 0) errors.push(`invalid_start:${track.nodeId}`)

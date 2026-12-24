@@ -50,6 +50,7 @@ describe('AgentCanvasToolsService', () => {
   const getMaterialDiagnostic = vi.fn()
   const confirmPlatformFallbackMaterial = vi.fn()
   const materialFindFirst = vi.fn()
+  const generationRecordFindFirst = vi.fn()
   const userAssetFindFirst = vi.fn()
   const persistRemote = vi.fn()
   const sliceImage = vi.fn()
@@ -204,6 +205,7 @@ describe('AgentCanvasToolsService', () => {
           useValue: {
             session: { findUnique: sessionFindUnique, update: sessionUpdate },
             userAiPreferences: { findUnique: prefsFindUnique },
+            generationRecord: { findFirst: generationRecordFindFirst },
             material: { findFirst: materialFindFirst },
             userAsset: { findFirst: userAssetFindFirst },
             userWorkflowRecipe: { create: userWorkflowRecipeCreate },
@@ -1509,6 +1511,32 @@ describe('AgentCanvasToolsService', () => {
     }
     const result = await svc.getGenerationStatus({ sessionId: 's1', nodeId: 'img-1' })
     expect(result).toEqual({ status: 'completed', url: 'https://cdn.example/img.png' })
+  })
+
+  it('getGenerationStatus 时间线草稿有在途渲染时报告真实任务态而非 pending_confirm', async () => {
+    canvas = {
+      nodes: [
+        {
+          id: 'vt_1',
+          type: 'video',
+          position: { x: 0, y: 0 },
+          data: { status: 'pending_confirm', proposalKind: 'video_timeline_render', timeline: { version: 1 } },
+        },
+      ],
+      edges: [],
+    }
+    generationRecordFindFirst.mockResolvedValueOnce({ id: 'render_1', status: 'generating' })
+    const result = await svc.getGenerationStatus({ sessionId: 's1', nodeId: 'vt_1' })
+    expect(result).toEqual({
+      status: 'generating',
+      generationRecordId: 'render_1',
+      materialId: undefined,
+      recordKind: undefined,
+    })
+    // 无在途渲染时仍返回草稿自身状态（等待用户确认）
+    generationRecordFindFirst.mockResolvedValueOnce(null)
+    const waiting = await svc.getGenerationStatus({ sessionId: 's1', nodeId: 'vt_1' })
+    expect(waiting.status).toBe('pending_confirm')
   })
 
   it('throws when session missing', async () => {

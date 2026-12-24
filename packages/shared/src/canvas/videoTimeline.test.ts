@@ -319,3 +319,27 @@ describe('applyTimelineOps · replace_source（G-1b 刷新轨道素材）', () =
     expect(track.title, '源节点无标题 ⇒ 轨道原标题必须保留').toBe('镜头1')
   })
 })
+
+describe('时长护栏（防 NaN→null 污染导致渲染后 duration_overflow）', () => {
+  it('trim 误传 in_sec/out_sec 时整批拒绝，不把 durationSec 写成 null', () => {
+    const t = base()
+    // 缺陷复现形态：agent 用 in_sec/out_sec 而非 source_in_sec/source_out_sec，
+    // 旧 reducer 计算 undefined - undefined = NaN ⇒ JSON 落库为 null ⇒ visualDurationSec=0。
+    const wrong = applyTimelineOps(t, [
+      { op: 'trim', node_id: 'v1', in_sec: 0, out_sec: 12 } as never,
+    ])
+    expect(wrong.ok).toBe(false)
+    expect(wrong.error).toContain('invalid_trim')
+    expect(wrong.error).toContain('source_in_sec/source_out_sec')
+    expect(wrong.timeline).toBeUndefined()
+    expect(visualDurationSec(t)).toBe(5)
+  })
+
+  it('validateTimeline 拒绝非有限/非正 durationSec（含 null / NaN 反序列形态）', () => {
+    for (const bad of [null, Number.NaN, 0, -1]) {
+      const t = base()
+      t.tracks[0]!.durationSec = bad as number
+      expect(validateTimeline(t), `durationSec=${String(bad)}`).toContain('invalid_duration:v1')
+    }
+  })
+})

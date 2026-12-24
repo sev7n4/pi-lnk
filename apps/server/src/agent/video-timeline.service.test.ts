@@ -19,12 +19,13 @@ function fakeDeps(initialNodes: Array<{ id: string; type: string; data: Record<s
     },
   }
   const generationCreate = vi.fn(async () => ({ id: 'gen_1' }))
+  const generationFindFirst = vi.fn(async () => null)
   const prisma = {
     session: { findFirst: async () => session },
-    generationRecord: { create: generationCreate },
+    generationRecord: { create: generationCreate, findFirst: generationFindFirst },
     $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   }
-  return { service: new VideoTimelineService(prisma as never, {} as never, {} as never), state, generationCreate }
+  return { service: new VideoTimelineService(prisma as never, {} as never, {} as never), state, generationCreate, generationFindFirst }
 }
 
 describe('VideoTimelineService', () => {
@@ -127,6 +128,39 @@ describe('VideoTimelineService', () => {
       { id: 'vt_1', type: 'video', data: { status: 'draft', timeline } },
     ])
     await expect(service.render({ sessionId: 's1', userId: 'u1', nodeId: 'vt_1' })).rejects.toThrow('渲染需要先获得用户确认')
+    expect(generationCreate).not.toHaveBeenCalled()
+    delete process.env.VIDEO_TIMELINE_RENDER_ENABLED
+  })
+
+  it('render 同一草稿有在途任务时幂等返回既有记录，不堆积重复渲染', async () => {
+    process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+    const timeline = {
+      version: 1 as const, clipCount: 1, trackOrder: ['v1'],
+      tracks: [{ nodeId: 'v1', type: 'video' as const, title: 'v', url: 'u', durationSec: 12, startSec: 0, sourceInSec: 0, sourceOutSec: 12 }],
+      export: { fileName: 'x.mp4', resolution: '1080p' as const, format: 'mp4' as const, volume: 1, muted: false, keepFullAudioTail: false },
+    }
+    const { service, generationCreate, generationFindFirst } = fakeDeps([
+      { id: 'vt_1', type: 'video', data: { status: 'pending_confirm', proposalKind: 'video_timeline_render', timeline } },
+    ])
+    generationFindFirst.mockResolvedValueOnce({ id: 'gen_inflight', status: 'generating' })
+    const res = await service.render({ sessionId: 's1', userId: 'u1', nodeId: 'vt_1' })
+    expect(res.ok).toBe(true)
+    expect(res.data).toMatchObject({ generationRecordId: 'gen_inflight', status: 'generating', deduplicated: true })
+    expect(generationCreate).not.toHaveBeenCalled()
+    delete process.env.VIDEO_TIMELINE_RENDER_ENABLED
+  })
+
+  it('render 拒绝 durationSec=null 的坏草稿（不进入十余分钟的 editly 渲染）', async () => {
+    process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+    const timeline = {
+      version: 1 as const, clipCount: 1, trackOrder: ['v1'],
+      tracks: [{ nodeId: 'v1', type: 'video' as const, title: 'v', url: 'u', durationSec: null as never, startSec: 0 }],
+      export: { fileName: 'x.mp4', resolution: '1080p' as const, format: 'mp4' as const, volume: 1, muted: false, keepFullAudioTail: false },
+    }
+    const { service, generationCreate } = fakeDeps([
+      { id: 'vt_1', type: 'video', data: { status: 'pending_confirm', proposalKind: 'video_timeline_render', timeline } },
+    ])
+    await expect(service.render({ sessionId: 's1', userId: 'u1', nodeId: 'vt_1' })).rejects.toThrow('invalid_duration:v1')
     expect(generationCreate).not.toHaveBeenCalled()
     delete process.env.VIDEO_TIMELINE_RENDER_ENABLED
   })

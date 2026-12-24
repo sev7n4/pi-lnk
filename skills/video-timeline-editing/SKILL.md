@@ -17,9 +17,10 @@ description: 视频编辑时间线。用户说「把两个镜头剪成一条 / �
 
 1. **建草稿**：用 `video_timeline_create(source_node_ids, title)` 按视觉顺序引用画布已有 image/video/audio 节点。返回值 `nodeId` 是草稿节点；此步**不渲染**，也不创建生成任务。
 2. **编辑**：用 `video_timeline_edit(node_id, ops)` 调整片段。ops 支持 `add_visual / add_audio / move_visual / trim / set_volume / remove / set_export / request_render`。任何错误整批拒绝，画布不会产生半状态。
+   - ⚠️ `trim` 的字段名是 **`source_in_sec` / `source_out_sec`**（配合 `node_id`），**不是** `in_sec` / `out_sec` / `track_order`；传错字段会被整批拒绝，不要忽略 `ok:false`。
 3. **请求确认**：确认要出片时，先调用 `video_timeline_edit(node_id, ops:[{op:"request_render"}])`，画布草稿进入 `status=pending_confirm` 且 `proposalKind=video_timeline_render`，用户可在卡片上查看并确认。
-4. **渲染**：只有用户确认后，且节点仍带上述确认事实时，才调用 `video_timeline_render(node_id)`。渲染成功后画布新增独立成片视频节点，草稿保留。
-5. **状态查询**：用现有生成状态能力查询 `generationRecordId`，不要自行宣称已导出。
+4. **渲染**：只有用户确认后，且节点仍带上述确认事实时，才调用 `video_timeline_render(node_id)`。返回 `generationRecordId` 与 `status=queued`；渲染约需十余分钟，成功后画布新增独立成片视频节点，草稿变为 `completed`。**同一草稿有在途渲染时重复调用会幂等返回既有任务，不要循环重试。**
+5. **状态查询**：用 `get_generation_status(node_id=<草稿 node_id>)` 或 `list_generation_tasks(type="video_timeline_render")` 查询真实渲染状态（`queued/generating/completed/failed`）。`pending_confirm` 只表示尚未提交渲染；不要在 `queued/generating` 期间反复重提或自行宣称已导出。
 
 ## 硬约束
 
