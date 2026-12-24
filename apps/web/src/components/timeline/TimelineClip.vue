@@ -40,7 +40,7 @@ function mmss(sec: number) {
     :title="`${index + 1}. ${track.title} · ${mmss(clipDurationSec(track))}`"
     @click.stop="emit('select', track.nodeId)"
   >
-    <span class="tl-clip-title">{{ index + 1 }}. {{ track.title }}</span>
+    <span class="tl-clip-title">{{ index + 1 }} · {{ mmss(clipDurationSec(track)) }}</span>
     <span
       class="tl-clip-handle tl-clip-handle--in"
       data-tl-trim-in

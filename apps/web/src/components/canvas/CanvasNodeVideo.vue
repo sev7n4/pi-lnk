@@ -4,17 +4,14 @@ import NodePendingPrompt from '@/components/canvas/NodePendingPrompt.vue'
 import NodeTaskCornerActions from '@/components/canvas/NodeTaskCornerActions.vue'
 import NodeStatusInfoButton from '@/components/canvas/NodeStatusInfoButton.vue'
 import VideoTimelineCard from '@/components/canvas/VideoTimelineCard.vue'
-import VideoTimelineEditorOverlay from '@/components/canvas/VideoTimelineEditorOverlay.vue'
-import { fetchTimelineSources, submitTimelineOps, type TimelineSource } from '@/composables/useVideoTimelineEdit'
-import type { TimelineOp } from '@lnkpi/shared'
 import { api } from '@/services/api'
-import type { VideoTimeline } from '@lnkpi/shared'
+import { isVideoTimeline } from '@lnkpi/shared'
 import { resolveVideoNodeDisplaySize } from '@/components/canvas/mediaNodeDisplaySize'
 import MediaInfoSummary from '@/components/media/MediaInfoSummary.vue'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { useCapabilities } from '@/composables/useCapabilities'
 import { isPartAnchoredNode } from '@/composables/useProposeAnchor'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { resolveMediaUrl } from '@/services/api-base'
 import { useNodeMediaUpload } from '@/composables/useNodeMediaUpload'
@@ -81,11 +78,6 @@ const isCompleted = computed(() => props.data.status === NODE_GENERATION_STATUS.
 /** ADR-0011：待确认态（dock 已门控）⇒ 节点本体改渲染提示词摘要，不给上传入口 */
 const isPendingConfirm = computed(() => props.data.status === NODE_PENDING_CONFIRM_STATUS)
 
-function isVideoTimeline(value: unknown): value is VideoTimeline {
-  if (!value || typeof value !== 'object') return false
-  const t = value as Partial<VideoTimeline>
-  return t.version === 1 && Array.isArray(t.trackOrder) && Array.isArray(t.tracks) && !!t.export
-}
 const timelineCard = computed(() => (isVideoTimeline(props.data.timeline) ? props.data.timeline : null))
 /**
  * 渲染能力（**服务端运行时能力位**，2026-12-09）。
@@ -97,44 +89,13 @@ const timelineCard = computed(() => (isVideoTimeline(props.data.timeline) ? prop
  *
  * ⚠️ fail-closed：能力加载中 / 端点失败 / 字段缺失 ⇒ 一律禁用。
  */
-const { videoTimelineRenderEnabled: renderEnabled, videoTimelineRenderDisabledReason: renderDisabledReason } =
-  useCapabilities()
-/** P1.4：就地浮层编辑态。 */
-const timelineEditorOpen = ref(false)
-const timelineSaveError = ref('')
-/** P2.5：打开浮层前拉画布素材源，供 add_audio 等 op 校验真实节点。 */
-const timelineSources = ref<TimelineSource[]>([])
+const { videoTimelineRenderEnabled: renderEnabled } = useCapabilities()
 
-/** P1.3：竖屏节点（h>w）让卡片时间线片段纵向堆叠，避免横线挤压。 */
-const timelinePortrait = computed(() => displaySize.value.height > displaySize.value.width)
-
-async function commitTimelineOps(ops: TimelineOp[]) {
-  if (!sessionId.value || !timelineCard.value) return
-  const res = await submitTimelineOps({ sessionId: sessionId.value, nodeId: props.id, ops })
-  if (!res.ok) {
-    timelineSaveError.value = res.error ?? '保存失败'
-    return // 保留浮层编辑态，不静默丢弃
-  }
-  timelineSaveError.value = ''
-  timelineEditorOpen.value = false // 服务端回读为准；画布经 WS 刷新节点
-}
-
-async function openTimelineEditor() {
-  timelineSaveError.value = ''
-  timelineSources.value = await fetchTimelineSources(sessionId.value ?? '')
-  timelineEditorOpen.value = true
-}
-
-/** P1.3：播放取片段真实 url（create 时从上游复制），复用现有沉浸式预览壳，不造播放器。 */
-function requestTimelinePlay(payload: { url: string; title: string; estimated: boolean }) {
-  if (!payload.url) return
-  editor.openMediaPreview({
-    url: resolveMediaUrl(payload.url),
-    kind: 'video',
-    label: payload.title,
-    nodeId: props.id,
-  })
-}
+/** 预览窗画面比例（声明比例字符串，非法不猜）。 */
+const timelineAspectRatio = computed(() => {
+  const ratio = (props.data.videoSettings as { aspectRatio?: unknown } | undefined)?.aspectRatio
+  return typeof ratio === 'string' && /^\d+\s*:\s*\d+$/.test(ratio.trim()) ? ratio.trim() : undefined
+})
 
 async function requestTimelineRender() {
   if (!timelineCard.value || !sessionId.value || !renderEnabled.value) return
@@ -144,8 +105,14 @@ async function requestTimelineRender() {
   await api.post('/video-timeline/propose-render', { sessionId: sessionId.value, nodeId: props.id })
   await api.post('/video-timeline/render', { sessionId: sessionId.value, nodeId: props.id })
 }
-/** 节点尺寸跟随素材比例（长边 320 包络，probe 真实比例优先） */
-const displaySize = computed(() => resolveVideoNodeDisplaySize(props.data as Record<string, unknown>))
+/**
+ * 节点尺寸：时间线是完整工作台，脱离普通视频 320px 长边包络，固定工作尺寸；
+ * 普通视频节点维持素材比例跟随（长边 320 包络，probe 真实比例优先）。
+ */
+const TIMELINE_WORK_SIZE = { width: 800, height: 520 }
+const displaySize = computed(() => timelineCard.value
+  ? TIMELINE_WORK_SIZE
+  : resolveVideoNodeDisplaySize(props.data as Record<string, unknown>))
 useNodeMediaInfoFooter({
   nodeId: props.id,
   url: computed(() => props.data.url),
@@ -230,12 +197,9 @@ function openMediaInspector(e?: Event) {
       :node-id="id"
       :timeline="timelineCard"
       :status="data.status"
-      :render-enabled="renderEnabled"
-      :render-disabled-reason="renderDisabledReason"
-      :portrait="timelinePortrait"
+      :final-video-url="typeof data.url === 'string' ? data.url : undefined"
+      :aspect-ratio="timelineAspectRatio"
       @request-render="requestTimelineRender"
-      @request-edit="openTimelineEditor"
-      @request-play="requestTimelinePlay"
     />
     <div
       v-if="!timelineCard"
@@ -397,14 +361,4 @@ function openMediaInspector(e?: Event) {
       />
     </div>
   </NeoBaseNode>
-  <VideoTimelineEditorOverlay
-    v-if="timelineEditorOpen && timelineCard"
-    :node-id="id"
-    :timeline="timelineCard"
-    :sources="timelineSources"
-    :save-error="timelineSaveError"
-    @close="timelineEditorOpen = false"
-    @commit="commitTimelineOps"
-    @preview="requestTimelinePlay"
-  />
 </template>

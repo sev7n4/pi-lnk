@@ -42,7 +42,9 @@ export interface TimelineAxisOptions {
 }
 
 export function useTimelineAxis(options: TimelineAxisOptions): TimelineAxis {
-  const totalSec = ref(Math.max(0, options.totalSec()))
+  // ⭐ 必须跟随 options.totalSec()  reactive 更新：split/trim/remove 会改视觉总时长，
+  // 静态 ref 快照会让 ruler 刻度与 contentWidth 停留在初始值（改完时长后刻度错位）。
+  const totalSec = computed(() => Math.max(0, options.totalSec()))
   const _zoom = ref(clampZoom(options.initialZoom ?? 1))
   const zoom = computed({
     get: (): number => _zoom.value,

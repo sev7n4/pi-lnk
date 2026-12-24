@@ -10,6 +10,7 @@ import VideoDockPanel from '@/components/canvas/dock-studio/panels/VideoDockPane
 import AudioDockPanel from '@/components/canvas/dock-studio/panels/AudioDockPanel.vue'
 import LegacyDockPanel from '@/components/canvas/dock-studio/panels/LegacyDockPanel.vue'
 import { isNodeGenerating } from '@/constants/dockStudio'
+import { isVideoTimeline } from '@lnkpi/shared'
 import type { CompositionTrack } from '@/utils/compositionUpstream'
 import type { NodeRef } from '@/composables/useNodeRefs'
 
@@ -32,6 +33,8 @@ const emit = defineEmits<{
 }>()
 
 const nodeType = computed(() => String(props.node?.type ?? ''))
+/** 时间线节点由单一工作台承载全部编辑，任何 dock 面板都不渲染。 */
+const isTimelineNode = computed(() => isVideoTimeline(props.node?.data?.timeline))
 
 const dockReadonly = computed(() => {
   if (props.generating) return true
@@ -87,7 +90,7 @@ const panelBindings = {
     @close="panelBindings.close"
   />
   <VideoDockPanel
-    v-else-if="node && nodeType === 'video'"
+    v-else-if="node && nodeType === 'video' && !isTimelineNode"
     :node="node"
     :upstream="upstream"
     :refs="refs"
@@ -114,7 +117,7 @@ const panelBindings = {
     @close="panelBindings.close"
   />
   <LegacyDockPanel
-    v-else-if="node"
+    v-else-if="node && !isTimelineNode"
     :node="node"
     :upstream="upstream"
     :mentions="mentions"

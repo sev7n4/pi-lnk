@@ -14,6 +14,8 @@ const props = defineProps<{
   index: 0 | 1
   tracks: TimelineTrack[]
   selectedNodeId?: string | null
+  /** 由宿主统一渲染左侧轨道头标签列时置 false，保证刻度/片段/播放头共享 x=0 原点。 */
+  showLabel?: boolean
 }>()
 const emit = defineEmits<{ select: [nodeId: string] }>()
 
@@ -35,7 +37,7 @@ function mmss(sec: number) {
 
 <template>
   <div class="tl-audio-row" :data-tl-audio-row="index">
-    <span class="tl-audio-label">A{{ index + 1 }}</span>
+    <span v-if="showLabel !== false" class="tl-audio-label">A{{ index + 1 }}</span>
     <div class="tl-audio-lane" :style="{ width: `${axis.contentWidth.value}px` }">
       <div
         v-for="track in laneTracks"
