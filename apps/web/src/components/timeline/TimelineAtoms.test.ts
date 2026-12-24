@@ -30,7 +30,7 @@ function dispatchPointer(el: Element, type: string, clientX: number, pointerId =
 }
 
 describe('TimelineRuler', () => {
-  it('按 px/sec 铺刻度、点击定位（含滚动偏移由 rect.left 吸收）', async () => {
+  it('按 px/sec 铺刻度、pointerdown 定位（含滚动偏移由 rect.left 吸收）', async () => {
     const axis = axisOf(10)
     const w = mount(TimelineRuler, { props: { axis, tickSec: 5 }, attachTo: document.body })
     const ticks = w.findAll('[data-tl-ruler] .tl-ruler-tick')
@@ -38,8 +38,25 @@ describe('TimelineRuler', () => {
     expect((ticks[1]!.element as HTMLElement).style.left).toBe(`${axis.secToPx(5)}px`) // 5*24=120px
     const ruler = w.get('[data-tl-ruler]').element
     stubRect(ruler, 100) // 容器已向左滚 100px ⇒ rect.left=100
-    dispatchPointer(ruler, 'click', 100 + axis.secToPx(4)) // 内容 x=96 → 4s
+    dispatchPointer(ruler, 'pointerdown', 100 + axis.secToPx(4)) // 内容 x=96 → 4s
     expect(w.emitted('seek')?.[0]).toEqual([4])
+    w.unmount()
+  })
+
+  it('刻度尺拖动连续 scrub：捕获在自身，move 持续 seek', () => {
+    const axis = axisOf(10)
+    const w = mount(TimelineRuler, { props: { axis, tickSec: 5 }, attachTo: document.body })
+    const ruler = w.get('[data-tl-ruler]').element as HTMLElement
+    stubRect(ruler, 0)
+    const captured: Element[] = []
+    ruler.setPointerCapture = (id) => { captured.push(ruler); expect(id).toBe(1) }
+    dispatchPointer(ruler, 'pointerdown', axis.secToPx(1))
+    dispatchPointer(ruler, 'pointermove', axis.secToPx(3))
+    dispatchPointer(ruler, 'pointermove', axis.secToPx(6.5))
+    dispatchPointer(ruler, 'pointerup', axis.secToPx(6.5))
+    dispatchPointer(ruler, 'pointermove', axis.secToPx(9)) // 抬手后不再 seek
+    expect(captured).toEqual([ruler])
+    expect(w.emitted('seek')).toEqual([[1], [3], [6.5]])
     w.unmount()
   })
 })
@@ -59,6 +76,28 @@ describe('TimelinePlayhead', () => {
     expect(w.emitted('seek')?.[0]).toEqual([3])
     dispatchPointer(ph, 'pointermove', axis.secToPx(4.5), 1)
     expect(w.emitted('seek')?.[1]).toEqual([4.5])
+    w.unmount()
+  })
+
+  it('真实 pointer capture 语义：捕获在播放头自身，retarget 到捕获元素的 move 仍触发 seek', () => {
+    const axis = axisOf(10)
+    const w = mount(TimelinePlayhead, {
+      props: { axis, sec: 2, height: 100 },
+      attachTo: document.body,
+    })
+    const ph = w.get('[data-tl-playhead]').element as HTMLElement
+    const layer = ph.parentElement!
+    stubRect(layer, 100) // 内容层已向左滚动 100px
+    let capturedBy: Element | null = null
+    // 模拟浏览器 setPointerCapture：记录捕获目标，并把后续事件只派发给它
+    ph.setPointerCapture = () => { capturedBy = ph }
+    layer.setPointerCapture = () => { capturedBy = layer }
+    dispatchPointer(ph, 'pointerdown', 100 + axis.secToPx(2))
+    expect(capturedBy).toBe(ph) // 不得捕获在父层，否则 move 会绕过本元素
+    dispatchPointer(capturedBy!, 'pointermove', 100 + axis.secToPx(5))
+    dispatchPointer(capturedBy!, 'pointermove', 100 + axis.secToPx(7.5))
+    dispatchPointer(capturedBy!, 'pointerup', 100 + axis.secToPx(7.5))
+    expect(w.emitted('seek')).toEqual([[2], [5], [7.5]])
     w.unmount()
   })
 

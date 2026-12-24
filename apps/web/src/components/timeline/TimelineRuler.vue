@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { TimelineAxis } from './useTimelineAxis'
 
 /**
@@ -34,10 +34,27 @@ function mmss(sec: number) {
   const v = Math.max(0, Math.round(sec))
   return `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`
 }
-function onSeek(e: MouseEvent) {
+const dragging = ref(false)
+
+function onSeek(e: PointerEvent) {
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
   // rect.left 已含滚动偏移：clientX - rect.left = 内容坐标 x
   emit('seek', props.axis.pxToSec(e.clientX - rect.left))
+}
+function onPointerDown(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement
+  dragging.value = true
+  // 与 TimelinePlayhead 同纪律：捕获在自身，保证 pointermove 持续送达
+  el.setPointerCapture?.(e.pointerId)
+  onSeek(e)
+}
+function onPointerMove(e: PointerEvent) {
+  if (dragging.value) onSeek(e)
+}
+function onPointerUp(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement
+  dragging.value = false
+  if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
 }
 </script>
 
@@ -46,7 +63,10 @@ function onSeek(e: MouseEvent) {
     class="tl-ruler"
     data-tl-ruler
     :style="{ width: `${axis.contentWidth.value}px` }"
-    @click="onSeek"
+    @pointerdown.stop="onPointerDown"
+    @pointermove="onPointerMove"
+    @pointerup="onPointerUp"
+    @pointercancel="onPointerUp"
   >
     <span
       v-for="sec in ticks"
@@ -61,7 +81,8 @@ function onSeek(e: MouseEvent) {
 .tl-ruler {
   position: relative;
   height: 18px;
-  cursor: pointer;
+  cursor: ew-resize;
+  touch-action: none;
   user-select: none;
   font-variant-numeric: tabular-nums;
 }
