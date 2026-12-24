@@ -30,6 +30,10 @@ export const SERVER_OWNED_NODE_DATA_KEYS: ReadonlySet<string> = new Set([
   'derivedFrom',
   'deliveryExecution',
   'deliveryPlan',
+  // 视频时间线草稿由 agent/服务端通过 video_timeline_edit 单一写者维护；
+  // 浏览器只读展示 data.timeline，旧画布整份式 PATCH 回拉会把服务端修好的
+  // 6 轨 durationSec 覆盖回 null ⇒ 纳入禁写键，双端（client diff / server PATCH）同步阻断。
+  'timeline',
 ])
 
 export const PLAN_CHANGE_OP_TYPES = [

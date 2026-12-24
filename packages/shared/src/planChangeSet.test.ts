@@ -143,6 +143,8 @@ describe('reconcilePlanCommitment', () => {
       'status', 'generationRecordId', 'digest', 'digestVersion', 'source',
       'stale', 'contentHash', 'assetId', 'pinnedVersion', 'derivedFrom',
       'deliveryExecution', 'deliveryPlan',
+      // 时间线草稿是服务端单一写者（防浏览器陈旧画布 PATCH 回写 durationSec=null）
+      'timeline',
     ]) {
       expect(SERVER_OWNED_NODE_DATA_KEYS.has(key)).toBe(true)
     }
