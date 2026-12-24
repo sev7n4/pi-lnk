@@ -39,6 +39,16 @@ export interface VideoTimeline {
   export: TimelineExport
 }
 
+/**
+ * 时间线草稿结构判据（PC 卡片 / 移动端瓦片 / dock 路由共用单一真相源）。
+ * 只认显式合法结构，不猜不占位；普通 video 节点无 timeline 时返回 false。
+ */
+export function isVideoTimeline(value: unknown): value is VideoTimeline {
+  if (!value || typeof value !== 'object') return false
+  const t = value as Partial<VideoTimeline>
+  return t.version === 1 && Array.isArray(t.trackOrder) && Array.isArray(t.tracks) && !!t.export
+}
+
 export type TimelineOp =
   | { op: 'add_visual'; node_id: string; at?: number; source_in_sec?: number; source_out_sec?: number; duration_sec?: number }
   | { op: 'add_audio'; node_id: string; audio_track_index: 0 | 1; start_sec: number; source_in_sec?: number; source_out_sec?: number; volume?: number; muted?: boolean }

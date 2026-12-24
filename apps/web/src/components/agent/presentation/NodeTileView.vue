@@ -17,8 +17,8 @@ import {
   resolveImageNodeDisplaySize,
   resolveVideoNodeDisplaySize,
 } from '@/components/canvas/mediaNodeDisplaySize'
-import { htmlNodeSummary, resolveTextNodeFormat, stripHtmlTags, type VideoTimeline } from '@lnkpi/shared'
-import MobileVideoTimelineTile from '@/components/mobile/MobileVideoTimelineTile.vue'
+import { htmlNodeSummary, isVideoTimeline, resolveTextNodeFormat, stripHtmlTags } from '@lnkpi/shared'
+import VideoTimelineCard from '@/components/canvas/VideoTimelineCard.vue'
 
 /**
  * 共享节点瓦片（presentation/）。
@@ -376,8 +376,12 @@ const emptyCtaLabel = longPressLabel
 const TEXT_TILE_SIZE = { width: 280, height: 160 }
 const AUDIO_TILE_SIZE = { width: 280, height: 140 }
 
+/** 时间线工作台紧凑工作尺寸（与 PC 的 800×520 同结构同交互，仅尺寸差异）。 */
+const TIMELINE_COMPACT_SIZE = { width: 360, height: 480 }
+
 const tileSize = computed(() => {
   const data = (props.data ?? {}) as Record<string, unknown>
+  if (props.type === 'video' && isVideoTimeline(data.timeline)) return TIMELINE_COMPACT_SIZE
   if (props.type === 'image') return resolveImageNodeDisplaySize(data)
   if (props.type === 'video') return resolveVideoNodeDisplaySize(data)
   if (props.type === 'audio') return AUDIO_TILE_SIZE
@@ -396,24 +400,16 @@ const tileStyle = computed(() => ({
 const placeholderLabel = computed(() => getNeoNodeMeta(props.type).label)
 
 /**
- * P1.5：视频时间线守卫。与 PC `CanvasNodeVideo.isVideoTimeline` / 服务端 reducer
- * 同一结构判据（version===1 + trackOrder/tracks 数组 + export），只认显式合法数据，
- * 不猜不占位。草稿时间线节点无 `data.url`，必须在 video 媒体分支前拦下，否则落空占位。
+ * 视频时间线守卫：复用 @lnkpi/shared 的 isVideoTimeline 单一真相源，
+ * 只认显式合法数据，不猜不占位；必须在 video 媒体分支前拦下。
  */
-function isVideoTimeline(value: unknown): value is VideoTimeline {
-  if (!value || typeof value !== 'object') return false
-  const t = value as Partial<VideoTimeline>
-  return t.version === 1 && Array.isArray(t.trackOrder) && Array.isArray(t.tracks) && !!t.export
-}
-const timelineCard = computed(() => (props.type === 'video' && isVideoTimeline(props.data?.timeline) ? props.data!.timeline as VideoTimeline : null))
-/** P2.6：全屏编辑器预览区复用节点请求的 videoSettings.aspectRatio，非法值不猜不占位。 */
+const timelineCard = computed(() => (props.type === 'video' && isVideoTimeline(props.data?.timeline) ? props.data!.timeline : null))
+/** 预览画面比例复用节点请求的 videoSettings.aspectRatio，非法值不猜不占位。 */
 const timelineAspectRatio = computed(() => {
   const settings = (props.data?.videoSettings ?? {}) as { aspectRatio?: unknown }
   const ratio = settings.aspectRatio
   return typeof ratio === 'string' && /^\d+\s*:\s*\d+$/.test(ratio.trim()) ? ratio.trim() : undefined
 })
-/** 竖屏时间线：列表在 tile 内按高度方向堆叠（与 PC 收起态同一判据）。 */
-const timelinePortrait = computed(() => tileSize.value.height > tileSize.value.width)
 
 /**
  * R4-T4：多选勾选徽标。
@@ -670,16 +666,17 @@ defineExpose({ showHint })
       <img :src="data.url" class="mobile-node-media" alt="" />
     </div>
     <!--
-      P1.5：视频时间线草稿（data.timeline，无 data.url）走列表式 tile。
-      自包含组件自行持有播放/编辑/op 提交；本瓦片保持纯渲染、零 store/router 依赖。
-      外框仍由 tileStyle（resolveVideoNodeDisplaySize）钉死，不撑破比例。
+      视频时间线草稿（data.timeline）与 PC 共用同一个完整工作台组件；
+      仅传 compact 切换尺寸令牌，DOM 结构与交互逐项一致。本瓦片保持纯渲染、零 store/router 依赖。
     -->
     <div v-else-if="timelineCard" class="mobile-node-timeline-box">
-      <MobileVideoTimelineTile
+      <VideoTimelineCard
         :node-id="id ?? ''"
         :timeline="timelineCard"
-        :portrait="timelinePortrait"
+        :status="typeof data?.status === 'string' ? data.status : undefined"
+        :final-video-url="typeof data?.url === 'string' ? data.url : undefined"
         :aspect-ratio="timelineAspectRatio"
+        compact
       />
     </div>
     <div v-else-if="type === 'video' && data?.url" class="mobile-node-media-box">
@@ -906,6 +903,7 @@ defineExpose({ showHint })
 </template>
 
 <style scoped>
+.mobile-node-timeline-box { width: 100%; height: 100%; overflow: hidden; }
 /* 瓦片根元素（四轮走查③ 2026-10-28）：透明定位容器——卡面（圆角/边框/裁切）
    收进内层 .mobile-node-tile-card，头部/底部属性行 absolute 浮于框外上下
    （PC neo-node-external-title/footer 同模式）⇒ 节点内容空间最大化。

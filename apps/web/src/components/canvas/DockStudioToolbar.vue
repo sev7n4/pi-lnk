@@ -8,6 +8,7 @@ import { useAgentMobileLayout } from '@/composables/useAgentMobileLayout'
 import { useDockCollapseState } from '@/composables/useDockCollapseState'
 import { computed, onMounted, onUnmounted, provide, watch } from 'vue'
 import { isNodeGenerating } from '@/constants/dockStudio'
+import { isVideoTimeline } from '@lnkpi/shared'
 import type { CompositionTrack } from '@/utils/compositionUpstream'
 import type { NodeRef } from '@/composables/useNodeRefs'
 import { buildSelectionTools, type SelectionToolDef } from './selectionToolModel'
@@ -97,6 +98,8 @@ watch(tapOpen, (open) => emit('collapseChange', open), { immediate: true })
 
 const visible = computed(() => {
   if (!props.node) return false
+  // 时间线节点自带唯一完整工作台，不弹视频生成 studio（单击零出现 VideoDockPanel）
+  if (isVideoTimeline(props.node.data?.timeline)) return false
   return EDITABLE_NODE_TYPES.has(String(props.node.type ?? ''))
 })
 
