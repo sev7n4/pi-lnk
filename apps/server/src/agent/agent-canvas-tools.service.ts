@@ -3460,6 +3460,27 @@ export class AgentCanvasToolsService {
     const url = typeof node.data?.url === 'string' && node.data.url ? node.data.url : undefined
     const generationRecordId = this.generationRecordIdFromNode(node)
     const materialId = this.materialIdFromNode(node)
+    // ⭐ 时间线草稿的渲染是独立 GenerationRecord，渲染期间草稿保持 pending_confirm；
+    // 联动在途渲染记录，让「等待用户确认」与「后台渲染中」在状态面上可区分。
+    if (node.data?.timeline && node.data?.proposalKind === 'video_timeline_render') {
+      const inFlight = await this.prisma.generationRecord.findFirst({
+        where: {
+          type: 'video_timeline_render',
+          sessionId: input.sessionId,
+          nodeId: input.nodeId,
+          status: { in: ['queued', 'generating'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (inFlight) {
+        return {
+          status: inFlight.status,
+          generationRecordId: inFlight.id,
+          materialId,
+          recordKind: undefined,
+        }
+      }
+    }
     const recordKind = generationRecordId ? 'studio' : materialId ? 'material' : undefined
     return {
       status,
