@@ -28,10 +28,16 @@ function commitClientX(clientX: number, target: HTMLElement) {
   emit('seek', props.snapEdges?.length ? props.axis.snapSec(clamped, props.snapEdges) : clamped)
 }
 
+/**
+ * 指针捕获必须落在播放头自身：按 Pointer Events 规范，捕获后该 pointerId 的
+ * 后续 pointermove/pointerup 会直接 retarget 到捕获元素。若捕获在父内容层，
+ * 事件不会再经过子元素 .tl-playhead，onPointerMove 永不触发（表现为「拖不动」）。
+ */
 function onPointerDown(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement
+  const layer = el.parentElement!
   dragging.value = true
-  const layer = (e.currentTarget as HTMLElement).parentElement!
-  layer.setPointerCapture?.(e.pointerId)
+  el.setPointerCapture?.(e.pointerId)
   commitClientX(e.clientX, layer)
 }
 function onPointerMove(e: PointerEvent) {
@@ -40,9 +46,9 @@ function onPointerMove(e: PointerEvent) {
   commitClientX(e.clientX, layer)
 }
 function onPointerUp(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement
   dragging.value = false
-  const layer = (e.currentTarget as HTMLElement).parentElement!
-  layer.releasePointerCapture?.(e.pointerId)
+  if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
 }
 </script>
 
@@ -78,12 +84,21 @@ function onPointerUp(e: PointerEvent) {
   touch-action: none;
 }
 .tl-playhead.is-dragging { width: 3px; }
+/* 只扩大触控/鼠标命中区，保持视觉 2px 细线与刻度/片段对齐 */
+.tl-playhead::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -6px;
+  width: 14px;
+}
 .tl-playhead-handle {
   position: absolute;
   top: -2px;
-  left: -4px;
-  width: 10px;
-  height: 10px;
+  left: -6px;
+  width: 14px;
+  height: 12px;
   background: var(--lnk-accent-text);
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }

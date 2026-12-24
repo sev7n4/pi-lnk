@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import type { VideoTimeline } from '@lnkpi/shared'
 
@@ -186,7 +188,10 @@ describe('VideoTimelineCard 单一工作台（PC 与移动端共用）', () => {
     await tick()
     const ruler = w.get('[data-tl-ruler]').element
     ruler.getBoundingClientRect = () => ({ left: 0, top: 0, width: 9999, height: 18, right: 9999, bottom: 18, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
-    ruler.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 24 })) // 1s
+    const seekEv = new Event('pointerdown', { bubbles: true })
+    Object.defineProperty(seekEv, 'clientX', { value: 24 })
+    Object.defineProperty(seekEv, 'pointerId', { value: 1 })
+    ruler.dispatchEvent(seekEv) // 1s
     await tick()
     w.get('[data-vt-split]').trigger('click')
     await tick()
@@ -242,5 +247,21 @@ describe('VideoTimelineCard 单一工作台（PC 与移动端共用）', () => {
     expect(w.get('[data-vt-timeline-content]').attributes('style')).not.toBe(before)
     expect(w.get('[data-vt-summary]').text()).toContain('暂无未提交操作')
     w.unmount()
+  })
+
+  it('预览窗单层卡片：工作台不叠描边/底色，画面框不按遗留比例造内嵌卡片', () => {
+    const src = readFileSync(resolve(__dirname, 'VideoTimelineCard.vue'), 'utf8')
+    const block = (selector: string) => {
+      const i = src.indexOf(`${selector} {`)
+      expect(i).toBeGreaterThan(-1)
+      return src.slice(i, src.indexOf('\n}', i))
+    }
+    const workbench = block('.vt-workbench')
+    expect(workbench).not.toMatch(/^\s*(border|background|border-radius):/m)
+    const frame = block('.vt-preview__frame')
+    expect(frame).not.toMatch(/^\s*(aspect-ratio|border-radius|background|margin):/m)
+    expect(frame).toContain('width: 100%')
+    expect(frame).toContain('height: 100%')
+    expect(src).not.toContain('previewFrameStyle')
   })
 })

@@ -48,14 +48,14 @@ describe('NodeTileView timeline 分支（与 PC 共用单一工作台）', () =>
     w.unmount()
   })
 
-  it('节点 videoSettings.aspectRatio 透传给预览窗画面框（9:16 → 0.5625）', () => {
+  it('遗留 videoSettings.aspectRatio 不造内嵌比例卡片，预览窗按真实视频画幅铺满', () => {
     const w = mount(NodeTileView, {
       props: {
         id: 'vt_1', type: 'video',
         data: { timeline, status: 'completed', videoSettings: { aspectRatio: '9:16' } },
       },
     })
-    expect(w.get('[data-vt-preview-frame]').attributes('style')).toContain('0.5625')
+    expect(w.get('[data-vt-preview-frame]').attributes('style')).toBeUndefined()
     w.unmount()
   })
 

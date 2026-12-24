@@ -150,13 +150,6 @@ const previewTitle = computed(() =>
   isFinalPreview.value ? (props.timeline.export.fileName || '成片') : (previewTrack.value?.title ?? ''),
 )
 const previewBadge = computed(() => (isFinalPreview.value ? '成片预览' : '片段预览 · 非合成'))
-const previewRatio = computed(() => {
-  const m = /^(\d+)\s*:\s*(\d+)$/.exec(String(props.aspectRatio ?? '').trim())
-  if (!m) return 16 / 9
-  const n = Number(m[1]) / Number(m[2])
-  return Number.isFinite(n) && n > 0 ? n : 16 / 9
-})
-const previewFrameStyle = computed(() => ({ aspectRatio: String(previewRatio.value) }))
 /** 当前源内的起播秒：成片直接等于播放头；片段 = sourceIn + 播放头相对片段起点的偏移。 */
 const previewStartOffset = computed(() => {
   if (isFinalPreview.value) return Math.max(0, playheadSec.value)
@@ -408,7 +401,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
     <!-- 预览窗：上沿整块，仅叠层控件，无独立顶栏 / 片段属性面板 -->
     <div class="vt-preview" data-vt-preview>
       <span class="vt-preview__badge" data-vt-preview-badge>{{ previewBadge }}</span>
-      <div class="vt-preview__frame" data-vt-preview-frame :style="previewFrameStyle">
+      <div class="vt-preview__frame" data-vt-preview-frame>
         <video
           v-if="previewUrl"
           ref="videoRef"
@@ -615,9 +608,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   --vt-label-w: 24px;
   width: 100%;
   padding: var(--vt-gap);
-  border: 1px solid var(--lnk-border-subtle);
-  border-radius: var(--lnk-radius-md, 8px);
-  background: var(--lnk-surface-raised);
+  /* 节点外壳已是唯一卡片：工作台自身不再叠 border / 圆角 / raised 底色 */
   color: var(--lnk-text-primary);
   font-size: var(--vt-font);
   cursor: grab;
@@ -640,7 +631,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   align-items: center;
   justify-content: center;
   min-height: var(--vt-preview-min-h);
-  border: 1px solid var(--lnk-accent-border);
+  border: 1px solid var(--lnk-border-subtle);
   border-radius: var(--lnk-radius-sm, 6px);
   background: var(--lnk-surface-sunken);
   overflow: hidden;
@@ -656,13 +647,11 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   color: var(--lnk-text-primary);
   font-size: var(--lnk-text-2xs);
 }
+/* 不再按遗留 videoSettings.aspectRatio 造内嵌卡片：视频按真实画幅 object-fit: contain 铺满预览窗 */
 .vt-preview__frame {
+  width: 100%;
   height: 100%;
-  max-height: calc(var(--vt-preview-min-h) - 8px);
-  aspect-ratio: 16 / 9;
-  margin: 4px 0 30px;
-  border-radius: var(--lnk-radius-sm, 6px);
-  background: var(--lnk-accent-subtle);
+  min-height: var(--vt-preview-min-h);
   display: flex;
   align-items: center;
   justify-content: center;
