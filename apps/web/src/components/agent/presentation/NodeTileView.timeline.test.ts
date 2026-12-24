@@ -21,6 +21,7 @@ vi.mock('@/composables/useCapabilities', async () => {
 })
 
 import NodeTileView from './NodeTileView.vue'
+import { MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY } from '@/composables/canvasNodeActions'
 
 const timeline: VideoTimeline = {
   version: 1,
@@ -73,6 +74,29 @@ describe('NodeTileView timeline 分支（与 PC 共用单一工作台）', () =>
       props: { id: 'v3', type: 'video', data: { timeline: { version: 2, tracks: [] }, status: 'completed' } },
     })
     expect(w.find('[data-vt-workbench]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('A：时间线瓦片宽高流体适配（320px 小屏不溢出，不满屏）', () => {
+    const w = mount(NodeTileView, {
+      props: { id: 'vt_1', type: 'video', data: { timeline, status: 'completed' } },
+    })
+    // jsdom 的 cssstyle 不认识 CSS min()/dvh ⇒ 读 setup 产出的尺寸对象，不读被丢弃的 style 属性
+    const raw = (w.vm as unknown as { tileStyle?: any }).tileStyle
+    const resolved = raw?.value ?? raw
+    expect(resolved).toMatchObject({ width: 'min(92vw, 420px)', height: 'min(72dvh, 520px)' })
+    w.unmount()
+  })
+
+  it('B：⤢ 经页面注入键请求 1:1 编辑浮层，瓦片零 store/router 依赖', async () => {
+    const openEditor = vi.fn()
+    const w = mount(NodeTileView, {
+      props: { id: 'vt_9', type: 'video', data: { timeline, status: 'completed', label: '成片' } },
+      global: { provide: { [MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY as symbol]: openEditor } },
+    })
+    await w.get('[data-vt-preview-fullscreen]').trigger('click')
+    expect(openEditor).toHaveBeenCalledTimes(1)
+    expect(openEditor.mock.calls[0][0]).toMatchObject({ id: 'vt_9', data: { label: '成片' } })
     w.unmount()
   })
 })

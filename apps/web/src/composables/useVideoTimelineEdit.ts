@@ -60,6 +60,17 @@ export async function fetchTimelineSources(sessionId: string): Promise<TimelineS
   }
 }
 
+/**
+ * 时间线导出渲染（propose-render + render 两步）：PC 节点壳与移动端 1:1 编辑浮层
+ * 共用同一条调用链，避免两处各写一份 API 顺序（接线优先于新建）。
+ */
+export async function requestTimelineRender(sessionId: string, nodeId: string): Promise<void> {
+  if (!sessionId || !nodeId) return
+  if (!window.confirm('确认按当前时间线渲染成片？')) return
+  await api.post('/video-timeline/propose-render', { sessionId, nodeId })
+  await api.post('/video-timeline/render', { sessionId, nodeId })
+}
+
 export async function submitTimelineOps(input: TimelineEditSubmit): Promise<TimelineEditResult> {
   if (!input.sessionId || !input.nodeId) return { ok: false, error: 'invalid_input' }
   if (!Array.isArray(input.ops)) return { ok: false, error: 'invalid_ops' }

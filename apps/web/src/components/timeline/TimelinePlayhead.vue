@@ -14,6 +14,8 @@ const props = defineProps<{
   snapEdges?: number[]
   /** 竖线覆盖的总高度（px），由宿主按轨道区高度传入。 */
   height?: number
+  /** 不可见命中区宽度（px）：画布缩放态下可由宿主反向补偿，视觉 2px 细线不变。 */
+  hitWidth?: number
 }>()
 const emit = defineEmits<{ seek: [sec: number] }>()
 
@@ -57,7 +59,11 @@ function onPointerUp(e: PointerEvent) {
     class="tl-playhead"
     data-tl-playhead
     :class="{ 'is-dragging': dragging }"
-    :style="{ left: leftPx, height: `${height ?? 100}%` }"
+    :style="{
+      left: leftPx,
+      height: `${height ?? 100}%`,
+      '--tl-playhead-hit-width': `${props.hitWidth ?? 14}px`,
+    }"
     role="slider"
     :aria-valuenow="sec"
     aria-valuemin="0"
@@ -90,14 +96,14 @@ function onPointerUp(e: PointerEvent) {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -6px;
-  width: 14px;
+  left: calc(1px - var(--tl-playhead-hit-width, 14px) / 2);
+  width: var(--tl-playhead-hit-width, 14px);
 }
 .tl-playhead-handle {
   position: absolute;
   top: -2px;
-  left: -6px;
-  width: 14px;
+  left: calc(1px - var(--tl-playhead-hit-width, 14px) / 2);
+  width: var(--tl-playhead-hit-width, 14px);
   height: 12px;
   background: var(--lnk-accent-text);
   clip-path: polygon(0 0, 100% 0, 50% 100%);

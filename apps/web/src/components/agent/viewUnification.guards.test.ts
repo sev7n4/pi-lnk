@@ -18,7 +18,7 @@ const ALLOWED_MOBILE = new Set([
   'MobileNodeEditorSheet', 'MobileNodeStatusBar', 'MobileNodeTile', 'MobileNodeHandles',
   'MobileNodeViewer',
   'MobileNodeWaveform', 'MobileReadingSurface', 'MobileSaveStatus', 'MobileSheet',
-  'MobileTabBar', 'MobileTaskSheet', 'MobileTopBar', 'MobileUndoToast', 'MobileViewerChrome',
+  'MobileTabBar', 'MobileTaskSheet', 'MobileTimelineEditorSheet', 'MobileTopBar', 'MobileUndoToast', 'MobileViewerChrome',
   'ProfilePane',
 ])
 

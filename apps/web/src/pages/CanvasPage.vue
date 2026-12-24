@@ -181,6 +181,7 @@ import {
   CANVAS_REF_PICK_REJECT_KEY,
   MOBILE_NODE_ACTION_REQUEST_KEY,
   MOBILE_NODE_OPEN_VIEWER_KEY,
+  MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY,
   MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
   type CanvasGroupResizeFn,
@@ -3079,6 +3080,12 @@ const mobileViewerNode = ref<{
 
 provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any }) => {
   mobileViewerNode.value = node
+})
+
+/** 移动端时间线 ⤢ → 1:1 编辑浮层（复用同一 VideoTimelineCard，壳层单一拥有）。 */
+const mobileTimelineEditorNode = ref<{ id?: string; type?: string; data?: any } | null>(null)
+provide(MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY, (node: { id?: string; data?: any }) => {
+  mobileTimelineEditorNode.value = node
 })
 
 /**
@@ -6870,6 +6877,8 @@ onUnmounted(() => {
       :on-node-editor-remove-ref="handleMobileNodeRemoveRef"
       :viewer-node="mobileViewerNode"
       :on-viewer-close="closeMobileViewer"
+      :timeline-editor-node="mobileTimelineEditorNode"
+      :on-timeline-editor-close="() => (mobileTimelineEditorNode = null)"
       :node-generating-count="mobileNodeTaskSummary.generatingCount"
       :node-pending-nodes="mobileNodeTaskSummary.pendingNodes"
       :node-generating-elapsed="mobileNodeTaskElapsed"

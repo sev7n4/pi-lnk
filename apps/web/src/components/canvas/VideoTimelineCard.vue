@@ -45,11 +45,14 @@ const props = defineProps<{
   sources?: TimelineSource[]
   /** 仅尺寸差异：移动端紧凑尺寸，PC 常规尺寸。 */
   compact?: boolean
+  /** 已脱离画布缩放、以 1:1 呈现（⤢ 恢复媒体全屏预览，播放头命中区恢复 14px）。 */
+  expanded?: boolean
 }>()
 
 const emit = defineEmits<{
   'request-render': []
   'op': [op: TimelineOp]
+  'expand': []
 }>()
 
 const route = useRoute()
@@ -235,8 +238,12 @@ function pauseAtEnd() {
 watch(previewUrl, () => {
   if (isPlaying.value) void nextTick(syncVideoToPlayhead)
 })
-/** 全屏放大当前预览源（复用沉浸预览壳，不替代就地播放）。 */
+/** 放大：画布缩放态的 compact 工作台先以 1:1 脱离画布容器；1:1/PC 态再放大媒体预览。 */
 function requestFullscreen() {
+  if (props.compact && !props.expanded) {
+    emit('expand')
+    return
+  }
   const url = previewUrl.value
   if (!url) return
   editor.openMediaPreview({
@@ -448,7 +455,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
           class="vt-icon nodrag"
           data-vt-preview-fullscreen
           :disabled="!previewUrl"
-          title="全屏放大当前预览"
+          :title="compact && !expanded ? '1:1 放大编辑时间线' : '全屏放大当前预览'"
           @click.stop="requestFullscreen"
         >
           <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true">
@@ -585,6 +592,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
             :axis="axis"
             :sec="playheadSec"
             :snap-edges="snapEdges"
+            :hit-width="compact && !expanded ? 36 : 14"
             @seek="seek"
           />
         </div>
@@ -616,14 +624,35 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
 }
 .vt-workbench:active { cursor: grabbing; }
 .vt-workbench--compact {
-  /* 移动端仅尺寸差异：DOM 与交互完全一致 */
-  --vt-preview-min-h: 150px;
+  /* 移动端仅尺寸/容器差异：DOM 与交互完全一致 */
+  --vt-preview-min-h: 160px;
   --vt-icon-size: var(--lnk-touch-target);
   --vt-row-h: 44px;
   --vt-audio-h: 28px;
   --vt-gap: 6px;
   --vt-font: var(--lnk-text-2xs);
   --vt-label-w: 18px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.vt-workbench--compact .vt-preview {
+  flex: 1 1 auto;
+}
+.vt-workbench--compact .vt-toolbar {
+  /* 21 个图标单行横滑，不再折 5 行吞掉预览窗高度 */
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+.vt-workbench--compact .vt-toolbar::-webkit-scrollbar {
+  display: none;
+}
+.vt-workbench--compact .vt-timeline {
+  flex: 0 0 auto;
 }
 .vt-preview {
   position: relative;

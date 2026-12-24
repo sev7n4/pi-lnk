@@ -49,7 +49,7 @@
         "pages/CanvasReadonlyPage.vue",
         "pages/ReplayPage.vue"
       ],
-      "lines": 364
+      "lines": 362
     },
     {
       "name": "CanvasNodeAudio.vue",
@@ -92,7 +92,7 @@
       "prod_refs": [
         "components/mobile/MobileNodeTile.vue"
       ],
-      "lines": 1453
+      "lines": 1459
     },
     {
       "name": "CanvasPage.vue",
@@ -101,7 +101,7 @@
         "composables/useRoutePreload.ts",
         "router/index.ts"
       ],
-      "lines": 7079
+      "lines": 7088
     },
     {
       "name": "CanvasReadonlyPage.vue",

@@ -46,6 +46,7 @@ import MobileMultiSelectBar from './MobileMultiSelectBar.vue'
 import MobileNodeActionSheet, { type MobileNodeActionNode } from './MobileNodeActionSheet.vue'
 import MobileNodeEditorSheet from './MobileNodeEditorSheet.vue'
 import MobileNodeViewer from './MobileNodeViewer.vue'
+import MobileTimelineEditorSheet from './MobileTimelineEditorSheet.vue'
 import MobileNodeCoachMark from './MobileNodeCoachMark.vue'
 import type { EditableFlowNode } from '@/composables/useSelectedNodeEditor'
 import type { UpstreamNodeContext } from '@/composables/useUpstreamNodeContext'
@@ -154,6 +155,9 @@ const props = defineProps<{
   onNodeEditorSendToAgent: (payload: { prompt: string; opinion: string }) => void
   /** 移动端全屏查看器（R1-T4/T6）：图灯箱/视频播放/音频波形/文本阅读器；null = 未打开 */
   viewerNode: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any } | null
+  /** 时间线 1:1 编辑浮层（A+B+C）：由 CanvasPage 状态驱动，壳层拥有呈现与关闭 */
+  timelineEditorNode?: { id?: string; type?: string; data?: any } | null
+  onTimelineEditorClose?: () => void
   onViewerClose: () => void
   /** 右上「⋯」= 打开与长按同一个 Menu（同源同容器，§4.6） */
   onViewerMore: () => void
@@ -555,6 +559,12 @@ watch(
       }
     "
     @bottom-action="props.onViewerBottomAction"
+  />
+  <!-- A+B+C：时间线 1:1 编辑浮层（同一 VideoTimelineCard 脱离画布 transform） -->
+  <MobileTimelineEditorSheet
+    v-if="timelineEditorNode"
+    :node="timelineEditorNode"
+    @close="props.onTimelineEditorClose?.()"
   />
   <!-- R1-T7：节点交互范式反转一次性引导（点按播放 · 长按编辑），仅画布页签首进一次 -->
   <MobileNodeCoachMark v-if="mobileAppTab === 'canvas'" />

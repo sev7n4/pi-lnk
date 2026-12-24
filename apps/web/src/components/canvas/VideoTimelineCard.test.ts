@@ -40,6 +40,7 @@ function mountCard(opts: {
   t?: VideoTimeline
   renderEnabled?: boolean
   compact?: boolean
+  expanded?: boolean
   finalVideoUrl?: string
   sources?: Array<{ nodeId: string; type: string; title?: string; url?: string }>
 } = {}) {
@@ -49,6 +50,7 @@ function mountCard(opts: {
       timeline: opts.t ?? timeline,
       renderEnabled: opts.renderEnabled ?? true,
       compact: opts.compact ?? false,
+      expanded: opts.expanded ?? false,
       finalVideoUrl: opts.finalVideoUrl,
       sources: opts.sources,
     },
@@ -263,5 +265,40 @@ describe('VideoTimelineCard 单一工作台（PC 与移动端共用）', () => {
     expect(frame).toContain('width: 100%')
     expect(frame).toContain('height: 100%')
     expect(src).not.toContain('previewFrameStyle')
+  })
+
+  it('A：compact 工具条单行横滑，预览窗 flex 占满剩余高度（不增删 DOM）', () => {
+    const src = readFileSync(resolve(__dirname, 'VideoTimelineCard.vue'), 'utf8')
+    const compact = src.slice(src.indexOf('.vt-workbench--compact {'))
+    expect(compact).toMatch(/flex-wrap:\s*nowrap/)
+    expect(compact).toMatch(/overflow-x:\s*auto/)
+    expect(compact).toMatch(/touch-action:\s*pan-x/)
+    expect(compact).toMatch(/\.vt-workbench--compact \.vt-preview\s*\{\s*flex:\s*1 1 auto/)
+  })
+
+  it('C：缩放态 compact 播放头命中区反向补偿 36px，1:1/PC 恢复 14px', () => {
+    const zoomed = mountCard({ compact: true })
+    expect(zoomed.get('[data-tl-playhead]').attributes('style')).toContain('--tl-playhead-hit-width: 36px')
+    zoomed.unmount()
+    const full = mountCard({ compact: true, expanded: true })
+    expect(full.get('[data-tl-playhead]').attributes('style')).toContain('--tl-playhead-hit-width: 14px')
+    full.unmount()
+    const pc = mountCard()
+    expect(pc.get('[data-tl-playhead]').attributes('style')).toContain('--tl-playhead-hit-width: 14px')
+    pc.unmount()
+  })
+
+  it('B：compact 非 expanded 时 ⤢ emit expand，不进媒体全屏；expanded 时恢复媒体全屏', async () => {
+    const zoomed = mountCard({ compact: true, finalVideoUrl: '/u/final.mp4' })
+    await zoomed.get('[data-vt-preview-fullscreen]').trigger('click')
+    expect(zoomed.emitted('expand')).toHaveLength(1)
+    expect(previewMock).not.toHaveBeenCalled()
+    zoomed.unmount()
+
+    const full = mountCard({ compact: true, expanded: true, finalVideoUrl: '/u/final.mp4' })
+    await full.get('[data-vt-preview-fullscreen]').trigger('click')
+    expect(full.emitted('expand')).toBeUndefined()
+    expect(previewMock).toHaveBeenCalledTimes(1)
+    full.unmount()
   })
 })
