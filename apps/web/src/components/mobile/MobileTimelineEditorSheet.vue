@@ -51,44 +51,51 @@ async function onRequestRender() {
 </script>
 
 <template>
-  <div class="vt-mobile-editor" data-vt-mobile-editor role="dialog" aria-modal="true" aria-label="时间线 1:1 编辑">
-    <header class="vt-mobile-editor__bar" nodrag @pointerdown.stop>
-      <button
-        type="button"
-        class="vt-mobile-editor__back"
-        data-vt-mobile-editor-back
-        title="返回画布"
-        @click.stop="emit('close')"
-      >
-        <svg class="vt-mobile-editor__ic" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M15 5L8 12l7 7" />
-        </svg>
-      </button>
-      <span class="vt-mobile-editor__title">{{ title }}</span>
-    </header>
-    <div class="vt-mobile-editor__body">
-      <VideoTimelineCard
-        v-if="timeline"
-        :node-id="node.id ?? ''"
-        :timeline="timeline"
-        :status="status"
-        :final-video-url="finalVideoUrl"
-        :aspect-ratio="aspectRatio"
-        :render-enabled="videoTimelineRenderEnabled"
-        :render-disabled-reason="videoTimelineRenderDisabledReason"
-        compact
-        expanded
-        @request-render="onRequestRender"
-      />
-      <div v-else class="vt-mobile-editor__empty">时间线数据不可用，请返回画布刷新节点。</div>
+  <!-- P0 层序：必须 Teleport 到 body——画布壳层 `<main class="relative z-10">` 会创建
+       堆叠上下文困住内部 z-index（对外等效 z-10），输给 Teleport 到 body 的
+       MobileTopBar（z-index: var(--lnk-z-chrome)=40）⇒ 顶栏穿栏叠字并截获返回键。
+       同 MobileNodeEditorSheet v2.1 / MobileSheet 惯例：fixed + Teleport body。 -->
+  <Teleport to="body">
+    <div class="vt-mobile-editor" data-vt-mobile-editor role="dialog" aria-modal="true" aria-label="时间线 1:1 编辑">
+      <header class="vt-mobile-editor__bar" nodrag @pointerdown.stop>
+        <button
+          type="button"
+          class="vt-mobile-editor__back"
+          data-vt-mobile-editor-back
+          title="返回画布"
+          @click.stop="emit('close')"
+        >
+          <svg class="vt-mobile-editor__ic" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 5L8 12l7 7" />
+          </svg>
+        </button>
+        <span class="vt-mobile-editor__title">{{ title }}</span>
+      </header>
+      <div class="vt-mobile-editor__body">
+        <VideoTimelineCard
+          v-if="timeline"
+          :node-id="node.id ?? ''"
+          :timeline="timeline"
+          :status="status"
+          :final-video-url="finalVideoUrl"
+          :aspect-ratio="aspectRatio"
+          :render-enabled="videoTimelineRenderEnabled"
+          :render-disabled-reason="videoTimelineRenderDisabledReason"
+          compact
+          expanded
+          @request-render="onRequestRender"
+        />
+        <div v-else class="vt-mobile-editor__empty">时间线数据不可用，请返回画布刷新节点。</div>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .vt-mobile-editor {
   position: fixed;
   inset: 0;
+  /* Teleport 到 body 后直接参与 body 层排序：顶栏 40 < 本浮层 90 < 抽屉 95 */
   z-index: 90;
   display: flex;
   flex-direction: column;
