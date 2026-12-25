@@ -154,25 +154,16 @@ function validateCameraValue(key: keyof VideoPromptPresetData['camera'], value: 
   return null
 }
 
-function validateTimeSegments(input: {
-  segments: VideoPromptPresetTimeSegment[] | undefined
-  duration: number | undefined
-  continuousTake: boolean | undefined
-}): string | null {
-  const { segments, duration, continuousTake } = input
-  const hasSegments = Array.isArray(segments) && segments.length > 0
-  const needsSegments = duration !== undefined && duration >= 8 && continuousTake === true
-
-  if (needsSegments && !hasSegments) {
-    return 'duration>=8 且 continuousTake=true 时必须提供时间分段'
-  }
-  if (duration !== undefined && duration < 8 && hasSegments) {
-    return 'duration<8 的短镜不得写时间分段'
-  }
-  if (!hasSegments) return null
-
+/**
+ * 区间连续、不重叠、从 0 起、末段覆盖 duration 的纯区间校验（单一真源）。
+ * 供 preset 硬门与分镜表 Beat 时间轴契约共用；8s / continuousTake 策略不在此层。
+ */
+export function validateTimeSegmentIntervals(
+  segments: VideoPromptPresetTimeSegment[],
+  duration?: number,
+): string | null {
   let previousEnd: number | null = null
-  for (const [index, segment] of segments!.entries()) {
+  for (const [index, segment] of segments.entries()) {
     if (!Number.isFinite(segment.startSec) || !Number.isFinite(segment.endSec)) {
       return `时间分段 ${index + 1} 的秒数必须是有限数字`
     }
@@ -194,6 +185,25 @@ function validateTimeSegments(input: {
     return '最后一个时间分段必须覆盖到声明的 duration'
   }
   return null
+}
+
+function validateTimeSegments(input: {
+  segments: VideoPromptPresetTimeSegment[] | undefined
+  duration: number | undefined
+  continuousTake: boolean | undefined
+}): string | null {
+  const { segments, duration, continuousTake } = input
+  const hasSegments = Array.isArray(segments) && segments.length > 0
+  const needsSegments = duration !== undefined && duration >= 8 && continuousTake === true
+
+  if (needsSegments && !hasSegments) {
+    return 'duration>=8 且 continuousTake=true 时必须提供时间分段'
+  }
+  if (duration !== undefined && duration < 8 && hasSegments) {
+    return 'duration<8 的短镜不得写时间分段'
+  }
+  if (!hasSegments) return null
+  return validateTimeSegmentIntervals(segments!, duration)
 }
 
 export function validateVideoPromptPreset(input: {
