@@ -254,7 +254,7 @@ describe('VideoTimelineCard 单一工作台（PC 与移动端共用）', () => {
   it('预览窗单层卡片：工作台不叠描边/底色，画面框不按遗留比例造内嵌卡片', () => {
     const src = readFileSync(resolve(__dirname, 'VideoTimelineCard.vue'), 'utf8')
     const block = (selector: string) => {
-      const i = src.indexOf(`${selector} {`)
+      const i = src.indexOf(`\n${selector} {`)
       expect(i).toBeGreaterThan(-1)
       return src.slice(i, src.indexOf('\n}', i))
     }
@@ -267,13 +267,40 @@ describe('VideoTimelineCard 单一工作台（PC 与移动端共用）', () => {
     expect(src).not.toContain('previewFrameStyle')
   })
 
-  it('A：compact 工具条单行横滑，预览窗 flex 占满剩余高度（不增删 DOM）', () => {
+  it('A：工作台基类 flex 纵向约束（PC/移动共享），compact 工具条单行横滑（不增删 DOM）', () => {
     const src = readFileSync(resolve(__dirname, 'VideoTimelineCard.vue'), 'utf8')
+    const block = (selector: string) => {
+      const i = src.indexOf(`\n${selector} {`)
+      expect(i).toBeGreaterThan(-1)
+      return src.slice(i, src.indexOf('\n}', i))
+    }
+    const workbench = block('.vt-workbench')
+    expect(workbench).toMatch(/display:\s*flex/)
+    expect(workbench).toMatch(/flex-direction:\s*column/)
+    expect(workbench).toMatch(/height:\s*100%/)
+    expect(workbench).toMatch(/min-height:\s*0/)
+    expect(block('.vt-preview')).toMatch(/flex:\s*1 1 auto/)
+    for (const selector of ['.vt-toolbar', '.vt-timeline', '.vt-status']) {
+      expect(block(selector)).toMatch(/flex:\s*0 0 auto/)
+    }
+    expect(block('.vt-workbench--compact')).not.toMatch(/display:\s*flex/)
+    const compactToolbar = block('.vt-workbench--compact .vt-toolbar')
+    expect(compactToolbar).toMatch(/flex-wrap:\s*nowrap/)
+    expect(compactToolbar).toMatch(/overflow-x:\s*auto/)
+    expect(compactToolbar).toMatch(/touch-action:\s*pan-x/)
+  })
+
+  it('PC 轨道区不被预览窗挤出节点：V1 + A1/A2 的 flex 约束落在基类而非 compact 特例', () => {
+    const src = readFileSync(resolve(__dirname, 'VideoTimelineCard.vue'), 'utf8')
+    const workbench = src.slice(src.indexOf('.vt-workbench {'), src.indexOf('.vt-workbench--compact {'))
+    expect(workbench).toMatch(/height:\s*100%/)
+    expect(workbench).toMatch(/flex-direction:\s*column/)
+    // 反回归：预览窗不得失去弹性伸缩，否则按视频固有比例撑高并顶掉 A1/A2
+    expect(workbench).not.toMatch(/flex:\s*0 0 auto[\s\S]*\.vt-preview/)
+    expect(workbench).not.toContain('aspect-ratio')
     const compact = src.slice(src.indexOf('.vt-workbench--compact {'))
-    expect(compact).toMatch(/flex-wrap:\s*nowrap/)
-    expect(compact).toMatch(/overflow-x:\s*auto/)
-    expect(compact).toMatch(/touch-action:\s*pan-x/)
-    expect(compact).toMatch(/\.vt-workbench--compact \.vt-preview\s*\{\s*flex:\s*1 1 auto/)
+    expect(compact).not.toContain('.vt-workbench--compact .vt-preview')
+    expect(compact).not.toContain('.vt-workbench--compact .vt-timeline')
   })
 
   it('C：缩放态 compact 播放头命中区反向补偿 36px，1:1/PC 恢复 14px', () => {
