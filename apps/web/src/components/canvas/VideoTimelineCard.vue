@@ -615,7 +615,13 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   --vt-font: var(--lnk-text-xs);
   --vt-label-w: 24px;
   width: 100%;
+  height: 100%;
+  min-height: 0;
   padding: var(--vt-gap);
+  /* 预览窗 + 工具栏 + 多轨时间线必须在节点高度内自洽，否则 .neo-node overflow:hidden
+     会把 V1/A1/A2 轨道整段裁掉（PC 与移动端共用同一 flex 约束，仅尺寸令牌不同） */
+  display: flex;
+  flex-direction: column;
   /* 节点外壳已是唯一卡片：工作台自身不再叠 border / 圆角 / raised 底色 */
   color: var(--lnk-text-primary);
   font-size: var(--vt-font);
@@ -624,7 +630,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
 }
 .vt-workbench:active { cursor: grabbing; }
 .vt-workbench--compact {
-  /* 移动端仅尺寸/容器差异：DOM 与交互完全一致 */
+  /* 移动端仅尺寸差异：DOM 与交互完全一致 */
   --vt-preview-min-h: 160px;
   --vt-icon-size: var(--lnk-touch-target);
   --vt-row-h: 44px;
@@ -632,16 +638,9 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   --vt-gap: 6px;
   --vt-font: var(--lnk-text-2xs);
   --vt-label-w: 18px;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-.vt-workbench--compact .vt-preview {
-  flex: 1 1 auto;
 }
 .vt-workbench--compact .vt-toolbar {
   /* 21 个图标单行横滑，不再折 5 行吞掉预览窗高度 */
-  flex: 0 0 auto;
   flex-wrap: nowrap;
   overflow-x: auto;
   overscroll-behavior-x: contain;
@@ -651,14 +650,12 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
 .vt-workbench--compact .vt-toolbar::-webkit-scrollbar {
   display: none;
 }
-.vt-workbench--compact .vt-timeline {
-  flex: 0 0 auto;
-}
 .vt-preview {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 1 1 auto;
   min-height: var(--vt-preview-min-h);
   border: 1px solid var(--lnk-border-subtle);
   border-radius: var(--lnk-radius-sm, 6px);
@@ -721,6 +718,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
 .vt-toolbar {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   gap: var(--vt-gap);
   margin: var(--vt-gap) 0;
@@ -763,7 +761,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   color: var(--lnk-text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.vt-timeline { display: flex; align-items: stretch; gap: 6px; }
+.vt-timeline { display: flex; align-items: stretch; flex: 0 0 auto; gap: 6px; }
 .vt-timeline-head {
   width: var(--vt-label-w);
   flex: none;
@@ -802,12 +800,13 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   opacity: 0.55;
 }
 .vt-status {
+  flex: 0 0 auto;
   margin-top: 6px;
   color: var(--lnk-text-secondary);
   font-variant-numeric: tabular-nums;
   font-size: var(--lnk-text-2xs);
 }
-.vt-error { margin-top: 4px; color: var(--lnk-error); }
+.vt-error { flex: 0 0 auto; margin-top: 4px; color: var(--lnk-error); }
 .vt-bad-data {
   padding: 6px 8px;
   border: 1px solid var(--lnk-error-border);
