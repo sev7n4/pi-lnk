@@ -40,6 +40,9 @@ const actualSize = ref(false)
 const canToggleActualSize = computed(() => target.value?.kind === 'image')
 const actualSizeLabel = computed(() => (actualSize.value ? '适应' : '1:1'))
 
+/** 视频加载态：元数据到达前 <video> 无固有宽高，需显式比例兜底；失败要显式报出。 */
+const videoState = ref<'loading' | 'ready' | 'error'>('loading')
+
 function toggleActualSize() {
   if (!canToggleActualSize.value) return
   actualSize.value = !actualSize.value
@@ -47,6 +50,7 @@ function toggleActualSize() {
 
 watch(target, () => {
   actualSize.value = false
+  videoState.value = 'loading'
 })
 
 function openEditorFromPreview() {
@@ -194,13 +198,19 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true))
           :src="target.url"
           controls
           autoplay
-          class="preview-media"
+          class="preview-media preview-video"
+          :class="{ 'is-loading': videoState !== 'ready' }"
+          @loadedmetadata="videoState = 'ready'"
+          @error="videoState = 'error'"
         />
         <div v-else class="preview-audio-card">
           <svg class="mx-auto mb-4 h-10 w-10 opacity-60" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19a3 3 0 11-6 0 3 3 0 016 0zm12-3a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
           <audio :src="target.url" controls autoplay class="w-[320px]" />
+        </div>
+        <div v-if="target.kind === 'video' && videoState === 'error'" class="preview-video-error">
+          <span class="preview-ctl preview-ctl-text" role="alert">视频加载失败，请检查网络或稍后重试</span>
         </div>
 
       </div>
@@ -236,6 +246,25 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true))
   margin: 0 auto;
   border-radius: 8px;
   box-shadow: none;
+}
+
+/* 元数据未到达前 <video> 无固有宽高 ⇒ 浏览器按默认 300×150 渲染成居中黑框；
+   加载中/失败均用 16:9 容器比例兜底，loadedmetadata 后交还视频自身比例。 */
+.preview-video {
+  object-fit: contain;
+}
+
+.preview-video.is-loading {
+  width: min(94vw, 1800px);
+  max-height: 92vh;
+  aspect-ratio: 16 / 9;
+}
+
+.preview-video-error {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 .preview-audio-card {

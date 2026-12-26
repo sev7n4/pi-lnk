@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 
-const editor = {
+/** reactive 才能真实模拟 store 的 ref<previewTarget> ⇒ computed/watch 会随赋值更新 */
+const editor = reactive({
   previewTarget: null as null | Record<string, unknown>,
   closeMediaPreview: vi.fn(),
   openImageEditor: vi.fn(),
-}
+})
 vi.mock('@/stores/canvasEditor', () => ({
   useCanvasEditorStore: () => editor,
 }))
@@ -136,6 +138,97 @@ describe('MediaPreviewOverlay 底部提示词条删除', () => {
     await wrapper.vm.$nextTick()
     expect(document.body.textContent).not.toContain('皮克斯3D动画风格')
     expect(document.body.querySelector('p.absolute.bottom-4'), '底部提示词条不得复活').toBeNull()
+    wrapper.unmount()
+  })
+})
+
+/**
+ * PC 灯箱视频加载期尺寸兜底（2026-12-26）：
+ * <video> 在 loadedmetadata 前没有固有宽高 ⇒ 浏览器按默认 300×150 渲染成居中的小黑框。
+ * 加载态必须给显式容器比例，且加载失败要显式报出，不能静默停在 0:00 转圈。
+ */
+describe('MediaPreviewOverlay 视频加载态与失败反馈', () => {
+  function videoEl(): HTMLVideoElement {
+    const el = document.body.querySelector<HTMLVideoElement>('video.preview-video')
+    expect(el, '找不到灯箱视频主体').toBeTruthy()
+    return el!
+  }
+
+  function mountVideo() {
+    editor.previewTarget = { url: 'https://cdn/v.mp4', kind: 'video', nodeId: 'n1' }
+    return mount(MediaPreviewOverlay, { attachTo: document.body })
+  }
+
+  it('元数据到达前用显式 16:9 兜底，不塌缩为浏览器默认 300×150', async () => {
+    const wrapper = mountVideo()
+    await wrapper.vm.$nextTick()
+
+    expect(videoEl().classList.contains('is-loading')).toBe(true)
+    const css = await import('./MediaPreviewOverlay.vue?raw')
+    const loadingRule = css.default.match(/\.preview-video\.is-loading\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(loadingRule).toMatch(/aspect-ratio\s*:/)
+    expect(loadingRule).toMatch(/width\s*:/)
+    wrapper.unmount()
+  })
+
+  it('loadedmetadata 后交还视频固有比例，不销毁视频元素', async () => {
+    const wrapper = mountVideo()
+    await wrapper.vm.$nextTick()
+
+    const video = videoEl()
+    video.dispatchEvent(new Event('loadedmetadata'))
+    await wrapper.vm.$nextTick()
+
+    expect(document.body.contains(video)).toBe(true)
+    expect(video.classList.contains('is-loading')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('加载失败时显式提示，而不是静默停在转圈', async () => {
+    const wrapper = mountVideo()
+    await wrapper.vm.$nextTick()
+
+    videoEl().dispatchEvent(new Event('error'))
+    await wrapper.vm.$nextTick()
+
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('视频加载失败')
+    wrapper.unmount()
+  })
+
+  it('切换预览目标后加载态与失败提示重置', async () => {
+    const wrapper = mountVideo()
+    await wrapper.vm.$nextTick()
+
+    videoEl().dispatchEvent(new Event('error'))
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[role="alert"]')).toBeTruthy()
+
+    editor.previewTarget = { url: 'https://cdn/v2.mp4', kind: 'video', nodeId: 'n2' }
+    await wrapper.vm.$nextTick()
+
+    expect(document.body.querySelector('[role="alert"]')).toBeNull()
+    expect(videoEl().classList.contains('is-loading')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('视频加载态与失败态都不误渲染音频卡片', async () => {
+    const wrapper = mountVideo()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('.preview-audio-card')).toBeNull()
+
+    videoEl().dispatchEvent(new Event('error'))
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('.preview-audio-card')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('音频预览仍正常渲染音频卡片', async () => {
+    editor.previewTarget = { url: 'https://cdn/a.mp3', kind: 'audio', nodeId: 'n1' }
+    const wrapper = mount(MediaPreviewOverlay, { attachTo: document.body })
+    await wrapper.vm.$nextTick()
+
+    expect(document.body.querySelector('.preview-audio-card audio')).toBeTruthy()
+    expect(document.body.querySelector('video.preview-video')).toBeNull()
     wrapper.unmount()
   })
 })
