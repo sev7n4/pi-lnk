@@ -5,7 +5,7 @@
  * 时间线是等待态 + 执行态的**单一真相**，状态行与对话流内联卡读同一份，结构性消除「状态行抢跑」。
  * 浮层与对话流同源（见 composer-overlay-trace-boundary 设计），不走 runtime activity 双源。
  */
-import { LLM_RETRY_NOTICE_ID, type TimelinePart } from '@/components/agent/turnTimeline'
+import { isRetryTransientPart, type TimelinePart } from '@/components/agent/turnTimeline'
 import { presentToolStep } from '@/components/agent/toolPresentation'
 
 /**
@@ -42,7 +42,7 @@ export function turnLiveStatus(parts?: TimelinePart[]): string {
   for (let i = (parts?.length ?? 0) - 1; i >= 0; i -= 1) {
     const p = parts![i]!
     // L1-B：上游重试瞬时态（内存 notice，不落库）——真实进展到达时由 applyTimelineEvent 清位
-    if (p.kind === 'notice' && p.id === LLM_RETRY_NOTICE_ID) return p.text
+    if (p.kind === 'notice' && isRetryTransientPart(p)) return p.text
     if (p.kind === 'text' && p.status === 'streaming') return '生成回复中'
     if (p.kind === 'thinking' && p.status === 'running') return '深度思考中'
     if (p.kind === 'tool' && p.status === 'running') {

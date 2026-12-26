@@ -22,7 +22,7 @@ import AskUserCard from '@/components/agent/AskUserCard.vue'
 import AutoApproveGlyph from '@/components/agent/AutoApproveGlyph.vue'
 import { presentToolStep } from '@/components/agent/toolPresentation'
 import { useDisclosure } from '@/components/agent/useDisclosure'
-import type { TimelinePart, ThinkingPart } from '@/components/agent/turnTimeline'
+import { isRetryTransientPart, type TimelinePart, type ThinkingPart } from '@/components/agent/turnTimeline'
 import {
   resolveProposalNodeData,
   proposalCreditCost,
@@ -417,6 +417,9 @@ const hasContent = computed(() => props.parts.length > 0)
 // 收口双门禁：streaming 且未出现稳定 id notice:turn-summary。清单是 taskProgress 投影，留在轮首，
 // 收口后折叠留凭据（Codex 范式），两者都不写 parts、不落库（结构保证：纯渲染期派生）。
 const currentStateText = computed(() => turnLiveStatus(props.parts))
+// L1-B 去重：重试瞬时态 notice 只是 currentStateText 的载体，parts 循环跳过它，
+// 否则「重试中 (4/4) · 4s 后重试」会同时出现在 notice 行与流尾当前态行（重复两条）。
+const visibleParts = computed(() => props.parts.filter((p) => !isRetryTransientPart(p)))
 const checklist = computed(() => deriveTurnChecklistView(props.taskProgress))
 const turnFinalized = computed(() => isTurnFinalized(props.parts))
 const turnStateVisible = computed(() => Boolean(props.streaming && !turnFinalized.value))
@@ -526,7 +529,7 @@ const rootClass = computed(() =>
         </li>
       </ul>
     </details>
-    <template v-for="part in parts" :key="part.id">
+    <template v-for="part in visibleParts" :key="part.id">
       <!-- thinking：折叠契约（2026-10-14）——展示默认值（running 展开 / done 收起）仅在
            用户未表达意图时生效；用户点过后由 @toggle 记录意图，后续 patch 不再改写。
            ⛔ 不可写成 `<details :open="part.status === 'running'">`：那会把默认值当受控值，
