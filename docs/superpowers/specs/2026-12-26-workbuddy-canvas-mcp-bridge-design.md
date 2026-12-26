@@ -154,7 +154,7 @@ flowchart LR
 **写侧四条硬护栏**
 
 1. **op 类型本地收窄**：只允许 `add_node` / `update_node` / `remove_node` / `add_edge` / `remove_edge`。**禁止** `set_groups` 与 `set_composition_run_group`（`sanitizeClientOps` 允许，但二者是**全量替换**语义的侧车 op，误写会整体覆盖分组），**禁止** `set_viewport`（对创作无意义且有 `isViewportUsable` 闸门）。
-2. **nodeType 本地收窄**：`add_node.payload.nodeType` 必须 ∈ `image` / `video` / `audio` / `text`（`NODE_TYPES` 全集）。`prompt` / `group` / `shot` / `sceneComposer` 已下线、`mediaInput` / `videoComposition` / `worldModel` 有意不支持 —— 提交它们会被**静默丢弃**。
+2. **nodeType 本地收窄**：`add_node.payload.nodeType` 必须 ∈ `image` / `video` / `audio` / `text`（`NODE_TYPES` 全集）。`prompt` / `group` / `shot` / `sceneComposer` 已下线、`mediaInput` / `videoComposition` / `worldModel` 有意不支持 —— 提交它们会被**静默丢弃**。另 **`add_node` 必须携带客户端生成的非空 `payload.id`**（`CanvasActionSchema` 中该字段为 optional，但写后回读校验需要稳定标识，故在桥侧设为必填）。
 3. **`ops` 1–200**（服务端 `ArrayMaxSize(200)`）；形状 `{ type, payload }`；服务端 `sanitizeClientOps` 为字段权威，桥不重复实现服务端字段白名单。
 4. **写后回读校验（必需）**：`PATCH` 的响应 `{ applied: N }` 中 **N = `sanitized.length`（白名单后数量），不等于实际生效数**；`droppedOps` / `strippedKeys` / `onSkipped`（`node_not_found` / `duplicate_edge` / `invalid_viewport`）**全部只进 `console.warn` 与内存 metrics，不进响应**。因此桥必须在提交后重新读取画布，逐条核对本次 ops 声称的节点/边是否真的落地，并返回 `{ submitted, applied, verified, mismatches[] }`；`verified < 期望` ⇒ `isError: true` + 明细。
 
