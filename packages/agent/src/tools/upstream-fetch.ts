@@ -36,7 +36,7 @@ export class UpstreamTimeoutError extends Error {
   readonly code = 'UPSTREAM_TIMEOUT'
 
   constructor(
-    readonly url: string,
+    readonly url: string | URL,
     readonly timeoutMs: number,
   ) {
     // ⚠️ 文案必须含 ASCII 的 `timeout`：`upstream-retry.ts` 的
@@ -48,8 +48,10 @@ export class UpstreamTimeoutError extends Error {
 }
 
 export interface UpstreamFetchInit extends RequestInit {
-  /** 单次尝试的超时（ms）。默认 {@link UPSTREAM_FETCH_TIMEOUT_MS}。 */
-  timeoutMs?: number
+	/** 单次尝试的超时（ms）。默认 {@link UPSTREAM_FETCH_TIMEOUT_MS}。 */
+	timeoutMs?: number
+	/** undici dispatcher（如直连 Agent / 代理 ProxyAgent）；Node 全局 fetch 原生支持。 */
+	dispatcher?: unknown
 }
 
 /**
@@ -70,7 +72,7 @@ export interface UpstreamFetchInit extends RequestInit {
  */
 export async function boundedFetch(
 	impl: typeof fetch,
-	url: string,
+	url: string | URL,
 	init: UpstreamFetchInit = {},
 ): Promise<Response> {
 	const { timeoutMs = UPSTREAM_FETCH_TIMEOUT_MS, signal, ...rest } = init
@@ -111,6 +113,6 @@ export async function boundedFetch(
  * - 不使用 `AbortSignal.timeout/any`：手写 `AbortController` 以兼容低版本
  *   Node，并且能精确区分「我方超时」与「调用方中止」。
  */
-export async function upstreamFetch(url: string, init: UpstreamFetchInit = {}): Promise<Response> {
+export async function upstreamFetch(url: string | URL, init: UpstreamFetchInit = {}): Promise<Response> {
 	return boundedFetch(fetch, url, init)
 }

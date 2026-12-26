@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BadRequestException } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { CryptoService } from './crypto.service'
-import { ProviderService } from './provider.service'
+import { ChannelEgressError } from './outbound-fetch'
+import { formatPullModelsFetchError, ProviderService } from './provider.service'
 import { WebdavService } from './webdav.service'
 import { PrismaService } from '../prisma/prisma.service'
 import { encodeChannelModel, STUDIO_MODEL_CATALOG } from '@lnkpi/shared'
@@ -591,6 +592,42 @@ describe('ProviderService', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(timeout))
 
     await expect(svc.pullModels('u1', ch.id)).rejects.toThrow(/api\.apimart\.ai/)
+    expect(
+      formatPullModelsFetchError(
+        new ChannelEgressError('api.deepseek.com', '出站代理不可用，直连重试仍失败'),
+        'api.deepseek.com',
+      ),
+    ).toContain('出站代理不可用，直连重试仍失败')
+  })
+
+  it('pullAllModels 不吞掉单渠道失败，逐条回传 failures', async () => {
+    await svc.createChannel('u1', {
+      name: 'ok-channel',
+      apiFormat: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-ok',
+    })
+    await svc.createChannel('u1', {
+      name: 'bad-channel',
+      apiFormat: 'openai',
+      baseUrl: 'https://api.apimart.ai/v1',
+      apiKey: 'sk-bad',
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: URL) => {
+        if (String(url).includes('apimart')) {
+          throw new ChannelEgressError('api.apimart.ai', '出站代理不可用，直连重试仍失败')
+        }
+        return { status: 200, ok: true, json: async () => ({ data: [{ id: 'gpt-4o' }] }) }
+      }),
+    )
+
+    const out = await svc.pullAllModels('u1')
+    expect(out.channels).toHaveLength(2)
+    expect(out.failures).toHaveLength(1)
+    expect(out.failures[0]).toMatchObject({ name: 'bad-channel' })
+    expect(out.failures[0]!.error).toContain('出站代理不可用')
   })
 
   it('rejects intranet WebDAV URL on update and test', async () => {

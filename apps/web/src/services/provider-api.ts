@@ -98,11 +98,28 @@ export type UpdateWebdavInput = {
   clearPassword?: boolean
 }
 
-type ApiEnvelope<T> = { code: number; message: string; data: T }
+type ApiEnvelope<T> = {
+  code: number
+  message: string
+  data: T
+  failures?: Array<{ id: string; name: string; error: string }>
+}
+
+export type PullAllModelsResult = {
+  channels: ProviderChannelPublic[]
+  failures: Array<{ id: string; name: string; error: string }>
+}
 
 async function unwrap<T>(promise: Promise<{ data: ApiEnvelope<T> }>): Promise<T> {
   const res = await promise
   return res.data.data
+}
+
+async function unwrapPullAll(
+  promise: Promise<{ data: ApiEnvelope<ProviderChannelPublic[]> }>,
+): Promise<PullAllModelsResult> {
+  const res = await promise
+  return { channels: res.data.data, failures: res.data.failures ?? [] }
 }
 
 export const providerApi = {
@@ -118,7 +135,7 @@ export const providerApi = {
     unwrap(api.delete<ApiEnvelope<{ id: string }>>(`/provider/channels/${id}`)),
 
   pullAllModels: () =>
-    unwrap(api.post<ApiEnvelope<ProviderChannelPublic[]>>('/provider/channels/pull-all')),
+    unwrapPullAll(api.post<ApiEnvelope<ProviderChannelPublic[]>>('/provider/channels/pull-all')),
 
   pullModels: (id: string) =>
     unwrap(api.post<ApiEnvelope<ProviderChannelPublic>>(`/provider/channels/${id}/pull-models`)),

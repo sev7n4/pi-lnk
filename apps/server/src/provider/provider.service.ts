@@ -33,6 +33,7 @@ import {
 import type { ModelAvailability } from './upstream-probe-logic'
 import { assertSafeOutboundUrl } from './ssrf'
 import { WebdavService } from './webdav.service'
+import { ChannelEgressError, fetchChannelModels } from './outbound-fetch'
 
 export const PLATFORM_CHANNEL_ID = 'platform'
 
@@ -213,6 +214,7 @@ function catalogModels(): ChannelModelEntry[] {
 
 /** Turn undici/network fetch failures into actionable BYOK pull-models errors. */
 export function formatPullModelsFetchError(err: unknown, host: string): string {
+  if (err instanceof ChannelEgressError) return err.message
   const root = err instanceof Error && err.cause instanceof Error ? err.cause : err
   const code =
     root && typeof root === 'object' && 'code' in root ? String((root as { code?: string }).code) : ''
@@ -421,13 +423,11 @@ export class ProviderService {
 
     let response: Response
     try {
-      response = await fetch(modelsUrl, {
-        redirect: 'manual',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          Accept: 'application/json',
-        },
+      const outcome = await fetchChannelModels(modelsUrl, {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
       })
+      response = outcome.response
     } catch (err) {
       throw new BadRequestException(formatPullModelsFetchError(err, modelsUrl.hostname))
     }
@@ -508,18 +508,31 @@ export class ProviderService {
     return this.toPublicChannel(row, { readOnly: false })
   }
 
-  async pullAllModels(userId: string) {
+  /**
+   * 逐渠道拉取模型；失败不再被静默吞掉，而是回传 `failures` 供 UI 如实展示。
+   * `channels` 保持全量（失败渠道返回最新落库态），兼容旧调用方只读 `data` 数组。
+   */
+  async pullAllModels(userId: string): Promise<{
+    channels: ChannelPublic[]
+    failures: Array<{ id: string; name: string; error: string }>
+  }> {
     const channels = await this.prisma.providerChannel.findMany({ where: { userId } })
     const results: ChannelPublic[] = []
+    const failures: Array<{ id: string; name: string; error: string }> = []
     for (const channel of channels) {
       try {
         results.push(await this.pullModels(userId, channel.id))
-      } catch {
+      } catch (err) {
         const fresh = await this.prisma.providerChannel.findUnique({ where: { id: channel.id } })
         results.push(this.toPublicChannel(fresh ?? channel, { readOnly: false }))
+        failures.push({
+          id: channel.id,
+          name: channel.name,
+          error: err instanceof Error ? err.message : String(err),
+        })
       }
     }
-    return results
+    return { channels: results, failures }
   }
 
   async updatePreferences(userId: string, input: UpdatePreferencesInput) {
