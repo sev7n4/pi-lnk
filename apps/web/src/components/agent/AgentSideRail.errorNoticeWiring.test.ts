@@ -1,3 +1,4 @@
+/** @vitest-environment node */
 /**
  * run 失败零感知修复（2026-11-17，U-3 活体复测未竟的根因刀）。
  *
@@ -48,5 +49,21 @@ describe('AgentSideRail case error：失败轮文案必须走兜底通道（零�
 
   it('③ friendly 文案映射仍在（model_not_found 桶别被顺手删掉）', () => {
     expect(errorCase).toContain('friendlyAssistantError(')
+  })
+})
+
+describe('L2-D：配额墙恢复时刻与一键换模型重试接线', () => {
+  it('error 分支消费 quota_scope/retry_after_at/alternatives，且 alternatives 仅在配额墙下生效', () => {
+    expect(errorCase).toContain('quota_scope')
+    expect(errorCase).toContain('retry_after_at')
+    expect(errorCase).toContain('quotaRecoveryText(')
+    expect(errorCase).toContain('data.quota_scope ? data.alternatives ?? [] : []')
+  })
+
+  it('换模型按钮复用 dockNotice.action 与既有 sendMessage 通路', () => {
+    expect(errorCase).toContain('action: {')
+    expect(errorCase).toContain('retryWithQuotaAlternative(')
+    expect(sfcCode).toContain('planningModel.value = modelKey')
+    expect(sfcCode).toContain('sendMessage(lastSubmittedMessage, undefined, false, true)')
   })
 })

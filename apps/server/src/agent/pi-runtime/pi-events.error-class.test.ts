@@ -32,3 +32,27 @@ describe('classifyPiRunError：invalid_input 分类', () => {
     ).toBe('rate_limit')
   })
 })
+
+describe('classifyPiRunError：L2 配额墙结构化事实', () => {
+  const now = Date.parse('2026-12-26T04:22:05.960Z')
+
+  it('生产日配额墙原文带 quota_scope/retry_after_at/strategy', () => {
+    const info = classifyPiRunError(
+      asEvent(
+        'HTTP 429: {"error":{"message":"You have used up today\'s text quota and are now limited to 1 request every 5 minutes. Try again after 04:27:03Z"}}',
+      ),
+      now,
+    )
+    expect(info?.kind).toBe('rate_limit')
+    expect(info?.quota).toEqual({
+      quotaScope: 'daily',
+      retryAfterAt: Date.parse('2026-12-26T04:27:03Z'),
+      strategy: 'fail_fast',
+    })
+    expect(now).toBeLessThan(info!.quota!.retryAfterAt!)
+  })
+
+  it('裸 429 无限流结构化事实（quota 缺省）', () => {
+    expect(classifyPiRunError(asEvent('HTTP 429 Too Many Requests'))?.quota).toBeUndefined()
+  })
+})

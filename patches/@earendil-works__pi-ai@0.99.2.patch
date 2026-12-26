@@ -11,3 +11,19 @@ index 68aa0553de03aab4f7a47084995732f83ae4de00..82342912c85704343552d1726cd37718
      isError: boolean;
      timestamp: number;
  } : never;
+diff --git a/dist/utils/retry.js b/dist/utils/retry.js
+index 38781fbb440d41ad5f53bc216c27422c2be01074..8969096f57c22dd7ca74cf537c573499ff227073 100644
+--- a/dist/utils/retry.js
++++ b/dist/utils/retry.js
+@@ -16,6 +16,11 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
+     "out of budget",
+     "quota exceeded",
+     "billing",
++    // lnkpi: agnes-hub daily text quota wall (2026-12-26). Upstream "quota exceeded"
++    // does not match "used up today's text quota ... 1 request every 5 minutes",
++    // so 429 quota walls were retried 3 times with futile backoff.
++    "used up today's text quota",
++    "1 request every",
+     // Sign in with ChatGPT: the subscription's shared usage limit, which resets
+     // after hours rather than seconds.
+     "subscription_sharing_usage_limit_exceeded",
