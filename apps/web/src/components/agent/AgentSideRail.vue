@@ -1872,6 +1872,20 @@ function onRetryTurn() {
  */
 let lastSubmittedMessage = ''
 
+/** L2：把 epoch ms 恢复时刻格式化为本地 HH:MM 文案（无时刻返回空串，零错误原文回传）。 */
+function quotaRecoveryText(retryAfterAt?: number): string {
+  if (typeof retryAfterAt !== 'number' || !Number.isFinite(retryAfterAt) || retryAfterAt <= 0) return ''
+  const d = new Date(retryAfterAt)
+  return `预计 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 恢复`
+}
+
+/** L2-D：一键换模型重试——复用既有 planningModel + sendMessage 通路，不新建请求端点。 */
+async function retryWithQuotaAlternative(modelKey: string): Promise<void> {
+  if (!modelKey || !lastSubmittedMessage) return
+  planningModel.value = modelKey
+  await sendMessage(lastSubmittedMessage, undefined, false, true)
+}
+
 /** 去重拒绝后的显式逃生口：用被拒原话强制重发一次（随机幂等键仍由服务端校验）。 */
 function resendRefused() {
   const msg = agent.turnRefusalDetail?.message
@@ -3224,6 +3238,10 @@ function handleEvent(event: { type: string; data: unknown }) {
         error_type?: string
         retry_hint?: string
         tool_name?: string
+        quota_scope?: 'daily' | 'minute' | 'unknown'
+        retry_after_at?: number
+        strategy?: 'fail_fast' | 'retry_after'
+        alternatives?: Array<{ modelKey: string; displayName: string; reason?: string }>
       }
       agent.markTurnError(data)
       agent.trackStructuredError(data)
@@ -3238,14 +3256,32 @@ function handleEvent(event: { type: string; data: unknown }) {
       // 失败轮可能全程无 text_delta ⇒ assistant 消息压根不被创建 ⇒ 裸 appendText
       // 静默 no-op ⇒ 用户对这类失败零感知（model_not_found 生产实证）。
       const friendly = friendlyAssistantError(data.message || '')
-      agent.appendTurnNotice(`\n\n⚠️ ${friendly.text}`)
+      // L2：配额墙恢复时刻（闭集事实，零错误原文回传）
+      const recoverAt = quotaRecoveryText(data.retry_after_at)
+      agent.appendTurnNotice(`\n\n⚠️ ${friendly.text}${recoverAt ? ` ${recoverAt}` : ''}`)
       // dock 上沿窄卡片（失败提醒复用入口）：已分类的失败（如余额不足）弹充值/重试提醒
       if (data.error_type) {
         const retry = data.retry_hint ? ` ${data.retry_hint}` : '请稍后重试。'
+        const alts = data.quota_scope ? data.alternatives ?? [] : []
+        const alt = alts[0]
         dockNotice.pushNotice({
           tone: 'error',
-          title: data.error_type === 'insufficient_balance' ? '生成失败 · 渠道余额不足' : '生成失败',
-          message: `${friendly.text}${retry}`,
+          title: data.quota_scope
+            ? '生成失败 · 模型配额已耗尽'
+            : data.error_type === 'insufficient_balance'
+              ? '生成失败 · 渠道余额不足'
+              : '生成失败',
+          message: `${friendly.text}${retry}${recoverAt ? ` ${recoverAt}` : ''}`,
+          // L2-D：复用 dockNotice 既有 action 插槽，零新 UI 组件；无候选时不给按钮
+          ...(alt
+            ? {
+                action: {
+                  label: `换用 ${alt.displayName} 重试`,
+                  onClick: () => void retryWithQuotaAlternative(alt.modelKey),
+                },
+                ttl: 30_000,
+              }
+            : {}),
         })
       }
       break

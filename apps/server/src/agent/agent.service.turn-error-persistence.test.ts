@@ -29,6 +29,10 @@ const idempotencyRecordFindMany = vi.fn()
 const agentEventUpsert = vi.fn()
 const agentEventFindMany = vi.fn()
 const agentEventAggregate = vi.fn()
+const providerChannelFindUnique = vi.fn()
+const queryRawUnsafe = vi.fn()
+const userAiPreferencesFindUnique = vi.fn()
+const providerResolverResolve = vi.fn()
 
 function buildService(): AgentService {
   return new AgentService(
@@ -56,10 +60,12 @@ function buildService(): AgentService {
         findMany: agentEventFindMany,
         aggregate: agentEventAggregate,
       },
-      userAiPreferences: { findUnique: vi.fn().mockResolvedValue(null) },
+      userAiPreferences: { findUnique: userAiPreferencesFindUnique },
+      providerChannel: { findUnique: providerChannelFindUnique },
+      $queryRawUnsafe: queryRawUnsafe,
     } as never,
     { createFromAgent: vi.fn() } as never,
-    { resolveForGeneration: vi.fn().mockRejectedValue(new Error('channel not found')) } as never,
+    { resolveForGeneration: providerResolverResolve } as never,
   )
 }
 
@@ -80,6 +86,7 @@ describe('L1-A 失败轮 error 落库（真路径：classifyPiRunError → pushT
     vi.restoreAllMocks()
     process.env.PI_RUNTIME_MODE = 'active'
     process.env.PI_RUNTIME_URL = 'http://127.0.0.1:8100'
+    delete process.env.PI_LLM_PLATFORM_PASSTHROUGH
     agentMessageCreate.mockResolvedValue({})
     agentMessageFindMany.mockResolvedValue([])
     agentThreadFindUnique.mockResolvedValue(null)
@@ -95,6 +102,10 @@ describe('L1-A 失败轮 error 落库（真路径：classifyPiRunError → pushT
     agentEventUpsert.mockResolvedValue({})
     agentEventFindMany.mockResolvedValue([])
     agentEventAggregate.mockResolvedValue({ _max: { gSeq: null } })
+    providerChannelFindUnique.mockResolvedValue(null)
+    queryRawUnsafe.mockResolvedValue([])
+    userAiPreferencesFindUnique.mockResolvedValue(null)
+    providerResolverResolve.mockRejectedValue(new Error('channel not found'))
     service = buildService()
   })
 
@@ -196,5 +207,44 @@ describe('L1-A 失败轮 error 落库（真路径：classifyPiRunError → pushT
     expect(err, '投影后 executionEvents 必须含 error 帧').toBeDefined()
     expect(err!.data.error_type).toBe('rate_limit')
     expect(meta.executionEvents.some((e) => e.type === 'turn_settled')).toBe(true)
+  })
+
+  it('L2-C: 配额墙 error 帧与账本同对象带 quota_scope/retry_after_at/strategy 与 alternatives', async () => {
+    process.env.PI_LLM_PLATFORM_PASSTHROUGH = 'on'
+    userAiPreferencesFindUnique.mockResolvedValue({ defaultTextModel: 'platform::agnes-2.5-flash' })
+    providerResolverResolve.mockResolvedValue({
+      modelName: 'agnes-2.5-flash',
+      credentials: { apiKey: 'k', baseUrl: 'https://api.example/v1' },
+      source: 'platform',
+    })
+    providerChannelFindUnique.mockResolvedValue({
+      models: JSON.stringify([
+        { name: 'agnes-2.5-flash', capability: 'text' },
+        { name: 'agnes-3.0-flash', capability: 'text' },
+      ]),
+    })
+    const pi = stubPiClient([
+      {
+        type: 'agent_end',
+        seq: 71,
+        runId: 'run-quota',
+        ts: 1_700_000_000_000,
+        data: { status: 'failed', error: RATE_LIMIT_RAW },
+      } as PiRuntimeEvent,
+    ])
+    vi.spyOn(service, 'createPiRuntimeClient').mockReturnValue(pi)
+    const events = await drain(service.streamConversation('s1', '配额墙', 'u1'))
+    const data = events.find((e) => e.type === 'error')!.data as Record<string, unknown>
+    expect(data.quota_scope).toBe('daily')
+    expect(data.strategy).toBe('fail_fast')
+    expect(typeof data.retry_after_at).toBe('number')
+    expect(data.alternatives).toEqual([
+      { modelKey: 'platform::agnes-3.0-flash', displayName: 'agnes-3.0-flash', reason: expect.any(String) },
+    ])
+    const errorRows = agentEventUpsert.mock.calls
+      .map((c) => (c[0] as { create: { type: string; data: string } }).create)
+      .filter((c) => c.type === 'error')
+    expect(errorRows).toHaveLength(1)
+    expect(JSON.parse(errorRows[0]!.data)).toEqual(data)
   })
 })

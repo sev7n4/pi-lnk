@@ -13,9 +13,11 @@ import {
 	CanvasActionSchema,
 	NODE_TYPES,
 	matchesProviderPattern,
+	parseQuotaFailure,
 	repairActionsForStep,
 	type CanvasAction,
 	type DeliveryExecutionStepKey,
+	type QuotaFailure,
 } from "@lnkpi/shared";
 import { z } from "zod";
 import { stripPlanMarkers } from "../planMarkers";
@@ -391,6 +393,8 @@ export interface PiRunErrorInfo {
 	kind: PiRunErrorKind
 	message: string
 	retry_hint?: string
+	/** L2：配额墙结构化事实（闭集，零错误原文回传）；非配额限流为 undefined。 */
+	quota?: QuotaFailure
 }
 
 function readErrorText(d: Record<string, unknown>): string {
@@ -407,7 +411,7 @@ function readErrorText(d: Record<string, unknown>): string {
 	return ''
 }
 
-export function classifyPiRunError(event: PiRuntimeEvent): PiRunErrorInfo | null {
+export function classifyPiRunError(event: PiRuntimeEvent, nowMs?: number): PiRunErrorInfo | null {
 	if (event.type !== 'error' && event.type !== 'agent_end') return null
 	const d = (event.data ?? {}) as Record<string, unknown>
 	const status = typeof d.status === 'string' ? d.status : ''
@@ -449,7 +453,9 @@ export function classifyPiRunError(event: PiRuntimeEvent): PiRunErrorInfo | null
 		retry_hint = '本轮请求结构不被模型支持，请开启新对话后重试；若仍失败请联系管理员。'
 	}
 
-	return { kind, message: text.slice(0, 400), retry_hint }
+	const quota =
+		kind === 'rate_limit' ? parseQuotaFailure(text, nowMs ?? Date.now()) ?? undefined : undefined
+	return { kind, message: text.slice(0, 400), retry_hint, ...(quota ? { quota } : {}) }
 }
 
 /** ask_user 工具产出的问题定义（spec docs/superpowers/specs/2026-09-28-ask-user-tool-design.md）。 */

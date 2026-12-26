@@ -173,6 +173,8 @@ import {
 } from './pending-interruption.service'
 import { SubagentTaskService, type SubagentTaskSummary } from './subagent-task.service'
 import { estimateCreditsFromCnyCost, resolveFxUsdCny } from '../pricing/pricing.core'
+import { buildHealthSql, rowsToHealth, toUserHealthRows, type RawHealthRow } from '@lnkpi/shared/modelHealth'
+import { recommendQuotaRetryModel, type QuotaRetryAlternative } from './quota-retry-candidates'
 import { InsufficientPointsError, PointsService } from '../points/points.service'
 import { PricingService } from '../pricing/pricing.service'
 import type { PointTxMeta } from '../points/point-tx.types'
@@ -4344,6 +4346,19 @@ export class AgentService implements OnModuleInit {
             retry_hint: turnErr.retry_hint,
             provider: providerRef ?? null,
             model: modelName ?? null,
+            // L2：配额墙结构化事实（闭集，零错误原文）；非配额限流不写这些键。
+            ...(turnErr.quota
+              ? {
+                  quota_scope: turnErr.quota.quotaScope,
+                  ...(turnErr.quota.retryAfterAt !== null
+                    ? { retry_after_at: turnErr.quota.retryAfterAt }
+                    : {}),
+                  strategy: turnErr.quota.strategy,
+                }
+              : {}),
+          }
+          if (turnErr.quota) {
+            await this.attachQuotaRetryAlternatives(errorData, providerRef, modelName, userId)
           }
           pushTraceEvent('error', errorData)
           yield {
@@ -5691,5 +5706,42 @@ export class AgentService implements OnModuleInit {
     })
     const value = row?.defaultTextModel?.trim()
     return value || undefined
+  }
+
+  /**
+   * L2-D：配额墙失败时附同渠道换模型候选（fail-soft，绝不阻塞错误帧下发）。
+   * 只拼装既有数据面（平台渠道 models + 24h 健康投影），判定复用 shared/recommendRetryModel；
+   * 无候选时不写 `alternatives` 键（前端不渲染空按钮）。
+   */
+  private async attachQuotaRetryAlternatives(
+    errorData: Record<string, unknown>,
+    providerRef?: string,
+    modelName?: string,
+    userId?: string,
+  ): Promise<void> {
+    if (providerRef && !providerRef.startsWith('platform::')) return
+    try {
+      const channel = await this.prisma.providerChannel.findUnique({
+        where: { id: 'platform' },
+        select: { models: true },
+      })
+      const platformModels = JSON.parse(channel?.models || '[]') as Array<{
+        name?: string
+        capability?: string
+        availability?: string
+      }>
+      const { sql, params } = buildHealthSql(24)
+      const rawRows = (await this.prisma.$queryRawUnsafe(sql, ...params)) as RawHealthRow[]
+      const healthRows = rowsToHealth(rawRows, 24)
+      const visible = userId ? toUserHealthRows(healthRows, userId) : healthRows
+      const rec = recommendQuotaRetryModel({
+        failedModel: providerRef || modelName,
+        platformModels,
+        healthRows: visible,
+      })
+      if (rec) errorData.alternatives = [rec satisfies QuotaRetryAlternative]
+    } catch {
+      // 推荐是增强信息；任何 DB/JSON 异常都不得影响失败轮 error 落库与下发。
+    }
   }
 }
