@@ -102,6 +102,30 @@ export class SessionsService {
     return this.formatSession(session)
   }
 
+  /**
+   * GET /sessions/:id 的公开回放投影：只查公开字段，DB 层即不读 canvasData。
+   * `/replay/:sessionId` 是公开路由且只需 title，不能给匿名/非属主返回全量画布。
+   */
+  async findOneForViewer(id: string, viewerUserId: string | null) {
+    const publicRow = await this.prisma.session.findUnique({
+      where: { id },
+      select: { id: true, title: true, userId: true, createdAt: true, updatedAt: true },
+    })
+    if (!publicRow) throw new NotFoundException('会话不存在')
+    if (!viewerUserId || viewerUserId !== publicRow.userId) {
+      return {
+        id: publicRow.id,
+        title: publicRow.title,
+        createdAt: publicRow.createdAt.toISOString(),
+        updatedAt: publicRow.updatedAt.toISOString(),
+      }
+    }
+    // 仅已验签的属主才读全量 canvasData（画布页 / MCP 桥零回归）
+    const full = await this.prisma.session.findUnique({ where: { id } })
+    if (!full) throw new NotFoundException('会话不存在')
+    return this.formatSession(full)
+  }
+
   async update(id: string, userId: string, data: { title?: string; canvasData?: unknown }) {
     const session = await this.prisma.session.findUnique({ where: { id } })
     if (!session) throw new NotFoundException('会话不存在')
