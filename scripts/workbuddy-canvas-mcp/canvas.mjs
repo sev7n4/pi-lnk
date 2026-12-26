@@ -117,3 +117,101 @@ export function outlinePayload(canvas) {
     hint: '画布过大，拓扑已省略；用 lnkpi_list_nodes 分页读取节点摘要',
   }
 }
+
+// ── 写侧（规格 §5.5 四条硬护栏）────────────────────────────────────────
+
+/** 客户端可提交的 op 类型（收窄自 CanvasActionTypeSchema 的 8 类）。 */
+export const ALLOWED_OP_TYPES = new Set(['add_node', 'update_node', 'remove_node', 'add_edge', 'remove_edge'])
+
+/** NODE_TYPES 全集；prompt/group/shot/sceneComposer 已下线，另三类有意不支持（提交会被静默丢弃）。 */
+export const ALLOWED_NODE_TYPES = new Set(['image', 'video', 'audio', 'text'])
+
+export const MAX_OPS = 200
+
+const isPlainObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+export function validateOps(ops) {
+  if (!Array.isArray(ops) || ops.length === 0) {
+    throw new ToolError('ops 必须是非空数组', { tool: 'lnkpi_patch_canvas_ops' })
+  }
+  if (ops.length > MAX_OPS) {
+    throw new ToolError(`ops 数量 ${ops.length} 超过上限 ${MAX_OPS}`, { submitted: ops.length, max: MAX_OPS })
+  }
+  for (const op of ops) {
+    if (!isPlainObject(op) || typeof op.type !== 'string') {
+      throw new ToolError('每个 op 必须是 { type, payload } 对象')
+    }
+    if (!ALLOWED_OP_TYPES.has(op.type)) {
+      throw new ToolError(
+        `op 类型 ${op.type} 不被允许；仅接受 ${[...ALLOWED_OP_TYPES].join(', ')}` +
+          '（set_groups / set_composition_run_group 为全量替换侧车 op，set_viewport 无创作语义，均已本地禁用）',
+        { type: op.type },
+      )
+    }
+    if (!isPlainObject(op.payload)) {
+      throw new ToolError(`op ${op.type} 的 payload 必须是对象`, { type: op.type })
+    }
+    if (op.type === 'add_node') {
+      if (typeof op.payload.id !== 'string' || op.payload.id.trim() === '') {
+        throw new ToolError('add_node 必须携带客户端生成的非空 payload.id（写后回读校验需要稳定标识）', {
+          type: op.type,
+        })
+      }
+      if (!ALLOWED_NODE_TYPES.has(op.payload.nodeType)) {
+        throw new ToolError(
+          `nodeType ${String(op.payload.nodeType)} 不被允许；仅接受 ${[...ALLOWED_NODE_TYPES].join(', ')}`,
+          { nodeType: op.payload.nodeType },
+        )
+      }
+    }
+  }
+  return ops
+}
+
+const indexById = (list) => new Map((Array.isArray(list) ? list : []).map((x) => [x?.id, x]))
+const edgeKey = (e) => `${e?.source}->${e?.target}`
+
+/**
+ * 写后回读校验（规格 §5.5 护栏 4）。
+ * PATCH 响应 { applied: N } 的 N = sanitizeClientOps 之后的数量，**不等于实际生效数**；
+ * droppedOps / strippedKeys / onSkipped 全只进 console.warn 与内存 metrics，不进响应。
+ * 因此必须回读画布逐条核对。
+ */
+export function verifyOpsApplied(before, after, ops) {
+  const afterNodes = indexById(after?.nodes)
+  const afterEdges = Array.isArray(after?.edges) ? after.edges : []
+  const mismatches = []
+  let expected = 0
+
+  for (const op of ops) {
+    const p = op.payload ?? {}
+    expected += 1
+    if (op.type === 'add_node') {
+      if (!afterNodes.has(p.id)) mismatches.push({ type: op.type, id: p.id, reason: 'node_not_found' })
+    } else if (op.type === 'update_node') {
+      const node = afterNodes.get(p.id)
+      if (!node) {
+        mismatches.push({ type: op.type, id: p.id ?? null, reason: 'node_not_found' })
+        continue
+      }
+      if (isPlainObject(p.data)) {
+        const missing = Object.keys(p.data).filter(
+          (k) => JSON.stringify(node?.data?.[k]) !== JSON.stringify(p.data[k]),
+        )
+        if (missing.length) mismatches.push({ type: op.type, id: p.id, reason: 'data_not_applied', keys: missing })
+      }
+    } else if (op.type === 'remove_node') {
+      if (afterNodes.has(p.id)) mismatches.push({ type: op.type, id: p.id, reason: 'node_still_present' })
+    } else if (op.type === 'add_edge') {
+      if (!afterEdges.some((e) => edgeKey(e) === edgeKey(p))) {
+        mismatches.push({ type: op.type, id: p.id ?? edgeKey(p), reason: 'edge_not_found' })
+      }
+    } else if (op.type === 'remove_edge') {
+      if (afterEdges.some((e) => edgeKey(e) === edgeKey(p))) {
+        mismatches.push({ type: op.type, id: p.id ?? edgeKey(p), reason: 'edge_still_present' })
+      }
+    }
+  }
+
+  return { submitted: ops.length, expected, verified: expected - mismatches.length, mismatches }
+}
