@@ -56,3 +56,83 @@ export function summarizeReconcile(data) {
   const d = data ?? {}
   return { outcome: d.outcome ?? null, lastSeq: d.lastSeq ?? d.sinceSeq ?? null, raw: d }
 }
+
+// ── 提交意图（规格 §5.5 / §6.3）───────────────────────────────────────
+
+/** 低于宿主默认工具超时（Codex 60s / pi-mcp 30s），保证桥先于宿主收口。 */
+export const SUBMIT_LOCAL_TIMEOUT_MS = 55_000
+
+const TERMINAL_TYPES = new Set(['done', 'error'])
+
+export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LOCAL_TIMEOUT_MS } = {}) {
+  const ct = (res.headers?.get?.('content-type') ?? '').toLowerCase()
+
+  if (ct.includes('application/json')) {
+    const json = await res.json()
+    return { mode: 'ack', threadId: json?.data?.threadId ?? threadId ?? null, ack: json?.data ?? null }
+  }
+
+  if (!ct.includes('text/event-stream')) {
+    throw new ToolError(`提交响应 content-type 无法识别：${ct || '(空)'}`, { contentType: ct })
+  }
+
+  // flag-off 兼容路径：客户端断连与服务端 generator 生命周期的解耦**只在 flag-on 成立**，
+  // 因此这里不主动断流，读到终态或本地超时为止。
+  const frameCounts = {}
+  let terminal = false
+  let error = null
+  let buffer = ''
+  const deadline = Date.now() + timeoutMs
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+
+  try {
+    for (;;) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      let timer
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), remaining)
+      })
+      let raced
+      try {
+        raced = await Promise.race([reader.read(), timeout])
+      } finally {
+        clearTimeout(timer)
+      }
+      const { done, value } = raced
+      if (done === undefined || done?.timedOut) break
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let sep
+      while ((sep = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, sep)
+        buffer = buffer.slice(sep + 2)
+        for (const line of raw.split('\n')) {
+          if (!line.startsWith('data:')) continue // 注释帧（: heartbeat）不进 data 通道
+          const payload = line.slice(5).trim()
+          if (payload === '[DONE]') {
+            terminal = true
+            continue
+          }
+          let evt
+          try {
+            evt = JSON.parse(payload)
+          } catch {
+            continue
+          }
+          if (typeof evt?.type === 'string') {
+            frameCounts[evt.type] = (frameCounts[evt.type] ?? 0) + 1
+            if (TERMINAL_TYPES.has(evt.type)) terminal = true
+            if (evt.type === 'error') error = evt?.data?.message ?? 'unknown error'
+          }
+        }
+      }
+    }
+  } finally {
+    reader.cancel?.().catch?.(() => {})
+  }
+
+  const timedOut = !terminal
+  return { mode: 'sse', threadId: threadId ?? null, terminal, timedOut, frameCounts, error }
+}
