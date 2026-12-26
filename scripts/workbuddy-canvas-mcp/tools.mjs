@@ -254,12 +254,12 @@ export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt, ca
           ...(a.model === undefined ? {} : { model: a.model }),
           ...(a.force === undefined ? {} : { force: a.force }),
         }
-        const { res } = await raw('/api/agent/chat/conversation', {
+        const { res, data } = await raw('/api/agent/chat/conversation', {
           method: 'POST',
           body,
           ...(a.idempotencyKey === undefined ? {} : { headers: { 'Idempotency-Key': a.idempotencyKey } }),
         })
-        return parseSubmitResponse(res, { threadId: a.threadId })
+        return parseSubmitResponse(res, { threadId: a.threadId, ackData: data })
       },
     },
     lnkpi_get_turn_events: {

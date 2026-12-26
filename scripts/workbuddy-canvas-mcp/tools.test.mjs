@@ -199,3 +199,15 @@ test('validateToolArgs：answer_pending 先校验 threadId 再校验 answers', (
     /threadId/,
   )
 })
+
+test('submit_agent_message 在真实单次消费 Response 上不重复读 body（生产 fetch 同形）', async () => {
+  const fetchImpl = async () => new Response(
+    JSON.stringify({ code: 0, message: 'ok', data: { threadId: 't1', accepted: true } }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+  const { call, callRaw } = createClient({ baseUrl: 'http://x', jwt: 'T', fetchImpl })
+  const tools = createTools({ call, callRaw, assertOwnership: async () => {}, fetchImpl, baseUrl: 'http://x', jwt: 'T' })
+  const out = await tools.find((x) => x.name === 'lnkpi_submit_agent_message').handler({ sessionId: 's1', message: 'hi' })
+  assert.equal(out.mode, 'ack')
+  assert.equal(out.threadId, 't1')
+})
