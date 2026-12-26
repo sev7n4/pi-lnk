@@ -4,6 +4,7 @@ import {
   MAX_AUTO_RESUME_PER_SESSION_PER_HOUR,
   SAME_THREAD_STREAK_DEGRADE,
   shouldTriggerAutoResume,
+  quotaRetryFromExecutionEvents,
   type AutoResumeInput,
 } from './auto-resume.decider'
 
@@ -106,5 +107,34 @@ describe('shouldTriggerAutoResume（触发点前置判据）', () => {
   it('⛔ 缺 userId ⇒ 不触发（piEligible 判定不通过）', () => {
     expect(shouldTriggerAutoResume({ ...ok, userId: undefined })).toBe(false)
     expect(shouldTriggerAutoResume({ ...ok, userId: '' })).toBe(false)
+  })
+})
+
+describe('quotaRetryFromExecutionEvents（L3-C 配额事实提取）', () => {
+  it('⭐ 从全量事实视图取最后一条配额墙 error 的 retry_after_at 与 alternatives[0].modelKey', () => {
+    const got = quotaRetryFromExecutionEvents([
+      { type: 'text', data: { text: 'hi' } },
+      {
+        type: 'error',
+        data: {
+          quota_scope: 'daily',
+          retry_after_at: 12345,
+          alternatives: [{ modelKey: 'platform::agnes-3.0-flash' }],
+        },
+      },
+    ])
+    expect(got).toEqual({ retryAfterAt: 12345, model: 'platform::agnes-3.0-flash' })
+  })
+
+  it('⭐ 非配额错误（无 quota_scope）⇒ null（不误触定时续跑）', () => {
+    expect(
+      quotaRetryFromExecutionEvents([{ type: 'error', data: { error_type: 'rate_limit' } }]),
+    ).toBeNull()
+  })
+
+  it('⭐ 配额墙无恢复时刻 ⇒ retryAfterAt=null（不制造立即重试）', () => {
+    expect(
+      quotaRetryFromExecutionEvents([{ type: 'error', data: { quota_scope: 'daily' } }]),
+    ).toEqual({ retryAfterAt: null })
   })
 })

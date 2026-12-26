@@ -188,3 +188,107 @@ describe('TurnAutoResumeService.handleTurnFailed', () => {
     await expect(svc.handleTurnFailed(baseInput)).resolves.toBeDefined()
   })
 })
+
+describe('TurnAutoResumeService 配额墙定时续跑（L3-C）', () => {
+  const t0 = Date.parse('2026-12-26T04:00:00Z')
+  const retryAfterAt = t0 + 3_600_000
+
+  beforeEach(() => {
+    __resetPresenceForTest()
+    process.env.TURN_AUTO_RESUME_ENABLED = 'false'
+    process.env.TURN_QUOTA_RESUME_ENABLED = 'true'
+  })
+
+  it('⭐ flag off ⇒ 零定时（TURN_QUOTA_RESUME_ENABLED 独立默认 off）', async () => {
+    process.env.TURN_QUOTA_RESUME_ENABLED = 'false'
+    const agent = makeAgent()
+    const svc = new TurnAutoResumeService(agent as never)
+    const d = await svc.handleTurnFailed({
+      ...baseInput,
+      quota: { retryAfterAt, model: 'platform::agnes-3.0-flash' },
+    })
+    expect(d.path).toBe('skip')
+    expect(d.reason).toBe('flag-off')
+    expect(svc.scheduledCount).toBe(0)
+    expect(
+      (agent as never as { streamConversation: { mock: { calls: unknown[][] } } })
+        .streamConversation.mock.calls.length,
+    ).toBe(0)
+  })
+
+  it('⭐ retryAfterAt > now ⇒ 不立即派发，登记定时并带显式 model', async () => {
+    const shortDelay = t0 + 20
+    vi.spyOn(Date, 'now').mockReturnValue(t0)
+    try {
+      const agent = makeAgent()
+      const svc = new TurnAutoResumeService(agent as never)
+      const d = await svc.handleTurnFailed({
+        ...baseInput,
+        quota: { retryAfterAt: shortDelay, model: 'platform::agnes-3.0-flash' },
+      })
+      expect(d.path).toBe('scheduled')
+      expect(d.retryAfterAt).toBe(shortDelay)
+      expect(svc.scheduledCount).toBe(1)
+      expect(
+        (agent as never as { streamConversation: { mock: { calls: unknown[][] } } })
+          .streamConversation.mock.calls.length,
+      ).toBe(0)
+
+      // 到期后派发，model 落在 stream_conversation 第 7 位（index 6，index 5 是 skillId）
+      vi.spyOn(Date, 'now').mockReturnValue(shortDelay)
+      await new Promise((r) => setTimeout(r, 40))
+      const calls = (
+        agent as never as { streamConversation: { mock: { calls: unknown[][] } } }
+      ).streamConversation.mock.calls
+      expect(calls.length).toBe(1)
+      expect(calls[0][4]).toBe(baseInput.turnKey)
+      expect(calls[0][5]).toBeUndefined()
+      expect(calls[0][6]).toBe('platform::agnes-3.0-flash')
+      expect(calls[0][15]).toBe('automation')
+      expect(svc.scheduledCount).toBe(0)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('⭐ cancelScheduled(sessionKey) 后到期不派发（用户先手撤销）', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(t0)
+    try {
+      const agent = makeAgent()
+      const svc = new TurnAutoResumeService(agent as never)
+      await svc.handleTurnFailed({
+        ...baseInput,
+        quota: { retryAfterAt: t0 + 20, model: 'platform::agnes-3.0-flash' },
+      })
+      expect(svc.cancelScheduled('thread-1')).toBe(true)
+      expect(svc.scheduledCount).toBe(0)
+
+      vi.spyOn(Date, 'now').mockReturnValue(t0 + 50)
+      await new Promise((r) => setTimeout(r, 40))
+      expect(
+        (agent as never as { streamConversation: { mock: { calls: unknown[][] } } })
+          .streamConversation.mock.calls.length,
+      ).toBe(0)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('⭐ retryAfterAt 已过期 / 缺失 ⇒ 不登记定时（不制造立即重试）', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(t0)
+    try {
+      const agent = makeAgent()
+      const svc = new TurnAutoResumeService(agent as never)
+      const d = await svc.handleTurnFailed({ ...baseInput, quota: { retryAfterAt: t0 - 1 } })
+      expect(d.path).toBe('skip')
+      expect(d.reason).toBe('quota-no-future-retry')
+      expect(svc.scheduledCount).toBe(0)
+      expect(
+        (agent as never as { streamConversation: { mock: { calls: unknown[][] } } })
+          .streamConversation.mock.calls.length,
+      ).toBe(0)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+})

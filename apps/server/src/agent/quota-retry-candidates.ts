@@ -26,6 +26,9 @@ export function recommendQuotaRetryModel(input: {
 	platformModels: readonly { name?: string; capability?: string; availability?: string }[]
 	healthRows?: readonly ModelHealthSummaryRow[]
 	capability?: ModelCapability
+	/** L3-B：冷却表查询端口（只读取既有事实，不新造冷却逻辑）。 */
+	cooldownUntilOf?: (modelKey: string) => number | undefined
+	now?: number
 }): QuotaRetryAlternative | null {
 	const failed = input.failedModel?.trim()
 	if (!failed) return null
@@ -46,9 +49,15 @@ export function recommendQuotaRetryModel(input: {
 				availability,
 				successRate: row?.successRate ?? null,
 				capability,
+				cooldownUntil: input.cooldownUntilOf?.(modelKey),
 			}
 		})
-	const rec = recommendRetryModel({ failedModelKey: failed, capability, candidates })
+	const rec = recommendRetryModel({
+		failedModelKey: failed,
+		capability,
+		candidates,
+		...(input.now !== undefined ? { now: input.now } : {}),
+	})
 	if (!rec) return null
 	return {
 		modelKey: rec.modelKey,

@@ -111,7 +111,7 @@ import {
 } from './turn-state-store'
 import { TurnStateService } from './turn-state.service'
 import { TurnAutoResumeService } from './turn-auto-resume/turn-auto-resume.service'
-import { shouldTriggerAutoResume } from './turn-auto-resume/auto-resume.decider'
+import { quotaRetryFromExecutionEvents, shouldTriggerAutoResume } from './turn-auto-resume/auto-resume.decider'
 import {
   reconcileAfterTurn,
   type ReconcileClient,
@@ -175,6 +175,7 @@ import { SubagentTaskService, type SubagentTaskSummary } from './subagent-task.s
 import { estimateCreditsFromCnyCost, resolveFxUsdCny } from '../pricing/pricing.core'
 import { buildHealthSql, rowsToHealth, toUserHealthRows, type RawHealthRow } from '@lnkpi/shared/modelHealth'
 import { recommendQuotaRetryModel, type QuotaRetryAlternative } from './quota-retry-candidates'
+import { QuotaCooldownStore } from './quota-cooldown'
 import { InsufficientPointsError, PointsService } from '../points/points.service'
 import { PricingService } from '../pricing/pricing.service'
 import type { PointTxMeta } from '../points/point-tx.types'
@@ -443,6 +444,8 @@ export interface ConversationAck {
 export class AgentService implements OnModuleInit {
   /** D2 承诺快照（纯内存、零 DI 依赖，路由键 = threadId?.trim() || sessionId）。 */
   private readonly planCommitments = new PlanCommitmentStore()
+  /** L3-B：配额墙冷却表（进程内，驱动请求前软路由与定时续跑）。 */
+  private readonly quotaCooldown = new QuotaCooldownStore()
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -3145,6 +3148,18 @@ export class AgentService implements OnModuleInit {
       requested = await this.loadDefaultTextModel(userId).catch(() => undefined)
     }
     if (!requested) return undefined
+    // L3-B：请求前配额感知软路由——请求模型在冷却期内时，查同渠道非冷却备选；
+    // 只切给真实可用候选，无候选保持原模型（由 L2 error 帧告知恢复时刻）。
+    const cooledUntil = this.quotaCooldown.cooldownUntilOf(requested)
+    if (cooledUntil !== undefined) {
+      const alt = await this.resolveQuotaSafeAlternative(requested, userId)
+      if (alt) {
+        this.piLogger?.warn?.(
+          `pi quota soft route from=${requested} to=${alt} until=${cooledUntil} user=${userId}`,
+        )
+        requested = alt
+      }
+    }
     let ctx: ProviderContext
     try {
       ctx = await buildTextProviderContext(this.providerResolver, userId, requested)
@@ -3351,6 +3366,8 @@ export class AgentService implements OnModuleInit {
     /** 本轮的用户原话（幂等键的一部分）。 */
     userMessage: string
     failed: boolean
+    /** L3-C：本轮配额墙事实（来自 error 帧，仅配额失败时有值）。 */
+    quota?: { retryAfterAt: number | null; model?: string }
   }): Promise<void> {
     try {
       const svc = this.turnAutoResume
@@ -3366,6 +3383,7 @@ export class AgentService implements OnModuleInit {
         turnKey,
         failed: input.failed,
         interruption: classifyInterruption({ failed: input.failed, promptAccepted: true }),
+        ...(input.quota ? { quota: input.quota } : {}),
       })
       this.piLogger.warn(
         `turn_auto_resume key=${input.sessionKey} path=${decision.path} ` +
@@ -3749,6 +3767,10 @@ export class AgentService implements OnModuleInit {
     // P0-①：会话键 = 对话（threadId），不是画布会话（sessionId）——新对话即新键、新上下文。
     // 与持久化键 / cancelRun 共用同一推导，三处必须一致。
     const sessionKey = threadId?.trim() || sessionId
+    // L3-C：用户先手发新消息 ⇒ 撤销该会话待触发的配额墙定时续跑，绝不抢用户意图。
+    if (billingSource === 'user') {
+      this.turnAutoResume?.cancelScheduled(sessionKey)
+    }
     // 动态段（画布快照 + 侧栏素材 + 侧栏识图结果）：交给 pi-runtime 每轮追加到
     // systemPrompt 尾部求值，不写入对话历史（spec §4 动态上下文判据）。
     // 审计 #7：长期记忆动态注入——每轮最近 5 条拼块（fail-soft，memory 挂了会话照常）。
@@ -4358,6 +4380,8 @@ export class AgentService implements OnModuleInit {
               : {}),
           }
           if (turnErr.quota) {
+            // L3-B：由真实配额墙事实登记冷却，供后续请求软路由与定时续跑消费。
+            this.quotaCooldown.recordFailure(providerRef || modelName || '', turnErr.quota)
             await this.attachQuotaRetryAlternatives(errorData, providerRef, modelName, userId)
           }
           pushTraceEvent('error', errorData)
@@ -4982,6 +5006,7 @@ export class AgentService implements OnModuleInit {
           sessionKey,
           userMessage,
           failed: true,
+          quota: quotaRetryFromExecutionEvents(turnFactEvents) ?? undefined,
         })
       }
       // ── 批次 3.1：把「未完成」标到画布节点上（用户直接看得见）────────────
@@ -5709,17 +5734,15 @@ export class AgentService implements OnModuleInit {
   }
 
   /**
-   * L2-D：配额墙失败时附同渠道换模型候选（fail-soft，绝不阻塞错误帧下发）。
-   * 只拼装既有数据面（平台渠道 models + 24h 健康投影），判定复用 shared/recommendRetryModel；
-   * 无候选时不写 `alternatives` 键（前端不渲染空按钮）。
+   * L2-D + L3-B：平台渠道模型事实 + 用户健康投影 + 冷却表 → 同渠道换模型候选。
+   * 单一拼装出口（软路由与 error 帧推荐共用），判定复用 shared/recommendRetryModel；
+   * 任何 DB/JSON 异常均 fail-soft 返回 null，绝不阻塞主链路。
    */
-  private async attachQuotaRetryAlternatives(
-    errorData: Record<string, unknown>,
-    providerRef?: string,
-    modelName?: string,
+  private async recommendQuotaAlternative(
+    failedModel: string | null | undefined,
     userId?: string,
-  ): Promise<void> {
-    if (providerRef && !providerRef.startsWith('platform::')) return
+  ): Promise<QuotaRetryAlternative | null> {
+    if (!failedModel?.trim()) return null
     try {
       const channel = await this.prisma.providerChannel.findUnique({
         where: { id: 'platform' },
@@ -5734,14 +5757,43 @@ export class AgentService implements OnModuleInit {
       const rawRows = (await this.prisma.$queryRawUnsafe(sql, ...params)) as RawHealthRow[]
       const healthRows = rowsToHealth(rawRows, 24)
       const visible = userId ? toUserHealthRows(healthRows, userId) : healthRows
-      const rec = recommendQuotaRetryModel({
-        failedModel: providerRef || modelName,
+      return recommendQuotaRetryModel({
+        failedModel,
         platformModels,
         healthRows: visible,
+        cooldownUntilOf: (key) => this.quotaCooldown.cooldownUntilOf(key),
       })
-      if (rec) errorData.alternatives = [rec satisfies QuotaRetryAlternative]
     } catch {
       // 推荐是增强信息；任何 DB/JSON 异常都不得影响失败轮 error 落库与下发。
+      return null
     }
+  }
+
+  /**
+   * L3-B：请求前配额软路由——只在冷却命中时查一次同渠道非冷却备选，
+   * 无候选保持原模型；BYOK 渠道不走平台池（同渠道约束）。
+   */
+  private async resolveQuotaSafeAlternative(
+    requested: string,
+    userId: string,
+  ): Promise<string | undefined> {
+    if (!requested.startsWith('platform::')) return undefined
+    const rec = await this.recommendQuotaAlternative(requested, userId)
+    return rec?.modelKey
+  }
+
+  /**
+   * L2-D：配额墙失败时附同渠道换模型候选（fail-soft，绝不阻塞错误帧下发）。
+   * 无候选时不写 `alternatives` 键（前端不渲染空按钮）。
+   */
+  private async attachQuotaRetryAlternatives(
+    errorData: Record<string, unknown>,
+    providerRef?: string,
+    modelName?: string,
+    userId?: string,
+  ): Promise<void> {
+    if (providerRef && !providerRef.startsWith('platform::')) return
+    const rec = await this.recommendQuotaAlternative(providerRef || modelName, userId)
+    if (rec) errorData.alternatives = [rec satisfies QuotaRetryAlternative]
   }
 }

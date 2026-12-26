@@ -50,4 +50,18 @@ describe('recommendQuotaRetryModel（L2-D：复用 shared 推荐内核的候选�
     })
     expect(got?.modelKey).toBe('platform::agnes-2.0-flash')
   })
+
+  it('⭐ L3-B：cooldownUntilOf 命中的候选被排除（复用 shared 冷却过滤）', () => {
+    const got = recommendQuotaRetryModel({
+      failedModel: 'platform::agnes-2.5-flash',
+      platformModels: [
+        { name: 'agnes-2.5-flash', capability: 'text' },
+        { name: 'agnes-3.0-flash', capability: 'text' },
+        { name: 'agnes-2.5-pro', capability: 'text' },
+      ],
+      cooldownUntilOf: (key) => (key === 'platform::agnes-3.0-flash' ? 2000 : undefined),
+      now: 1000,
+    })
+    expect(got?.modelKey).toBe('platform::agnes-2.5-pro')
+  })
 })

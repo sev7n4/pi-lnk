@@ -28,6 +28,8 @@ export interface RetryModelCandidate {
   successRate: number | null
   /** 目录模态（text/image/video/audio，与 StudioModality 同 union）；缺省视为调用方已过滤。 */
   capability?: ModelCapability
+  /** L3：冷却截止时刻（epoch ms）；大于 now 时排除，缺省 = 未冷却。 */
+  cooldownUntil?: number
 }
 
 export interface RetryRecommendation {
@@ -46,9 +48,11 @@ export function recommendRetryModel(input: {
   failedModelKey: string
   capability: ModelCapability
   candidates: readonly RetryModelCandidate[]
+  now?: number
 }): RetryRecommendation | null {
   const failed = input.failedModelKey?.trim()
   if (!failed) return null
+  const now = input.now ?? Date.now()
   const failedRef = channelRefOf(failed)
 
   const eligible = input.candidates.filter((candidate) => {
@@ -63,6 +67,8 @@ export function recommendRetryModel(input: {
     if (ref.channelId !== failedRef.channelId) return false
     // 排除探活 unavailable（A4）；available/unknown 都可参选
     if (candidate.availability === 'unavailable') return false
+    // L3：排除配额冷却中的候选（不造新选择引擎，直接在既有过滤链加一道门）
+    if (candidate.cooldownUntil !== undefined && candidate.cooldownUntil > now) return false
     // 候选自带模态标签时按 capability 过滤（缺省视为调用方已按目录模态过滤）
     if (candidate.capability !== undefined && candidate.capability !== input.capability) return false
     return true
