@@ -70,6 +70,17 @@ describe('outbound-fetch（BYOK 出网有界超时 + 代理故障直连降级）
     )
   })
 
+  it('不注入 dispatcher 时也能从服务端声明依赖加载 undici Agent 完成直连降级', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(proxyAbortError())
+      .mockResolvedValueOnce(okResponse())
+
+    const out = await fetchChannelModels(URL_DEEPSEEK, {}, { fetchImpl, timeoutMs: 500 })
+    expect(out.route).toBe('direct')
+    expect((fetchImpl.mock.calls[1][1] as { dispatcher?: unknown }).dispatcher).toBeDefined()
+  })
+
   it('NO_PROXY 命中时不重复直连重试（首次已是直连）', async () => {
     process.env.NO_PROXY = 'api.stepfun.com'
     const proxyErr = proxyAbortError()
