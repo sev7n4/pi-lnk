@@ -16,6 +16,7 @@ import {
   type ApiCallFormat,
   type ModelCapability,
 } from '@lnkpi/shared'
+import { classifyPullModelsError } from '@/utils/providerPullError'
 import { useProviderBootstrap } from '@/composables/useProviderBootstrap'
 import { useAutoApproveGeneration } from '@/composables/useAutoApproveGeneration'
 import {
@@ -438,8 +439,12 @@ async function pullChannelModels(draft: ChannelDraft) {
     applyServerChannel(updated)
     ElMessage.success(`${updated.name} 模型列表已更新`)
   } catch (err) {
-    ElMessage.error(apiErrorMessage(err, '拉取模型失败'))
-    if (!draft.readOnly) {
+    const raw = apiErrorMessage(err, '拉取模型失败')
+    const classified = classifyPullModelsError(raw)
+    ElMessage.error(`${draft.name}：${raw}`)
+    if (classified.hint) {
+      ElMessage.warning(classified.hint)
+    } else if (!draft.readOnly) {
       ElMessage.info('手动填写的模型已保存，可稍后在「模型」Tab 勾选使用')
     }
   } finally {
@@ -459,12 +464,18 @@ async function pullAllModels() {
   }
   pullingId.value = 'all'
   try {
-    const results = await providerApi.pullAllModels()
-    for (const ch of results) applyServerChannel(ch)
+    const { channels, failures } = await providerApi.pullAllModels()
+    for (const ch of channels) applyServerChannel(ch)
     // also refresh platform
     const data = await load(true)
     channelDrafts.value = [data.platformChannel, ...data.channels].map(toDraft)
-    ElMessage.success('模型列表已更新')
+    if (failures.length === 0) {
+      ElMessage.success('模型列表已更新')
+    } else {
+      ElMessage.warning(
+        `${failures.length} 个渠道拉取失败：${failures.map((f) => f.name).join('、')}。${classifyPullModelsError(failures[0]!.error).hint || '请查看对应渠道的错误详情'}`,
+      )
+    }
   } catch (err) {
     ElMessage.error(apiErrorMessage(err, '拉取全部失败'))
   } finally {

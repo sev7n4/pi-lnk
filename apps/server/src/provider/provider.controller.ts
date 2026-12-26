@@ -272,8 +272,13 @@ export class ProviderController {
   @Post('channels/pull-all')
   @UseGuards(AuthGuard)
   async pullAll(@Req() req: { user: { sub: string } }) {
-    const data = await this.providerService.pullAllModels(req.user.sub)
-    return { code: 0, message: 'ok', data }
+    const { channels, failures } = await this.providerService.pullAllModels(req.user.sub)
+    return {
+      code: 0,
+      message: failures.length ? `${failures.length} 个渠道拉取失败` : 'ok',
+      data: channels,
+      failures,
+    }
   }
 
   @Post('channels/:id/pull-models')
