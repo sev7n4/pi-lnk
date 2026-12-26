@@ -2826,7 +2826,19 @@ function handleEvent(event: { type: string; data: unknown }) {
       // P2「会话恢复中」：vendor retry_scheduled{recovery:true} 透传。置位瞬时态，
       // 状态行显示「会话恢复中」而非误导性的「上游响应超时」；真实进度（activity/
       // tool_call）或回合结束（store endTurn）清位。
-      agent.setRecovering(true)
+      // L1-B：普通重试经同一 recovery 通道但 reason='llm_retry' ⇒ 走时间线瞬时态 notice
+      // （turnLiveStatus 单一真相），绝不置 recovering，避免把重试误报成「会话恢复中」。
+      const d = event.data as {
+        reason?: string
+        attempt?: number
+        maxAttempts?: number
+        delayMs?: number
+      }
+      if (d.reason === 'llm_retry') {
+        agent.trackLlmRetry({ ...d, reason: 'llm_retry' })
+      } else {
+        agent.setRecovering(true)
+      }
       break
     }
     case 'pi_compaction': {

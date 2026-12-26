@@ -1975,8 +1975,9 @@ export class SessionManager {
 				}),
 			);
 
-			// retry_scheduled 只进指标，不进 EVENT_MAP/SSE：它是 lane 内部事件，
-			// Nest 侧 PiRuntimeEvent 是封闭联合，未知类型可能被静默丢弃。
+			// retry_scheduled 不进 EVENT_MAP（Nest 侧 PiRuntimeEvent 是封闭联合，未知类型可能被静默丢弃），
+			// 但 L1-B 复用既有 `recovery` 通道下发可见状态：以 `reason` 区分「上游重试」与
+			// 「结构性恢复」，指标侧 `stage="unknown"` 的诚实口径保持不变。
 			//
 			// ⚠️ `stage` 只能是 `"unknown"`，**不是** `"main_turn"`。vendor 有三处发这个事件：
 			//   - drive/response.ts:392    step=turnId            → assistant 主轮重试
@@ -2000,17 +2001,43 @@ export class SessionManager {
 			// **待 vendor 配合**：给 `retry_scheduled` 事件加判别字段（`stage`/`kind`），
 			// 落地后这里直接透传，`ToolMetrics` 与渲染逻辑无需改动。
 			entry.unsubscribes.push(
-				harness.events.on("retry_scheduled" as never, (evt: { attempt?: number; errorMessage?: string; recovery?: boolean }) => {
+				harness.events.on("retry_scheduled" as never, (evt: {
+					attempt?: number;
+					maxAttempts?: number;
+					delayMs?: number;
+					errorMessage?: string;
+					recovery?: boolean;
+				}) => {
 					metrics.toolMetrics().observeLlmRetry({
 						stage: "unknown",
 						channel: entry.identity.provider,
 						model: entry.identity.model,
 					});
 					// P2：vendor 把「调度恢复中」显式标记（仅 structural.ts:1098 带 recovery:true）。
-					// 透传前端 → 状态行显示「会话恢复中」而非「上游响应超时」。普通重试（recovery
-					// 缺省 false）不下发，避免把普通重试误报成恢复。
+					// L1-B：普通重试也经同一 `recovery` 通道下发可见状态，靠 `reason` 严格区分——
+					// 不声称「主轮」（vendor 三处载荷无可判别字段），不透传 errorMessage（含上游 JSON dump）。
+					const positive = (v: unknown): number | undefined =>
+						typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
 					if (evt.recovery === true) {
-						this.dispatch(entry, { type: "recovery", ts: Date.now(), data: {} });
+						this.dispatch(entry, {
+							type: "recovery",
+							ts: Date.now(),
+							data: { reason: "structural_recovery" },
+						});
+					} else {
+						const attempt = positive(evt.attempt);
+						const maxAttempts = positive(evt.maxAttempts);
+						const delayMs = positive(evt.delayMs);
+						this.dispatch(entry, {
+							type: "recovery",
+							ts: Date.now(),
+							data: {
+								reason: "llm_retry",
+								...(attempt !== undefined ? { attempt } : {}),
+								...(maxAttempts !== undefined ? { maxAttempts } : {}),
+								...(delayMs !== undefined ? { delayMs } : {}),
+							},
+						});
 					}
 				}),
 			);

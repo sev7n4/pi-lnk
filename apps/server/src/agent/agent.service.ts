@@ -4335,15 +4335,20 @@ export class AgentService implements OnModuleInit {
           this.piLogger.warn(
             `pi run failed (kind=${turnErr.kind}, provider=${providerRef ?? 'unknown'}, model=${modelName ?? 'unknown'}, key=${sessionKey}): ${turnErr.message}`,
           )
+          // L1-A：失败事实落 AgentEvent 账本（与 SSE 帧同对象单源，带 currentPiEvent.gSeq）。
+          // 下游读时 enrichAssistantPage 将账本投影回 executionEvents，刷新/重连后
+          // turnTimeline.ts:1124 回放 ⚠️ 失败提示，不再只剩「✓ 用时 9s」伪完成态。
+          const errorData = {
+            message: turnErr.message,
+            error_type: turnErr.kind,
+            retry_hint: turnErr.retry_hint,
+            provider: providerRef ?? null,
+            model: modelName ?? null,
+          }
+          pushTraceEvent('error', errorData)
           yield {
             type: 'error',
-            data: {
-              message: turnErr.message,
-              error_type: turnErr.kind,
-              retry_hint: turnErr.retry_hint,
-              provider: providerRef ?? null,
-              model: modelName ?? null,
-            },
+            data: errorData,
           } as AgentStreamEvent
         }
         // UI_COMMAND 批次：canvas_command 是 UI 命令（focus/undo/redo/open_image_editor），

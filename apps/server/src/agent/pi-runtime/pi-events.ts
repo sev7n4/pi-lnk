@@ -302,7 +302,25 @@ export function mapPiEventToUiEvent(event: PiRuntimeEvent): UiEvent | null {
 			// P2：调度恢复中（vendor retry_scheduled{recovery:true} 标记）。不走 default 的
 			// `pi_` 前缀——前端按 type 分支消费，加前缀会被静默丢弃，状态行就退回
 			// 「上游响应超时」，等于这条白接了（同 activity/waiting_user 的既有裁决）。
-			return ui("recovery", {});
+			// L1-B：同一通道以 reason 区分「上游重试」与「结构性恢复」，只透传次数与退避时长；
+			// errorMessage 含上游原始 JSON dump 与 request id，绝不下发（U-3 既有裁决）。
+			const d = (event.data ?? {}) as {
+				reason?: string;
+				attempt?: number;
+				maxAttempts?: number;
+				delayMs?: number;
+			};
+			const positive = (v: unknown): number | undefined =>
+				typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+			const attempt = positive(d.attempt);
+			const maxAttempts = positive(d.maxAttempts);
+			const delayMs = positive(d.delayMs);
+			return ui("recovery", {
+				reason: d.reason === "llm_retry" ? "llm_retry" : "structural_recovery",
+				...(attempt !== undefined ? { attempt } : {}),
+				...(maxAttempts !== undefined ? { maxAttempts } : {}),
+				...(delayMs !== undefined ? { delayMs } : {}),
+			});
 		}
 		case "snapshot": {
 			// lane.watch 快照 resync（2026-10-18 上游对齐）：SSE 409 重放窗口过期时由客户端
