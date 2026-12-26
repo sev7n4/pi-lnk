@@ -530,6 +530,14 @@ function findSubagentPart(
 /** L1-B：重试瞬时态 notice 的稳定 id（不落库，仅内存时间线）。 */
 export const LLM_RETRY_NOTICE_ID = 'notice:llm-retry'
 
+/**
+ * L1-B 去重：重试瞬时态只是 `turnLiveStatus` 的载体，不是可独立渲染的对话行。
+ * 时间线 `parts` 循环与状态行共用本判据，确保「重试中 (N/M) · Xs 后重试」只出现一次。
+ */
+export function isRetryTransientPart(p: TimelinePart): boolean {
+  return p.kind === 'notice' && p.id === LLM_RETRY_NOTICE_ID
+}
+
 /** L1-B：重试状态人话（文案单源，供时间线 notice 与状态行共用）。 */
 export function llmRetryStatusText(data: {
   reason?: string

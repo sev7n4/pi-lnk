@@ -17,6 +17,7 @@ import {
   createTurnTimeline,
   llmRetryStatusText,
   LLM_RETRY_NOTICE_ID,
+  isRetryTransientPart,
 } from '@/components/agent/turnTimeline'
 import { turnLiveStatus } from '@/components/agent/activityLine'
 
@@ -79,5 +80,25 @@ describe('L1-B 重试状态行（B-4）', () => {
     expect(recoveryCase).toContain("d.reason === 'llm_retry'")
     expect(recoveryCase).toContain('agent.trackLlmRetry(')
     expect(recoveryCase).toContain('agent.setRecovering(true)')
+  })
+
+  it('⭐ 重试态只渲染一次：parts 循环过滤瞬时态载体，唯一可见文案来自 turnLiveStatus', () => {
+    const tl = createTurnTimeline()
+    applyTimelineEvent(tl, {
+      type: 'llm_retry',
+      data: { reason: 'llm_retry', attempt: 4, maxAttempts: 4, delayMs: 4000 },
+    })
+    // 载体仍在 parts 中供 turnLiveStatus 尾扫读取；但界面 parts 循环必须跳过它。
+    expect(turnLiveStatus(tl.parts)).toBe('重试中 (4/4) · 4s 后重试')
+    const visible = tl.parts.filter((p) => !isRetryTransientPart(p))
+    expect(visible.filter((p) => p.kind === 'notice' && p.text.includes('重试中'))).toHaveLength(0)
+
+    const timelineSfc = readFileSync(join(here, './AgentTurnTimeline.vue'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/\/\/[^\n]*/g, '')
+    expect(timelineSfc).toContain('props.parts.filter((p) => !isRetryTransientPart(p))')
+    expect(timelineSfc).toContain('v-for="part in visibleParts"')
+    expect(timelineSfc).toContain('turnLiveStatus(props.parts)')
   })
 })
