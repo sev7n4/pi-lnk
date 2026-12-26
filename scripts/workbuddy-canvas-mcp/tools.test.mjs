@@ -86,28 +86,33 @@ test('validateToolArgs：ops 超 200 拒绝', () => {
   assert.throws(() => validateToolArgs('lnkpi_patch_canvas_ops', { sessionId: 's', ops }), /200/)
 })
 
+// 生产 GET /api/sessions/:id 返回会话包装体，canvasData 在其内部；替身必须同形，否则读侧假绿。
+const sessionOf = (canvasData) => ({ id: 's1', title: 't', canvasData })
+
 test('list_nodes 的 limit 入参传入投影函数', async () => {
-  const d = deps({ '/api/sessions/s1': { nodes: [], edges: [] } })
+  const d = deps({ '/api/sessions/s1': sessionOf({ nodes: [], edges: [] }) })
   const t = createTools(d).find((x) => x.name === 'lnkpi_list_nodes')
   const out = await t.handler({ sessionId: 's1', limit: 5 })
   assert.equal(out.limit, 5)
 })
 
-test('读画布工具必经归属前置校验，且顺序在读详情之前', async () => {
-  const d = deps({ '/api/sessions/s1': { nodes: [{ id: 'n1', type: 'image', data: {} }], edges: [] } })
+test('读画布工具必经归属前置校验，且顺序在读详情之前；真实会话包装体下节点非空', async () => {
+  const d = deps({ '/api/sessions/s1': sessionOf({ nodes: [{ id: 'n1', type: 'image', data: {} }], edges: [] }) })
   const tools = createTools(d)
   const t = tools.find((x) => x.name === 'lnkpi_list_nodes')
-  await t.handler({ sessionId: 's1' })
+  const out = await t.handler({ sessionId: 's1' })
   assert.equal(d.calls[0].path, '__ownership__')
   assert.equal(d.calls[1].path, '/api/sessions/s1')
+  assert.equal(out.total, 1)
+  assert.equal(out.nodes[0].id, 'n1')
 })
 
 test('patch_canvas_ops 写后回读：verified < submitted ⇒ ToolError', async () => {
   let n = 0
   const call = async (path) => {
     if (path === '/api/sessions') return [{ id: 's1' }]
-    if (path === '/api/sessions/s1' && n++ === 0) return { nodes: [], edges: [] } // before
-    if (path === '/api/sessions/s1') return { nodes: [], edges: [] } // after：啥也没落地
+    if (path === '/api/sessions/s1' && n++ === 0) return sessionOf({ nodes: [], edges: [] }) // before
+    if (path === '/api/sessions/s1') return sessionOf({ nodes: [], edges: [] }) // after：啥也没落地
     if (path === '/api/sessions/s1/canvas') return { applied: 1 }
     return null
   }
@@ -123,8 +128,8 @@ test('patch_canvas_ops 全部落地 ⇒ 返回 verified 摘要', async () => {
   let n = 0
   const call = async (path) => {
     if (path === '/api/sessions') return [{ id: 's1' }]
-    if (path === '/api/sessions/s1' && n++ === 0) return { nodes: [], edges: [] }
-    if (path === '/api/sessions/s1') return { nodes: [{ id: 'n1', type: 'image', data: {} }], edges: [] }
+    if (path === '/api/sessions/s1' && n++ === 0) return sessionOf({ nodes: [], edges: [] })
+    if (path === '/api/sessions/s1') return sessionOf({ nodes: [{ id: 'n1', type: 'image', data: {} }], edges: [] })
     if (path === '/api/sessions/s1/canvas') return { applied: 1 }
     return null
   }
