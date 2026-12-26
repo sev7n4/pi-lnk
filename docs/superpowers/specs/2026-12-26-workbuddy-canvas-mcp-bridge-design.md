@@ -127,7 +127,7 @@ flowchart LR
 | `LNKPI_BASE_URL` | 是 | 例如 `http://119.29.173.89:8888`；启动时**仅本地**校验为 http(s)，不发网络请求 |
 | `LNKPI_JWT` | 是 | 用户自己的 Bearer JWT；只用专用测试账号短期凭据，禁止主账号长期 token |
 
-每次出网固定带 `Authorization: Bearer <LNKPI_JWT>` 与 `x-lnkpi-canvas-client: workbuddy`（后者进入既有 `canvasPatchMetrics.clientId` 观测面）。响应包装统一 `{ code, message, data }`，`code !== 0` 映射为 `isError` result。
+每次出网固定带 `Authorization: Bearer <LNKPI_JWT>` 与 `x-lnkpi-canvas-client: workbuddy`（后者进入既有 `canvasPatchMetrics.clientId` 观测面），**包括 `submit_agent_message` 的流式原始响应**（统一经 `createClient.callRaw`，避免绕过 401 与 `code !== 0` 校验）。响应包装统一 `{ code, message, data }`，`code !== 0` 映射为 `isError` result。
 
 ⚠️ **JWT 有效期 7 天且服务端无 refresh 机制**（`auth.module.ts` `expiresIn: '7d'`；登录走手机验证码）。桥对 401 必须返回**可行动**错误文本（说明 token 已过期、需重新登录取新 JWT），不得只回状态码。
 
@@ -155,7 +155,7 @@ flowchart LR
 
 1. **op 类型本地收窄**：只允许 `add_node` / `update_node` / `remove_node` / `add_edge` / `remove_edge`。**禁止** `set_groups` 与 `set_composition_run_group`（`sanitizeClientOps` 允许，但二者是**全量替换**语义的侧车 op，误写会整体覆盖分组），**禁止** `set_viewport`（对创作无意义且有 `isViewportUsable` 闸门）。
 2. **nodeType 本地收窄**：`add_node.payload.nodeType` 必须 ∈ `image` / `video` / `audio` / `text`（`NODE_TYPES` 全集）。`prompt` / `group` / `shot` / `sceneComposer` 已下线、`mediaInput` / `videoComposition` / `worldModel` 有意不支持 —— 提交它们会被**静默丢弃**。另 **`add_node` 必须携带客户端生成的非空 `payload.id`**（`CanvasActionSchema` 中该字段为 optional，但写后回读校验需要稳定标识，故在桥侧设为必填）。
-3. **`ops` 1–200**（服务端 `ArrayMaxSize(200)`）；形状 `{ type, payload }`；服务端 `sanitizeClientOps` 为字段权威，桥不重复实现服务端字段白名单。
+3. **`ops` 1–200**（服务端 `ArrayMaxSize(200)`）；形状 `{ type, payload }`；`add_node` 与 `remove_edge` 的 `payload.id` 必填非空（前者为写后回读的稳定标识，后者因服务端 `canvasActionApplier.ts:184` 按 `id` 删边、缺 id 会静默 no-op）；服务端 `sanitizeClientOps` 为字段权威，桥不重复实现服务端字段白名单。
 4. **写后回读校验（必需）**：`PATCH` 的响应 `{ applied: N }` 中 **N = `sanitized.length`（白名单后数量），不等于实际生效数**；`droppedOps` / `strippedKeys` / `onSkipped`（`node_not_found` / `duplicate_edge` / `invalid_viewport`）**全部只进 `console.warn` 与内存 metrics，不进响应**。因此桥必须在提交后重新读取画布，逐条核对本次 ops 声称的节点/边是否真的落地，并返回 `{ submitted, applied, verified, mismatches[] }`；`verified < 期望` ⇒ `isError: true` + 明细。
 
 **对话（5）**

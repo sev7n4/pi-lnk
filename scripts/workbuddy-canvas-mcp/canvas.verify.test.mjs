@@ -94,3 +94,25 @@ test('混合批次：verified < submitted 且逐条给明细', () => {
   assert.equal(r.verified, 1)
   assert.equal(r.mismatches.length, 1)
 })
+
+test('remove_edge 按 payload.id 核对（服务端 applier 以 id 删边，source->target 匹配会谎报成功）', () => {
+  const e = { id: 'e1', source: 'a', target: 'b' }
+  const r = verifyOpsApplied(canvas([], [e]), canvas([], [e]), [
+    { type: 'remove_edge', payload: { id: 'e1' } },
+  ])
+  assert.equal(r.verified, 0)
+  assert.equal(r.mismatches[0].reason, 'edge_still_present')
+})
+
+test('remove_edge 缺 id 被拒绝（服务端静默 no-op）', () => {
+  assert.throws(() => validateOps([{ type: 'remove_edge', payload: { source: 'a', target: 'b' } }]), /id/)
+})
+
+test('add_node 的 data 字段也参与回读核对（服务端对 add_node 同样剥离 server-owned keys）', () => {
+  const r = verifyOpsApplied(canvas([], []), canvas([n('n1', { title: 'ok' })], []), [
+    { type: 'add_node', payload: { id: 'n1', nodeType: 'image', data: { title: 'ok', status: 'generating' } } },
+  ])
+  assert.equal(r.verified, 0)
+  assert.equal(r.mismatches[0].reason, 'data_not_applied')
+  assert.deepEqual(r.mismatches[0].keys, ['status'])
+})

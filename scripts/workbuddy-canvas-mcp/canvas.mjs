@@ -1,18 +1,16 @@
 // scripts/workbuddy-canvas-mcp/canvas.mjs
-import { ToolError } from './errors.mjs'
+import { ToolError, MODEL_FACING_MAX_BYTES, prettyBytes } from './errors.mjs'
 
-/** 上游 coding-agent 的 MCP_OUTPUT_MAX_BYTES：宿主按此阈值中间截断模型可见文本。 */
-export const MODEL_FACING_MAX_BYTES = 20 * 1024
+export { MODEL_FACING_MAX_BYTES }
 
 /** 内联载荷超过该字节数即视为「不该灌给模型」，替换为尺寸占位。 */
 const INLINE_PAYLOAD_MIN_BYTES = 4096
 
-const byteLength = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8')
-
 export function buildWithinBytes(make, { maxBytes = MODEL_FACING_MAX_BYTES, start = 200, floor = 1 } = {}) {
   for (let limit = start; limit >= floor; limit = Math.floor(limit / 2)) {
     const payload = make(limit)
-    if (byteLength(payload) <= maxBytes) return payload
+    // 按 toToolResult 的 pretty 文本计量：这才是宿主 20KB 截断预算的真实比较对象。
+    if (prettyBytes(payload) <= maxBytes) return payload
   }
   return make(0)
 }
@@ -103,19 +101,24 @@ export function outlinePayload(canvas) {
       : [],
   })
   const payload = full()
-  if (byteLength(payload) <= MODEL_FACING_MAX_BYTES) return payload
-  // 超大画布：只回计数 + 分组概览，提示改用 list_nodes 分页。
-  return {
-    nodeCount: nodes.length,
-    edgeCount: edges.length,
-    nodes: [],
-    edges: [],
-    groups: Array.isArray(canvas?.groups)
-      ? canvas.groups.map((g) => ({ id: g?.id ?? null, nodeIds: g?.nodeIds ?? [] }))
-      : [],
-    truncated: true,
-    hint: '画布过大，拓扑已省略；用 lnkpi_list_nodes 分页读取节点摘要',
-  }
+  if (prettyBytes(payload) <= MODEL_FACING_MAX_BYTES) return payload
+  // 超大画布：只回计数 + 受预算约束的分组概览，提示改用 list_nodes 分页。
+  const groups = Array.isArray(canvas?.groups)
+    ? canvas.groups.map((g) => ({ id: g?.id ?? null, nodeIds: g?.nodeIds ?? [] }))
+    : []
+  return buildWithinBytes(
+    (cap) => ({
+      nodeCount: nodes.length,
+      edgeCount: edges.length,
+      nodes: [],
+      edges: [],
+      groups: groups.slice(0, cap),
+      groupCount: groups.length,
+      truncated: true,
+      hint: '画布过大，拓扑已省略；用 lnkpi_list_nodes 分页读取节点摘要',
+    }),
+    { start: groups.length || 1, floor: 0 },
+  )
 }
 
 // ── 写侧（规格 §5.5 四条硬护栏）────────────────────────────────────────
@@ -164,6 +167,11 @@ export function validateOps(ops) {
         )
       }
     }
+    if (op.type === 'remove_edge' && (typeof op.payload.id !== 'string' || op.payload.id.trim() === '')) {
+      throw new ToolError('remove_edge 必须携带非空 payload.id（服务端 applier 按 id 删边，缺 id 会静默 no-op）', {
+        type: op.type,
+      })
+    }
   }
   return ops
 }
@@ -171,11 +179,18 @@ export function validateOps(ops) {
 const indexById = (list) => new Map((Array.isArray(list) ? list : []).map((x) => [x?.id, x]))
 const edgeKey = (e) => `${e?.source}->${e?.target}`
 
+function missingDataKeys(expectedData, actualData) {
+  if (!isPlainObject(expectedData)) return []
+  return Object.keys(expectedData).filter(
+    (k) => JSON.stringify(actualData?.[k]) !== JSON.stringify(expectedData[k]),
+  )
+}
+
 /**
  * 写后回读校验（规格 §5.5 护栏 4）。
  * PATCH 响应 { applied: N } 的 N = sanitizeClientOps 之后的数量，**不等于实际生效数**；
  * droppedOps / strippedKeys / onSkipped 全只进 console.warn 与内存 metrics，不进响应。
- * 因此必须回读画布逐条核对。
+ * 因此必须回读画布逐条核对（对齐 packages/shared/src/canvasActionApplier.ts 的真实语义）。
  */
 export function verifyOpsApplied(before, after, ops) {
   const afterNodes = indexById(after?.nodes)
@@ -187,19 +202,22 @@ export function verifyOpsApplied(before, after, ops) {
     const p = op.payload ?? {}
     expected += 1
     if (op.type === 'add_node') {
-      if (!afterNodes.has(p.id)) mismatches.push({ type: op.type, id: p.id, reason: 'node_not_found' })
+      const node = afterNodes.get(p.id)
+      if (!node) {
+        mismatches.push({ type: op.type, id: p.id, reason: 'node_not_found' })
+      } else {
+        // sanitizeClientOps 对 add_node 同样剥离 server-owned keys；只查存在会谎报成功。
+        const missing = missingDataKeys(p.data, node.data)
+        if (missing.length) mismatches.push({ type: op.type, id: p.id, reason: 'data_not_applied', keys: missing })
+      }
     } else if (op.type === 'update_node') {
       const node = afterNodes.get(p.id)
       if (!node) {
         mismatches.push({ type: op.type, id: p.id ?? null, reason: 'node_not_found' })
         continue
       }
-      if (isPlainObject(p.data)) {
-        const missing = Object.keys(p.data).filter(
-          (k) => JSON.stringify(node?.data?.[k]) !== JSON.stringify(p.data[k]),
-        )
-        if (missing.length) mismatches.push({ type: op.type, id: p.id, reason: 'data_not_applied', keys: missing })
-      }
+      const missing = missingDataKeys(p.data, node.data)
+      if (missing.length) mismatches.push({ type: op.type, id: p.id, reason: 'data_not_applied', keys: missing })
     } else if (op.type === 'remove_node') {
       if (afterNodes.has(p.id)) mismatches.push({ type: op.type, id: p.id, reason: 'node_still_present' })
     } else if (op.type === 'add_edge') {
@@ -207,9 +225,11 @@ export function verifyOpsApplied(before, after, ops) {
         mismatches.push({ type: op.type, id: p.id ?? edgeKey(p), reason: 'edge_not_found' })
       }
     } else if (op.type === 'remove_edge') {
-      if (afterEdges.some((e) => edgeKey(e) === edgeKey(p))) {
-        mismatches.push({ type: op.type, id: p.id ?? edgeKey(p), reason: 'edge_still_present' })
-      }
+      // 服务端 canvasActionApplier.ts:184 `filter(e => e.id !== payload.id)`；按 source->target 匹配会误判。
+      const stillThere = p.id
+        ? afterEdges.some((e) => e.id === p.id)
+        : afterEdges.some((e) => edgeKey(e) === edgeKey(p))
+      if (stillThere) mismatches.push({ type: op.type, id: p.id ?? edgeKey(p), reason: 'edge_still_present' })
     }
   }
 

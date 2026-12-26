@@ -1,7 +1,7 @@
 // scripts/workbuddy-canvas-mcp/api.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createApi, createOwnership, CANVAS_CLIENT_ID } from './api.mjs'
+import { createApi, createClient, createOwnership, CANVAS_CLIENT_ID } from './api.mjs'
 
 function fakeFetch(handler) {
   const calls = []
@@ -91,4 +91,21 @@ test('归属校验：目标不在本人列表内则本地拒绝（不触碰 /ses
   await assert.rejects(() => createOwnership(call)('OTHER'), /不属于当前账号/)
   assert.equal(calls.length, 1)
   assert.ok(!calls.some((c) => c.url.includes('/api/sessions/OTHER')))
+})
+
+test('callRaw 复用 401 可行动文案与固定头，并返回原始响应', async () => {
+  const { impl, calls } = fakeFetch(() => jsonRes(401, { message: 'Unauthorized' }))
+  const { callRaw } = createClient({ baseUrl: 'http://x:8888', jwt: 'T', fetchImpl: impl })
+  await assert.rejects(
+    () => callRaw('/api/agent/chat/conversation', { method: 'POST', body: { message: 'hi' } }),
+    /LNKPI_JWT/,
+  )
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer T')
+  assert.equal(calls[0].init.headers['x-lnkpi-canvas-client'], CANVAS_CLIENT_ID)
+})
+
+test('callRaw 对 code!==0 抛 ToolError', async () => {
+  const { impl } = fakeFetch(() => jsonRes(200, { code: 5001, message: 'busy', data: null }))
+  const { callRaw } = createClient({ baseUrl: 'http://x:8888', jwt: 'T', fetchImpl: impl })
+  await assert.rejects(() => callRaw('/api/agent/chat/conversation', { method: 'POST', body: {} }), /code=5001/)
 })

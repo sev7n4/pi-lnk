@@ -1,6 +1,7 @@
 // scripts/workbuddy-canvas-mcp/tools.mjs
 import { ToolError } from './errors.mjs'
-import { listNodesPayload, getNodePayload, outlinePayload, validateOps, verifyOpsApplied } from './canvas.mjs'
+import { createClient } from './api.mjs'
+import { buildWithinBytes, listNodesPayload, getNodePayload, outlinePayload, validateOps, verifyOpsApplied } from './canvas.mjs'
 import {
   requireThreadId,
   summarizeThreadState,
@@ -73,6 +74,7 @@ const SCHEMAS = {
       threadId: S,
       selectedNodeIds: { type: 'array', items: S },
       skillId: S,
+      skillIds: { type: 'array', items: S },
       model: S,
       force: { type: 'boolean' },
       idempotencyKey: S,
@@ -101,11 +103,12 @@ const DESCRIPTIONS = {
   lnkpi_get_node: '读取单个节点详情；内联大载荷（base64 等）会被替换为尺寸占位。',
   lnkpi_get_canvas_outline: '读取画布拓扑大纲（节点 id/type/状态、边、分组概览），不含节点 data。',
   lnkpi_get_thread_state: '读取线程状态：status / lastGSeq / pendingInterruption / subagentTasks。回合终态需与 get_turn_reconcile 互证。',
+
   lnkpi_patch_canvas_ops: '按 ops 写画布（唯一合法写通道）。返回 verified < submitted 表示有 op 未生效，见 mismatches。',
   lnkpi_submit_agent_message: '向画布 agent 提交创作意图，**立即返回**，不阻塞等终态；之后用 get_thread_state / get_turn_events 观察。',
-  lnkpi_get_turn_events: '按 gSeq 游标读取回合事件增量；stalled=true 表示空且游标未推进（可能是服务端 DB 异常），不等于「无新事件」。',
+  lnkpi_get_turn_events: '按 gSeq 游标读取回合事件增量；stalled=true 表示空且游标未推进（服务端既可能是 DB 异常被吞，也可能是真无新事件，需结合 get_thread_state 判断）。',
   lnkpi_get_turn_reconcile: '断流后对账查真入口，作回合终态的第二通道互证。',
-  lnkpi_get_pending_liveness: '查询 runtime 是否仍有活跃阻塞等待。certainty=uncertain 表示 runtime 不可达，不可读作「确有阻塞」。',
+  lnkpi_get_pending_liveness: '查询 runtime 是否仍有活跃阻塞等待。certainty=uncertain 表示「不可达或确有阻塞，无法确定」，不可读作「确有阻塞」。',
   lnkpi_answer_pending: '向阻塞中的确认卡提交回答。**仅限人工显式调用**，模型不得自行调用；threadId 必填。',
 }
 
@@ -140,6 +143,7 @@ export function validateToolArgs(name, args) {
         threadId: typeof a.threadId === 'string' && a.threadId.trim() !== '' ? a.threadId.trim() : undefined,
         selectedNodeIds: Array.isArray(a.selectedNodeIds) ? a.selectedNodeIds.map(String) : undefined,
         skillId: a.skillId,
+        skillIds: Array.isArray(a.skillIds) ? a.skillIds.map(String) : undefined,
         model: a.model,
         force: a.force === true ? true : undefined,
         idempotencyKey: a.idempotencyKey,
@@ -155,6 +159,9 @@ export function validateToolArgs(name, args) {
     case 'lnkpi_get_pending_liveness':
       return { sessionId: requireString(a, 'sessionId', name), threadId: requireThreadId(a, name) }
     case 'lnkpi_answer_pending': {
+      const sessionId = requireString(a, 'sessionId', name)
+      const threadId = requireThreadId(a, name)
+      const callId = requireString(a, 'callId', name)
       const answers = a.answers
       if (typeof answers !== 'object' || answers === null || Array.isArray(answers)) {
         throw new ToolError('answers 必须是 { key: string[] } 对象', { tool: name })
@@ -163,9 +170,9 @@ export function validateToolArgs(name, args) {
         throw new ToolError('decision 只能是 answer 或 decline', { tool: name, decision: a.decision })
       }
       return {
-        sessionId: requireString(a, 'sessionId', name),
-        threadId: requireThreadId(a, name),
-        callId: requireString(a, 'callId', name),
+        sessionId,
+        threadId,
+        callId,
         answers,
         decision: a.decision,
         note: a.note,
@@ -176,7 +183,8 @@ export function validateToolArgs(name, args) {
   }
 }
 
-export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt }) {
+export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt, callRaw }) {
+  const raw = callRaw ?? createClient({ baseUrl, jwt, fetchImpl }).callRaw
   const readCanvas = async (sessionId) => {
     await assertOwnership(sessionId)
     return call(`/api/sessions/${encodeURIComponent(sessionId)}`)
@@ -185,7 +193,14 @@ export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt }) 
   const defs = {
     lnkpi_list_sessions: {
       annotations: READ_ONLY,
-      handler: async () => ({ sessions: await call('/api/sessions') }),
+      handler: async () => {
+        const sessions = await call('/api/sessions')
+        const list = Array.isArray(sessions) ? sessions : []
+        return buildWithinBytes(
+          (cap) => ({ sessions: list.slice(0, cap), total: list.length, truncated: list.length > cap }),
+          { start: 200 },
+        )
+      },
     },
     lnkpi_list_nodes: {
       annotations: READ_ONLY,
@@ -232,18 +247,14 @@ export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt }) 
           ...(a.threadId === undefined ? {} : { threadId: a.threadId }),
           ...(a.selectedNodeIds === undefined ? {} : { selectedNodeIds: a.selectedNodeIds }),
           ...(a.skillId === undefined ? {} : { skillId: a.skillId }),
+          ...(a.skillIds === undefined ? {} : { skillIds: a.skillIds }),
           ...(a.model === undefined ? {} : { model: a.model }),
           ...(a.force === undefined ? {} : { force: a.force }),
         }
-        const res = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/api/agent/chat/conversation`, {
+        const { res } = await raw('/api/agent/chat/conversation', {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-            'x-lnkpi-canvas-client': 'workbuddy',
-            'Content-Type': 'application/json',
-            ...(a.idempotencyKey === undefined ? {} : { 'Idempotency-Key': a.idempotencyKey }),
-          },
-          body: JSON.stringify(body),
+          body,
+          ...(a.idempotencyKey === undefined ? {} : { headers: { 'Idempotency-Key': a.idempotencyKey } }),
         })
         return parseSubmitResponse(res, { threadId: a.threadId })
       },

@@ -1,7 +1,9 @@
 // scripts/workbuddy-canvas-mcp/server.mjs
+import { existsSync, realpathSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { JSON_RPC_ERROR_CODES, classifyError, toToolResult, toErrorResult } from './errors.mjs'
 import { createLineDecoder, encodeMessage } from './framing.mjs'
-import { createApi, createOwnership } from './api.mjs'
+import { createClient, createOwnership } from './api.mjs'
 import { createTools, TOOL_NAMES, INSTRUCTIONS } from './tools.mjs'
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
@@ -42,19 +44,19 @@ export function createDispatcher({ tools, instructions }) {
 
     switch (method) {
       case 'initialize':
-        return ok(id, {
+        return ok(id, wrap({
           protocolVersion: negotiateProtocolVersion(params?.protocolVersion),
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
           instructions,
-        })
+        }))
       case 'server/discover':
-        return ok(id, {
+        return ok(id, wrap({
           protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
           instructions,
-        })
+        }))
       case 'ping':
         return ok(id, wrap({}))
       case 'tools/list':
@@ -113,13 +115,14 @@ export function startServer({ stdin, stdout, stderr, env, fetchImpl = fetch }) {
   }
   // ⛔ 启动阶段不做任何网络探测（宿主启动超时默认 10s）。
 
-  const call = createApi({ baseUrl, jwt, fetchImpl })
-  const tools = createTools({ call, assertOwnership: createOwnership(call), fetchImpl, baseUrl, jwt })
+  const { call, callRaw } = createClient({ baseUrl, jwt, fetchImpl })
+  const tools = createTools({ call, callRaw, assertOwnership: createOwnership(call), fetchImpl, baseUrl, jwt })
   const dispatch = createDispatcher({ tools, instructions: INSTRUCTIONS })
+  const pending = new Set()
 
   const decode = createLineDecoder({
     onMessage: (msg) => {
-      dispatch(msg)
+      const p = dispatch(msg)
         .then((res) => {
           if (res) stdout.write(encodeMessage(res))
         })
@@ -130,17 +133,27 @@ export function startServer({ stdin, stdout, stderr, env, fetchImpl = fetch }) {
             stdout.write(encodeMessage(err(msg.id, JSON_RPC_ERROR_CODES.internalError, 'internal error')))
           }
         })
+        .finally(() => pending.delete(p))
+      pending.add(p)
     },
-    onError: (e) => stderr.write(`[bridge] framing ${e.code} ${e.message}\n`),
+    onError: (e) => {
+      stderr.write(`[bridge] framing ${e.code} ${e.message}\n`)
+      // 给宿主明确的 JSON-RPC 响应，而不是让它等到超时。
+      stdout.write(encodeMessage(err(null, e.code ?? JSON_RPC_ERROR_CODES.parseError, 'Parse error')))
+    },
   })
 
   stdin.on('data', decode)
-  stdin.on('end', () => process.exit(0)) // stdin 关闭即退出（宿主 500ms 后 SIGTERM）
+  stdin.on('end', () => {
+    // stdin 关闭即退出，但必须先让在途请求写完响应（宿主 500ms 后才会 SIGTERM）。
+    Promise.all([...pending]).finally(() => process.exit(0))
+  })
   stdin.on('error', (e) => stderr.write(`[bridge] stdin ${e.message}\n`))
 
   return { close: () => stdin.removeAllListeners('data') }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const entry = process.argv[1]
+if (entry && existsSync(entry) && import.meta.url === pathToFileURL(realpathSync(entry)).href) {
   startServer({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, env: process.env })
 }

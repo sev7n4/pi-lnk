@@ -35,9 +35,22 @@ export function classifyError(err) {
   return { kind: 'protocol', code: JSON_RPC_ERROR_CODES.internalError, message: 'internal error' }
 }
 
+/** 上游 coding-agent 的 MCP_OUTPUT_MAX_BYTES：宿主按此阈值中间截断模型可见文本。 */
+export const MODEL_FACING_MAX_BYTES = 20 * 1024
+
+export const prettyBytes = (v) => Buffer.byteLength(JSON.stringify(v, null, 2), 'utf8')
+
 export function toToolResult(payload) {
+  const text = JSON.stringify(payload, null, 2)
+  // 宿主按 20KB 中间截断模型可见文本；超预算时返回可行动 isError，避免给出不可解析的头尾碎片。
+  if (Buffer.byteLength(text, 'utf8') > MODEL_FACING_MAX_BYTES) {
+    return toErrorResult(
+      `工具输出超过 20KB（${MODEL_FACING_MAX_BYTES} 字节）宿主截断预算，请用过滤/分页参数收窄查询`,
+      { __budgetExceeded: true, bytes: Buffer.byteLength(text, 'utf8'), maxBytes: MODEL_FACING_MAX_BYTES },
+    )
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text }],
     structuredContent: payload,
   }
 }

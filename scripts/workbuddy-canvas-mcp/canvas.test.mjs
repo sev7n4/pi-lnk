@@ -105,5 +105,23 @@ test('buildWithinBytes 在 floor 之下回落到 limit=0', () => {
     start: 64,
     floor: 1,
   })
-  assert.ok(Buffer.byteLength(JSON.stringify(p), 'utf8') <= MODEL_FACING_MAX_BYTES)
+  assert.ok(Buffer.byteLength(JSON.stringify(p, null, 2), 'utf8') <= MODEL_FACING_MAX_BYTES)
+})
+
+test('投影预算按 pretty 打印文本计算（模型可见文本恒 ≤20KB）', () => {
+  const canvas = { nodes: Array.from({ length: 5000 }, (_, i) => node(`n${i}`)), edges: [] }
+  for (const p of [listNodesPayload(canvas, {}), outlinePayload(canvas)]) {
+    assert.ok(Buffer.byteLength(JSON.stringify(p, null, 2), 'utf8') <= MODEL_FACING_MAX_BYTES)
+  }
+})
+
+test('outlinePayload 超大分组也受 20KB 预算约束', () => {
+  const canvas = {
+    nodes: Array.from({ length: 20000 }, (_, i) => node(`n${i}`)),
+    edges: [],
+    groups: Array.from({ length: 500 }, (_, i) => ({ id: `g${i}`, nodeIds: [`n${i}`] })),
+  }
+  const p = outlinePayload(canvas)
+  assert.ok(Buffer.byteLength(JSON.stringify(p, null, 2), 'utf8') <= MODEL_FACING_MAX_BYTES)
+  assert.equal(p.truncated, true)
 })

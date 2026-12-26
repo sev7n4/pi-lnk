@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { INSTRUCTIONS, TOOL_NAMES, createTools, validateToolArgs } from './tools.mjs'
+import { createClient } from './api.mjs'
 
 const EXPECTED = [
   'lnkpi_list_sessions',
@@ -148,4 +149,48 @@ test('get_pending_liveness 把 true 报为 uncertain', async () => {
   const t = tools.find((x) => x.name === 'lnkpi_get_pending_liveness')
   const out = await t.handler({ sessionId: 's1', threadId: 't1' })
   assert.equal(out.certainty, 'uncertain')
+})
+
+test('submit_agent_message 经统一出网口：401 返回可行动错误而非 ack 成功', async () => {
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 401,
+    headers: { get: () => 'application/json' },
+    text: async () => JSON.stringify({ message: 'Unauthorized' }),
+  })
+  const { call, callRaw } = createClient({ baseUrl: 'http://x', jwt: 'T', fetchImpl })
+  const tools = createTools({ call, callRaw, assertOwnership: async () => {}, fetchImpl, baseUrl: 'http://x', jwt: 'T' })
+  const t = tools.find((x) => x.name === 'lnkpi_submit_agent_message')
+  await assert.rejects(() => t.handler({ sessionId: 's1', message: 'hi' }), /LNKPI_JWT/)
+})
+
+test('submit_agent_message 透传 skillIds', async () => {
+  let body
+  const fetchImpl = async (_url, init) => {
+    body = JSON.parse(init.body)
+    const resText = JSON.stringify({ code: 0, message: 'ok', data: { threadId: 't1' } })
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => resText, json: async () => JSON.parse(resText) }
+  }
+  const { call, callRaw } = createClient({ baseUrl: 'http://x', jwt: 'T', fetchImpl })
+  const tools = createTools({ call, callRaw, assertOwnership: async () => {}, fetchImpl, baseUrl: 'http://x', jwt: 'T' })
+  await tools.find((x) => x.name === 'lnkpi_submit_agent_message').handler({
+    sessionId: 's1', message: 'hi', skillIds: ['sk1', 'sk2'],
+  })
+  assert.deepEqual(body.skillIds, ['sk1', 'sk2'])
+})
+
+test('list_sessions 输出 <20KB 且标注 truncated', async () => {
+  const sessions = Array.from({ length: 500 }, (_, i) => ({ id: `s${i}`, title: 't'.repeat(200) }))
+  const tools = createTools({ call: async () => sessions, assertOwnership: async () => {}, baseUrl: 'http://x', jwt: 'T' })
+  const out = await tools.find((x) => x.name === 'lnkpi_list_sessions').handler({})
+  assert.ok(Buffer.byteLength(JSON.stringify(out, null, 2), 'utf8') <= 20 * 1024)
+  assert.equal(out.total, 500)
+  assert.equal(out.truncated, true)
+})
+
+test('validateToolArgs：answer_pending 先校验 threadId 再校验 answers', () => {
+  assert.throws(
+    () => validateToolArgs('lnkpi_answer_pending', { sessionId: 's', callId: 'c', answers: 'bad' }),
+    /threadId/,
+  )
 })

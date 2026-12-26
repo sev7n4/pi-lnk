@@ -67,6 +67,30 @@ test('未知 content-type ⇒ ToolError', async () => {
   await assert.rejects(() => parseSubmitResponse(r, { threadId: 't1' }), /content-type/)
 })
 
+test('幂等命中文本帧进入 notices，不谎报已新开回合', async () => {
+  const r = res('text/event-stream', {
+    body: readerOf([
+      'data: {"type":"text_delta","data":{"text":"上一轮仍在处理中，请稍候…"}}\n\n',
+      'data: [DONE]\n\n',
+    ]),
+  })
+  const out = await parseSubmitResponse(r, { threadId: 't1' })
+  assert.equal(out.notices.some((n) => n.type === 'text' && /上一轮仍在处理中/.test(n.text)), true)
+})
+
+test('turn_not_submitted 帧进入 notices 并标 submitted=false', async () => {
+  const r = res('text/event-stream', {
+    body: readerOf([
+      'data: {"type":"turn_not_submitted","data":{"reason":"duplicate_intent","detail":{"status":"completed"}}}\n\n',
+      'data: [DONE]\n\n',
+    ]),
+  })
+  const out = await parseSubmitResponse(r, { threadId: 't1' })
+  assert.equal(out.submitted, false)
+  assert.equal(out.notices[0].type, 'turn_not_submitted')
+  assert.equal(out.notices[0].reason, 'duplicate_intent')
+})
+
 function readerOf(frames, hang = false) {
   let i = 0
   return {

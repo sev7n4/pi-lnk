@@ -45,3 +45,10 @@ test('错误结果 isError 为 true 且文本可读', () => {
   assert.equal(r.content[0].text, 'threadId 必填')
   assert.deepEqual(r.structuredContent, { error: 'threadId 必填', tool: 'lnkpi_answer_pending' })
 })
+
+test('成功结果超过 20KB pretty 预算时给出可行动 isError，而非让宿主中间截断', () => {
+  const r = toToolResult({ items: Array.from({ length: 200 }, (_, i) => ({ id: `n${i}`, title: 'x'.repeat(200) })) })
+  assert.equal(r.isError, true)
+  assert.match(r.content[0].text, /20KB/)
+  assert.equal(r.structuredContent.__budgetExceeded, true)
+})

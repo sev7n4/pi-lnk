@@ -1,6 +1,12 @@
 // scripts/workbuddy-canvas-mcp/server.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { symlinkSync, unlinkSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'node:http'
 import {
   SUPPORTED_PROTOCOL_VERSIONS,
   LATEST_PROTOCOL_VERSION,
@@ -134,4 +140,78 @@ test('tools/call 桥自身故障 ⇒ -32603 且不泄露细节', async () => {
 test('响应 id 与请求一致', async () => {
   const r = await dispatch(req('ping', undefined, 'abc'))
   assert.equal(r.id, 'abc')
+})
+
+test('无状态 _meta 下 initialize / server/discover 也带 resultType', async () => {
+  const meta = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } }
+  for (const method of ['initialize', 'server/discover']) {
+    const r = await dispatch(req(method, meta))
+    assert.equal(r.result.resultType, 'complete', method)
+  }
+})
+
+const serverPath = join(dirname(fileURLToPath(import.meta.url)), 'server.mjs')
+
+function runStdio(lines, entry = serverPath, baseUrl = 'http://127.0.0.1:1') {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [entry], {
+      env: { ...process.env, LNKPI_BASE_URL: baseUrl, LNKPI_JWT: 'T' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => { stdout += d.toString() })
+    child.stderr.on('data', (d) => { stderr += d.toString() })
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ stdout, stderr, code }))
+    child.stdin.write(lines)
+    child.stdin.end()
+  })
+}
+
+test('stdio 非法 JSON 输出 -32700 JSON-RPC 响应（不让宿主等到超时）', async () => {
+  const { stdout } = await runStdio('not-json\n')
+  const lines = stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  assert.ok(lines.some((r) => r.error?.code === -32700))
+})
+
+test('stdin 关闭时等待在途请求完成，不丢弃 ping 响应', async () => {
+  const { stdout } = await runStdio('{"jsonrpc":"2.0","id":7,"method":"ping"}\n')
+  const lines = stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  assert.ok(lines.some((r) => r.id === 7 && JSON.stringify(r.result) === '{}'))
+})
+
+test('stdin 关闭时等待在途慢 HTTP 请求完成再退出', async () => {
+  const http = createServer((_req, res) => {
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 0, message: 'ok', data: [{ id: 's1' }] }))
+    }, 150)
+  })
+  await new Promise((r) => http.listen(0, '127.0.0.1', r))
+  try {
+    const baseUrl = `http://127.0.0.1:${http.address().port}`
+    const { stdout } = await runStdio(
+      '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"lnkpi_list_sessions","arguments":{}}}\n',
+      serverPath,
+      baseUrl,
+    )
+    const lines = stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    assert.ok(lines.some((r) => r.id === 9 && JSON.stringify(r.result?.structuredContent).includes('s1')))
+  } finally {
+    http.close()
+  }
+})
+
+test('经符号链接启动也能进入主入口', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lnkpi-mcp-link-'))
+  const link = join(dir, 'server-link.mjs')
+  try {
+    symlinkSync(serverPath, link)
+    const { stdout } = await runStdio('{"jsonrpc":"2.0","id":8,"method":"ping"}\n', link)
+    const lines = stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    assert.ok(lines.some((r) => r.id === 8))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

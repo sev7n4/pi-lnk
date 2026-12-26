@@ -3,10 +3,15 @@ import { ToolError } from './errors.mjs'
 
 export const CANVAS_CLIENT_ID = 'workbuddy'
 
-export function createApi({ baseUrl, jwt, fetchImpl }) {
+/**
+ * 唯一 HTTP 出网口：所有请求（含 submit_agent_message 的原始响应）都经此函数，
+ * 保证固定头、401 可行动文案、HTTP 状态与 code!==0 校验一致生效。
+ * 返回 { res, json }，由 call / callRaw 分别解包。
+ */
+export function createClient({ baseUrl, jwt, fetchImpl }) {
   const root = baseUrl.replace(/\/+$/, '')
-  return async function call(path, opts = {}) {
-    const { method = 'GET', body, query, signal } = opts
+  async function request(path, opts = {}) {
+    const { method = 'GET', body, query, signal, headers: extraHeaders } = opts
     const url = new URL(`${root}${path}`)
     for (const [k, v] of Object.entries(query ?? {})) {
       if (v !== undefined && v !== null) url.searchParams.set(k, String(v))
@@ -17,31 +22,54 @@ export function createApi({ baseUrl, jwt, fetchImpl }) {
         Authorization: `Bearer ${jwt}`,
         'x-lnkpi-canvas-client': CANVAS_CLIENT_ID,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(extraHeaders ?? {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       ...(signal === undefined ? {} : { signal }),
     })
-    const text = await res.text()
+    const ct = (res.headers?.get?.('content-type') ?? '').toLowerCase()
+    const isSse = ct.includes('text/event-stream')
     if (res.status === 401) {
       throw new ToolError(
         'LNKPI_JWT 已过期或无效：服务端 JWT 有效期 7 天且无 refresh 机制，请重新登录取新 JWT 后更新 mcp.json 的 env。',
         { status: 401 },
       )
     }
-    let json
-    try {
-      json = JSON.parse(text)
-    } catch {
-      throw new ToolError(`非 JSON 响应 status=${res.status}`, { status: res.status })
+    // SSE 响应必须把 body 原样留给调用方流式消费，不能在此 res.text() 读干。
+    let json = null
+    let text = ''
+    if (!isSse) {
+      text = await res.text()
+      try {
+        json = JSON.parse(text)
+      } catch {
+        throw new ToolError(`非 JSON 响应 status=${res.status}`, { status: res.status })
+      }
     }
     if (!res.ok) {
-      throw new ToolError(`HTTP ${res.status}: ${json?.message ?? text}`, { status: res.status })
+      throw new ToolError(`HTTP ${res.status}: ${json?.message ?? (text || 'stream')}`, { status: res.status })
     }
-    if (json.code !== 0) {
+    if (json !== null && json.code !== 0) {
       throw new ToolError(`code=${json.code}: ${json.message}`, { code: json.code })
     }
-    return json.data
+    return { res, json }
   }
+
+  return {
+    call: async (path, opts) => {
+      const { res, json } = await request(path, opts)
+      if (json === null) throw new ToolError(`非 JSON 响应 status=${res.status}`, { status: res.status })
+      return json.data
+    },
+    callRaw: async (path, opts) => {
+      const { res, json } = await request(path, opts)
+      return { res, data: json.data }
+    },
+  }
+}
+
+export function createApi(opts) {
+  return createClient(opts).call
 }
 
 /**

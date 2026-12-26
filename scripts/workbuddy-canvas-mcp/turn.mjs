@@ -69,7 +69,13 @@ export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LO
 
   if (ct.includes('application/json')) {
     const json = await res.json()
-    return { mode: 'ack', threadId: json?.data?.threadId ?? threadId ?? null, ack: json?.data ?? null }
+    return {
+      mode: 'ack',
+      threadId: json?.data?.threadId ?? threadId ?? null,
+      ack: json?.data ?? null,
+      submitted: true,
+      notices: [],
+    }
   }
 
   if (!ct.includes('text/event-stream')) {
@@ -79,6 +85,7 @@ export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LO
   // flag-off 兼容路径：客户端断连与服务端 generator 生命周期的解耦**只在 flag-on 成立**，
   // 因此这里不主动断流，读到终态或本地超时为止。
   const frameCounts = {}
+  const notices = []
   let terminal = false
   let error = null
   let buffer = ''
@@ -125,6 +132,18 @@ export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LO
             frameCounts[evt.type] = (frameCounts[evt.type] ?? 0) + 1
             if (TERMINAL_TYPES.has(evt.type)) terminal = true
             if (evt.type === 'error') error = evt?.data?.message ?? 'unknown error'
+            // 幂等命中回「上一轮仍在处理中」文本帧；意图去重回 turn_not_submitted。
+            // 二者均无结构化标记，必须显式抽出，避免模型误以为已发起新回合。
+            if (evt.type === 'text_delta' && typeof evt?.data?.text === 'string') {
+              notices.push({ type: 'text', text: evt.data.text })
+            }
+            if (evt.type === 'turn_not_submitted') {
+              notices.push({
+                type: 'turn_not_submitted',
+                reason: evt?.data?.reason ?? null,
+                detail: evt?.data?.detail ?? null,
+              })
+            }
           }
         }
       }
@@ -134,5 +153,14 @@ export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LO
   }
 
   const timedOut = !terminal
-  return { mode: 'sse', threadId: threadId ?? null, terminal, timedOut, frameCounts, error }
+  return {
+    mode: 'sse',
+    threadId: threadId ?? null,
+    terminal,
+    timedOut,
+    frameCounts,
+    error,
+    submitted: !notices.some((n) => n.type === 'turn_not_submitted'),
+    notices,
+  }
 }
