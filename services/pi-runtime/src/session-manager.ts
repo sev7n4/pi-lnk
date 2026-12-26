@@ -70,6 +70,11 @@ import { estimateImageTokens, toImageContents, type DirectImage } from "./direct
 import { annotateImagesForSummary } from "./compaction-images.js";
 import { enforceRetention } from "./session-retention.js";
 import { preflightCompactTranscript } from "./session-resume-preflight.js";
+import {
+	createNoticeCoalescer,
+	renderNoticeText,
+	type NoticeCoalescer,
+} from "./notify-coalesce.js";
 import { EventJournal, isJournalable, readJournal, recoverNextSeq, type JournalRecord } from "./events-journal.js";
 import { buildToolEnsemble } from "./tools/tiering.js";
 import { seedTodoState, getTodoState } from "./tools/todo.js";
@@ -222,6 +227,16 @@ export interface GenerationTerminalNotice {
 	/** cancelled 时的退分事实（积分），通报文案拼装用。 */
 	refundedPoints?: number;
 }
+
+/**
+ * P3-b（2026-12-26）：run 的触发来源（token 归因维度）。
+ *
+ * - `user`：用户发言（`prompt()` / Nest `queue()` 的 steer、followUp）；
+ * - `notification`：回合外生成终态通报（P1-c 合并后的一轮）；
+ * - `system_event`：迟到答案注入 / 自动续跑等系统注入；
+ * - `unknown`：来源不可判（老队列条目、边界路径）——**诚实口径，不猜**。
+ */
+export type TurnTrigger = "user" | "notification" | "system_event" | "unknown";
 
 /** `lane.watch()` 快照的可序列化投影（2026-10-18 上游对齐，快照重连）。
  *  上游 `WatchHandle<LaneSnapshot>`（agent-harness.ts:181/228）的宿主裁剪版：
@@ -706,6 +721,17 @@ interface SessionEntry {
 	 */
 	queuedEnqueueAt: Map<string, number>;
 	/**
+	 * P3-b（2026-12-26）：入队条目的**触发来源**（按 entryId 记），drain 开轮时取第一条的来源
+	 * 作为本 run 的 `trigger`，随 `agent_end` 事件 data 透出，供 Nest 折叠进 `turn_usage`
+	 * ——把「通知风暴占多少 token」从手工归因变成常驻指标。
+	 */
+	queuedTriggerById: Map<string, TurnTrigger>;
+	/**
+	 * P3-b：本 run 的触发来源。`prompt()` 置 `user`；`drainQueued` 取被排空条目的来源；
+	 * 未知（老队列条目 / 边界）留 `unknown`。
+	 */
+	turnTrigger?: TurnTrigger;
+	/**
 	 * P2：本会话内被新鲜度门禁丢弃的过期 steer/followUp 留痕（observability，不落盘）。
 	 * 运维排障可据此答「用户那条旧指令为什么没被执行」——它确实被显式丢弃了。
 	 */
@@ -1146,6 +1172,11 @@ export function resolveThinkingLevel(level?: string): ThinkingLevel {
 
 export class SessionManager {
 	private readonly sessions = new Map<string, SessionEntry>();
+	/**
+	 * P1-c（2026-12-26）：每会话的通报合并器（懒建）。
+	 * key = threadKey（与 `notifyGenerationTerminal` 入参一致）。
+	 */
+	private readonly noticeCoalescers = new Map<string, NoticeCoalescer<GenerationTerminalNotice>>();
 	/** 生成终态等待登记表（2026-10-18 上游对齐）：键 = 画布会话 id，值 = nodeId → 持有计数
 	 *  （propose 终态等待 / run_* HTTP 阻塞可对同一节点叠加）。notify-generation 通报据此
 	 *  裁决「抑制还是 followUp」——等待者自己会把终态交还模型，重复通报只会多啰嗦一轮。 */
@@ -1474,6 +1505,7 @@ export class SessionManager {
 			// M1-2：本会话用户技能集（见上方解析逻辑；注入点在 harnessFactory resources）。
 			userSkills,
 		queuedEnqueueAt: new Map(),
+		queuedTriggerById: new Map(),
 		staleDropped: [],
 			turn: normalizeTurnContext({
 				attachments: opts.attachments,
@@ -1944,7 +1976,13 @@ export class SessionManager {
 						// 已经把 entry.currentRunId 清了，不带就丢身份）。
 						runId: evt.runId,
 						// ⑦：图只进模型上下文，SSE/缓冲副本剥离（无图时原引用返回）
-						data: TOOL_RESULT_EVENT_TYPES.has(harnessType) ? stripImageBlocks(evt) : evt,
+						// P3-b：run 终态带上触发来源（Nest 折叠 turn_usage 时透出，做 token 归因）。
+					data:
+						sseType === "agent_end" && entry.turnTrigger
+							? { ...(evt as unknown as Record<string, unknown>), trigger: entry.turnTrigger }
+							: TOOL_RESULT_EVENT_TYPES.has(harnessType)
+								? stripImageBlocks(evt)
+								: evt,
 					});
 				}),
 			);
@@ -2105,6 +2143,10 @@ export class SessionManager {
 			if (!comp?.summary) return;
 			const missing = missingSummarySections(comp.summary);
 			if (missing.length) this.metrics?.observeCompactionSummaryGap(missing);
+			// P3-a（2026-12-26）：摘要体积水位 + 超预算计数（**只观测不截断**——
+			// 硬截断会破坏 missingSummarySections 的必需段结构）。
+			const budget = this.config.compactionSummaryMaxChars ?? 1_500;
+			this.metrics?.observeCompactionSummaryChars(comp.summary.length, comp.summary.length > budget);
 			this.compactionAudit?.onSnapshot({
 				threadId: entry.id,
 				sessionId: entry.canvasSessionId ?? entry.id,
@@ -2122,6 +2164,9 @@ export class SessionManager {
 		const entry = this.sessions.get(key);
 		if (!entry) return;
 		this.sessions.delete(key);
+		// P1-c：会话销毁 ⇒ 丢弃其通报缓冲（防 map 泄漏；flush 时也会因会话不存在而丢弃）。
+		this.noticeCoalescers.get(key)?.dispose();
+		this.noticeCoalescers.delete(key);
 		await this.releaseHandles(entry);
 		await rm(join(this.config.dataRoot, key), { recursive: true, force: true }).catch(() => {});
 	}
@@ -2131,6 +2176,8 @@ export class SessionManager {
 		const entry = this.sessions.get(key);
 		if (!entry) return;
 		this.sessions.delete(key);
+		this.noticeCoalescers.get(key)?.dispose();
+		this.noticeCoalescers.delete(key);
 		await this.releaseHandles(entry);
 	}
 
@@ -2593,7 +2640,12 @@ export class SessionManager {
 	 * 否则把通报写进 lane followUp 队列——run 在跑时由收尾边界消费（boundary.ts:106，
 	 * 同 run 续跑一代）；idle 时由 `followUp` 内的 `drainQueued` 以通知文案兜底开一轮
 	 * （非空 prompt 绕过空 prompt 验收门禁，lane.ts:614-626），模型据此主动向用户简报。
-	 * 通报文案在本方法拼装（Nest 只传事实字段，不传文案）。
+	 * 通报文案在 `notify-coalesce.ts` 拼装（Nest 只传事实字段，不传文案）。
+	 *
+	 * ⭐ P1-c（2026-12-26）：**合并投递**。窗口内多条终态合成一条 followUp、只开一轮。
+	 * 生产实证：315 条通报各开一轮 ⇒ 730 次 LLM 调用、占该会话 prompt token 的 62.5%。
+	 * 窗口由 `PI_RUNTIME_NOTIFY_COALESCE_MS` 控制，**0 = 关闭**（逐条立即投递 = 旧行为）。
+	 * 抑制判定**在入缓冲之前**（不进缓冲、不延后）。
 	 *
 	 * @throws NotFoundError 会话不存在（Nest 侧 fail-soft 吞掉即可）
 	 */
@@ -2608,22 +2660,59 @@ export class SessionManager {
 			this.metrics?.observeNotifyGeneration(false, "tool-wait-active");
 			return { delivered: false, reason: "tool-wait-active" };
 		}
-		const kindLabel = data.kind ?? "生成";
-		// cancelled 一等文案（规格 2026-11-04 §5.4）：如实「已取消 + 退分」，
-		// 不再走 failed 分支谎报「生成失败」。
-		const stateLine =
-			data.status === "completed"
-				? `已完成${data.url ? `，产物 url：${data.url}` : ""}`
-				: data.status === "cancelled"
-					? `已取消${data.refundedPoints ? `，${data.refundedPoints} 积分已返回` : ""}`
-					: `失败${data.error ? `，原因：${data.error}` : ""}`;
-		const text =
-			`[系统通报 · 回合外生成终态] 画布节点 ${data.nodeId} 的${kindLabel}生成${stateLine}。` +
-			"这条生成是在本回合之外落定终态的：请先用画布工具核实节点当前状态，再向用户一句话简报结果；" +
-			"不要重新触发生成，也不要虚构产物内容。";
-		await this.followUp(threadKey, text);
+		const coalescer = this.noticeCoalescerFor(threadKey);
+		// 前沿触发命中时返回 Promise ⇒ await 它以保持「返回时 followUp 已入队」的既有契约；
+		// 进缓冲（窗口内后续条目）时返回 undefined，本条立即返回。
+		const immediate = coalescer.push(data);
+		if (immediate) await immediate;
+		// 语义保持「已接受投递」（进缓冲 ⇒ 窗口到期必送达）；合并轮数由 coalesce 指标观测。
 		this.metrics?.observeNotifyGeneration(true);
 		return { delivered: true };
+	}
+
+	/**
+	 * P1-c：取（或懒建）该会话的通报合并器。
+	 *
+	 * ⭐ map 键必须是 `toSessionKey(threadKey)`（与 `require` / `destroy` 同源）——
+	 * 用原始 threadKey 会让「会话是否还在」判定恒为 false（通报被误判为会话已回收而丢弃），
+	 * 也会让 destroy 时的 dispose 找不到条目（map 泄漏）。CI 的既有契约测试抓到了这一点。
+	 */
+	private noticeCoalescerFor(threadKey: string): NoticeCoalescer<GenerationTerminalNotice> {
+		const key = toSessionKey(threadKey);
+		const existing = this.noticeCoalescers.get(key);
+		if (existing) return existing;
+		const created = createNoticeCoalescer<GenerationTerminalNotice>({
+			windowMs: this.config.notifyCoalesceMs ?? 3_000,
+			// ⭐ 必须**返回** Promise（不能 void）：前沿触发时调用方要 await 到 followUp 真正入队，
+			// 否则破坏「await notifyGenerationTerminal 返回时通报已入队」的既有契约。
+			onFlush: (items) => this.flushGenerationNotices(threadKey, key, items),
+		});
+		this.noticeCoalescers.set(key, created);
+		return created;
+	}
+
+	/** P1-c：窗口到期 → 一条合并文案开一轮（会话已回收则丢弃，不开轮）。 */
+	private async flushGenerationNotices(
+		threadKey: string,
+		key: string,
+		items: GenerationTerminalNotice[],
+	): Promise<void> {
+		if (items.length === 0) return;
+		if (!this.sessions.has(key)) {
+			// 会话已回收/删除：积压无处投递 ⇒ 丢弃并留痕（不开轮、不重试）。
+			this.metrics?.observeNotifyCoalesced(items.length, "dropped");
+			return;
+		}
+		try {
+			await this.followUp(threadKey, renderNoticeText(items), MAIN_LANE, { trigger: "notification" });
+			this.metrics?.observeNotifyCoalesced(items.length, "flushed");
+		} catch (err) {
+			console.warn(
+				`[pi-runtime] generation notice flush failed for ${threadKey}: ${
+					err instanceof Error ? err.message : String(err)
+				}`,
+			);
+		}
 	}
 
 	/**
@@ -2674,7 +2763,7 @@ export class SessionManager {
 				"以下为迟到回应，仅作背景参考：若该事项已在后续进展中处理，不要重复执行；" +
 				`若尚未处理，按此意图继续。迟到回应内容——${answersSummary}`;
 		}
-		return this.followUp(threadKey, text);
+		return this.followUp(threadKey, text, MAIN_LANE, { trigger: "system_event" });
 	}
 
 	/**
@@ -2899,6 +2988,8 @@ export class SessionManager {
 		if (entry.prompting) throw new BusyError(entry.id);
 		if (entry.compacting) throw new BusyError(entry.id, "compacting");
 		entry.prompting = true;
+		// P3-b：用户发言开的轮 ⇒ trigger=user（token 归因维度）。
+		entry.turnTrigger = "user";
 		// 新一轮开始：复位看护闸门与进度戳（上一轮若被看护结算过，本会话要能重新被看护）。
 		entry.stallSettled = false;
 		entry.lastProgressAt = Date.now();
@@ -3032,7 +3123,13 @@ export class SessionManager {
 		threadKey: string,
 		text: string,
 		laneName = MAIN_LANE,
-		opts?: { turnContext?: TurnContext; queueContext?: QueueContext; images?: DirectImage[] },
+		opts?: {
+			turnContext?: TurnContext;
+			queueContext?: QueueContext;
+			images?: DirectImage[];
+			/** P3-b：入队条目的触发来源（drain 开轮时作为本 run 的 trigger）。缺省 = unknown。 */
+			trigger?: TurnTrigger;
+		},
 	): Promise<{ queued: true; entryId: string }> {
 		const entry = this.require(threadKey);
 		const trimmed = text.trim();
@@ -3052,6 +3149,7 @@ export class SessionManager {
 		if (!res.ok) throw new QueueRejectedError(entry.id, `steer: ${describeQueueError(res.error)}`);
 		if (opts?.turnContext) this.setTurnContext(threadKey, opts.turnContext);
 		entry.queuedEnqueueAt.set(res.value.entryId, Date.now());
+		entry.queuedTriggerById.set(res.value.entryId, opts?.trigger ?? "unknown");
 		entry.lastActivityAt = Date.now();
 		// idle 时入队 vendor 不会自己跑（没有 terminal drain），这里当场兜底开一轮。
 		// run 在跑时不排空：该轮自己的 checkpoint/finish 边界会消费，抢 accept 只会撞 busy。
@@ -3107,7 +3205,13 @@ export class SessionManager {
 		threadKey: string,
 		text: string,
 		laneName = MAIN_LANE,
-		opts?: { turnContext?: TurnContext; queueContext?: QueueContext; images?: DirectImage[] },
+		opts?: {
+			turnContext?: TurnContext;
+			queueContext?: QueueContext;
+			images?: DirectImage[];
+			/** P3-b：入队条目的触发来源（drain 开轮时作为本 run 的 trigger）。缺省 = unknown。 */
+			trigger?: TurnTrigger;
+		},
 	): Promise<{ queued: true; entryId: string }> {
 		const entry = this.require(threadKey);
 		const trimmed = text.trim();
@@ -3124,6 +3228,7 @@ export class SessionManager {
 		if (!res.ok) throw new QueueRejectedError(entry.id, `followUp: ${describeQueueError(res.error)}`);
 		if (opts?.turnContext) this.setTurnContext(threadKey, opts.turnContext);
 		entry.queuedEnqueueAt.set(res.value.entryId, Date.now());
+		entry.queuedTriggerById.set(res.value.entryId, opts?.trigger ?? "unknown");
 		entry.lastActivityAt = Date.now();
 		if (!entry.prompting) void this.drainQueued(entry, lane);
 		return { queued: true, entryId: res.value.entryId };
@@ -3174,7 +3279,10 @@ export class SessionManager {
 		// 兜底清理：消费/撤回后 lane 已无此 entryId 的残留 key，避免 queuedEnqueueAt 无限增长。
 		const liveIds = new Set(items.map((i) => i.entryId));
 		for (const k of entry.queuedEnqueueAt.keys()) {
-			if (!liveIds.has(k)) entry.queuedEnqueueAt.delete(k);
+			if (!liveIds.has(k)) {
+				entry.queuedEnqueueAt.delete(k);
+				entry.queuedTriggerById.delete(k);
+			}
 		}
 
 		// P2：新鲜度门禁——steer/followUp 入队超 queueFreshnessMs 仍滞留队列，说明 run 卡了很久
@@ -3217,10 +3325,15 @@ export class SessionManager {
 				}
 			}
 			const text = fresh.map((i) => i.text).join("\n");
+			// P3-b：本 run 的触发来源取被排空条目的来源（首条为准；未知留 unknown）。
+			entry.turnTrigger = entry.queuedTriggerById.get(fresh[0]!.entryId) ?? "unknown";
 			const res = await lane.prompt(text, undefined, this.context);
 			if (res.ok) {
 				entry.queued.clear();
-				for (const it of fresh) entry.queuedEnqueueAt.delete(it.entryId);
+				for (const it of fresh) {
+					entry.queuedEnqueueAt.delete(it.entryId);
+					entry.queuedTriggerById.delete(it.entryId);
+				}
 				// 排空送达（缺口 A 的核心信号）：此前成功路径完全无指标 ⇒ 「是否送达」不可观测。
 				for (const it of fresh) {
 					const kind = it.kind === "steer" ? "steer" : it.kind === "followUp" ? "followUp" : "queued";

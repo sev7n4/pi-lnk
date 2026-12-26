@@ -21,6 +21,16 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 /** 默认单条工具结果字符上限（兜底值，高于现存各工具自带截断）。 */
 export const DEFAULT_TOOL_RESULT_MAX_CHARS = 24_000;
 
+/**
+ * 默认单条工具结果 `details` 的 JSON 字符上限（P2-a，2026-12-26）。
+ *
+ * ⚠️ **`details` 不进模型上下文**：`openai-completions` 适配器只取 `content` 的 text/image
+ * 拼 `role:"tool"`（packages/ai/src/api/openai-completions.ts），压缩序列化同样只用 `content`
+ * 且截断 2000 字符 ⇒ 本上限**只治理磁盘 transcript / 账本体积，与 token 无关**。
+ * 两者必须分开记账（`tool_result_trims` vs `tool_details_trims`），否则会误以为「省了 token」。
+ */
+export const DEFAULT_TOOL_DETAILS_MAX_CHARS = 24_000;
+
 /** 省略标记中数字位数的预留（"已省略 1234567 字符" 这类最多 7 位 + 修饰）。 */
 const MARKER_RESERVE = 48;
 
@@ -124,6 +134,53 @@ export function capToolResult(
 		content: kept,
 		chars: outChars,
 		bytes: Buffer.byteLength(collectText(kept), "utf8"),
+		trimmed: true,
+		droppedChars,
+	};
+}
+
+export type ToolDetailsCap = {
+	details: unknown;
+	/** 治理后 details 的 JSON 字符数（未序列化成功时为 0）。 */
+	chars: number;
+	trimmed: boolean;
+	droppedChars: number;
+};
+
+/** 截断占位的保留字段（供下游识别「这不是原始 details」）。 */
+const DETAILS_MARKER_RESERVE = 160;
+
+/**
+ * `details` 体积上限（P2-a）。
+ *
+ * 契约外形态（`undefined` / 不可 JSON 序列化）**原样返回且 `trimmed=false`**——
+ * 宁可不治理，也不改写看不懂的结构（与 `capToolResult` 同款纪律）。
+ *
+ * 超限时替换为 `{ __truncated: true, originalChars, droppedChars, preview }`：
+ * 下游（信号 listener / 投影）据此可判「这是被治理过的占位」而不是误读为真实结构。
+ */
+export function capToolDetails(
+	details: unknown,
+	maxChars: number = DEFAULT_TOOL_DETAILS_MAX_CHARS,
+): ToolDetailsCap {
+	if (details === undefined || details === null) {
+		return { details, chars: 0, trimmed: false, droppedChars: 0 };
+	}
+	let json: string | undefined;
+	try {
+		json = JSON.stringify(details);
+	} catch {
+		return { details, chars: 0, trimmed: false, droppedChars: 0 };
+	}
+	if (typeof json !== "string") return { details, chars: 0, trimmed: false, droppedChars: 0 };
+	if (json.length <= maxChars) return { details, chars: json.length, trimmed: false, droppedChars: 0 };
+
+	const budget = Math.max(0, maxChars - DETAILS_MARKER_RESERVE);
+	const preview = json.slice(0, budget);
+	const droppedChars = json.length - preview.length;
+	return {
+		details: { __truncated: true, originalChars: json.length, droppedChars, preview },
+		chars: preview.length,
 		trimmed: true,
 		droppedChars,
 	};

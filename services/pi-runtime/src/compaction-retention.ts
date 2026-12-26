@@ -110,7 +110,13 @@ export function buildRetentionInstructions(state: RetentionState = {}): string {
 			: "3. 本轮已得出的关键工具结论：保留「已调用了什么、等谁确认」的事实，不要重复调用。",
 	);
 
-	return parts.join("\n");
+	return (
+		parts.join("\n") +
+		"\n\n" +
+		"摘要预算（硬约束）：整份摘要**不超过 1500 字符**；超出时优先压缩 `## Progress` 与 " +
+		"`## Critical Context` 的条目（合并同类项、删除已完成的细节），**不得**删掉必需段标题，" +
+		"也不得为了省字数丢掉上面 1/2/3 类必须保留的领域状态。"
+	);
 }
 
 /**

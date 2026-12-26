@@ -167,6 +167,13 @@ export class Metrics {
 	private resultSignalUnknown = new Map<string, number>(); // key: tool——errorCode=unknown 单独计数（§6 根因修复驱动）
 	private compactionGaps = new Map<string, number>(); // key: 摘要缺失段标题（REQUIRED_SECTIONS 原文）
 	private notifyGeneration = new Map<string, number>(); // key: delivered 或 suppressed|<reason>（回合外终态通报投递）
+	/** P1-c（2026-12-26）：通报合并观测。key: outcome（flushed|dropped），value: 条目数。 */
+	private notifyCoalesce = new Map<string, number>();
+	/** P2-a（2026-12-26）：tool_result.details 体积上限触发截断（**不进模型**，只治理磁盘/账本）。key: tool */
+	private toolDetailsTrims = new Map<string, number>();
+	/** P3-a（2026-12-26）：最近一次压缩摘要字符数（gauge）+ 超预算次数（counter）。 */
+	private compactionSummaryChars = 0;
+	private compactionSummaryOverBudget = 0;
 	private startedAt = Date.now();
 	/**
 	 * 工具/LLM 指标的事件层结算器（spec §4.1/§4.2）。
@@ -265,6 +272,27 @@ export class Metrics {
 	observeNotifyGeneration(delivered: boolean, reason?: string): void {
 		const key = delivered ? "delivered" : `suppressed|${reason ?? "unknown"}`;
 		this.notifyGeneration.set(key, (this.notifyGeneration.get(key) ?? 0) + 1);
+	}
+
+	/**
+	 * P1-c（2026-12-26）：通报合并观测。
+	 * `flushed` = 窗口到期一次性排空（值=合并进去的条目数）；`dropped` = 会话已回收而丢弃。
+	 * 与 `delivered`（仍按条计）配合可算出「平均每轮合并了几条」。
+	 */
+	observeNotifyCoalesced(items: number, outcome: "flushed" | "dropped"): void {
+		if (!Number.isFinite(items) || items <= 0) return;
+		this.notifyCoalesce.set(outcome, (this.notifyCoalesce.get(outcome) ?? 0) + items);
+	}
+
+	/** P2-a（2026-12-26）：details 体积上限触发截断（与 content 治理分开记账）。 */
+	observeToolDetailsTrim(tool: string): void {
+		this.toolDetailsTrims.set(tool, (this.toolDetailsTrims.get(tool) ?? 0) + 1);
+	}
+
+	/** P3-a（2026-12-26）：压缩摘要体积（gauge）+ 是否超预算（counter）。 */
+	observeCompactionSummaryChars(chars: number, overBudget: boolean): void {
+		if (Number.isFinite(chars) && chars >= 0) this.compactionSummaryChars = chars;
+		if (overBudget) this.compactionSummaryOverBudget += 1;
 	}
 
 	/** P3：工具调用 token 观测（防御式：非有限/负数丢弃，与 observeUsage 同口径）。 */
@@ -719,6 +747,22 @@ export class Metrics {
 			lines.push(`pi_runtime_notify_generation_terminal_total{${labels}} ${count}`);
 		}
 
+		// P1-c（2026-12-26）：通报合并条目数。恒渲染（0 也出样本），与 delivered（按条）配合
+		// 可读出「平均每轮合并了几条」——这是「通知风暴是否被收敛」的唯一可观测口径。
+		lines.push("# HELP pi_runtime_notify_coalesce_items_total Out-of-turn notices merged into a single followUp turn, by outcome.");
+		lines.push("# TYPE pi_runtime_notify_coalesce_items_total counter");
+		for (const outcome of ["flushed", "dropped"] as const) {
+			lines.push(`pi_runtime_notify_coalesce_items_total{outcome="${outcome}"} ${this.notifyCoalesce.get(outcome) ?? 0}`);
+		}
+
+		// P3-a（2026-12-26）：压缩摘要体积水位（gauge）与超预算次数（counter）。
+		lines.push("# HELP pi_runtime_compaction_summary_chars Chars of the latest compaction summary (gauge).");
+		lines.push("# TYPE pi_runtime_compaction_summary_chars gauge");
+		lines.push(`pi_runtime_compaction_summary_chars ${this.compactionSummaryChars}`);
+		lines.push("# HELP pi_runtime_compaction_summary_over_budget_total Compaction summaries exceeding the configured char budget.");
+		lines.push("# TYPE pi_runtime_compaction_summary_over_budget_total counter");
+		lines.push(`pi_runtime_compaction_summary_over_budget_total ${this.compactionSummaryOverBudget}`);
+
 		// M6b：恒渲染（0 也出样本），让「链路从未触发」与「指标缺失」可区分。
 		lines.push("# HELP pi_runtime_memory_suppressed_total Memories suppressed by feedback loop.");
 		lines.push("# TYPE pi_runtime_memory_suppressed_total counter");
@@ -999,6 +1043,14 @@ export class Metrics {
 	lines.push("# TYPE pi_runtime_tool_result_trims_total counter");
 	for (const [tool, count] of [...this.toolResultTrims.entries()].sort()) {
 		lines.push(`pi_runtime_tool_result_trims_total{tool="${esc(tool)}"} ${count}`);
+	}
+
+	// P2-a（2026-12-26）：details 截断与 content 截断**分开记账**——details 不进模型，
+	// 它的截断只影响磁盘/账本体积，混在一起会让人误以为「省了 token」。
+	lines.push("# HELP pi_runtime_tool_details_trims_total Tool result details capped by the details budget (disk/ledger only, NOT model context), by tool.");
+	lines.push("# TYPE pi_runtime_tool_details_trims_total counter");
+	for (const [tool, count] of [...this.toolDetailsTrims.entries()].sort()) {
+		lines.push(`pi_runtime_tool_details_trims_total{tool="${esc(tool)}"} ${count}`);
 	}
 
 	// P1 信号活性探针（§6）：Map 为空（off/无契约流量）不出数据行，使「从未触发」与「触发过但 0」可区分。

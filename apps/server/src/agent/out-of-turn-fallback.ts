@@ -227,6 +227,93 @@ async function markFallback(
 }
 
 /**
+ * 单记录确定性落库出口（P1-b，2026-12-26）。
+ *
+ * 从轨道 B 主流程抽出，供两处复用：① 轨道 B 自身的超龄兜底；② 轨道 A 的
+ * 「限流失败免 LLM」分流（`late-generation-notify.ts` 的 `deliverSystemEvent` 端口）。
+ *
+ * 语义与轨道 B 逐字节同形：幂等查重 → 清洗 → `runWithMessageSeq` 取号落库 → 落 marker。
+ * **零 LLM、零 runtime 依赖**；marker `system-event:<recordId>` 落成后轨道 A / L1 全部短路。
+ *
+ * 返回值区分四种终态，便于调用方决定是否计数/是否重试：
+ * - `delivered:true` ⇒ 消息已落库（`reason:'mark-failed'` 表示消息在、marker 未落，靠幂等查重兜底）；
+ * - `delivered:false` + `already-exists` / `empty-content` ⇒ 确定性终态，调用方应落 marker 防重扫；
+ * - `delivered:false` + `write-failed` ⇒ **不落 marker**，下一轮重试。
+ */
+export async function deliverSystemEventForRecord(
+	prisma: OutOfTurnFallbackPrisma,
+	logger: { warn(msg: string): unknown; log(msg: string): unknown },
+	input: {
+		rec: { id: string; type: string; status: string; url: string | null; sessionId: string | null; nodeId: string | null }
+		meta: Record<string, unknown>
+		threadId: string
+		now?: number
+	},
+): Promise<{
+	delivered: boolean
+	reason?: 'already-exists' | 'empty-content' | 'write-failed' | 'mark-failed'
+}> {
+	const { rec, meta, threadId } = input
+	const now = input.now ?? Date.now()
+	// 幂等（C5）：marker 写失败时下一轮会重扫 ⇒ 落库前先查本 record 的既有兜底消息。
+	try {
+		const existing = await prisma.agentMessage.findFirst({
+			where: { threadId, metadata: { contains: fallbackFingerprint(rec.id) } },
+			select: { id: true },
+		})
+		if (existing) {
+			try {
+				await markFallback(prisma, rec.id, meta, `system-event:${rec.id}`)
+			} catch (err) {
+				logger.warn(`[out-of-turn-fallback] ${rec.type} ${rec.id} 补 marker 失败: ${errMessage(err)}`)
+			}
+			return { delivered: false, reason: 'already-exists' }
+		}
+	} catch (err) {
+		logger.warn(`[out-of-turn-fallback] ${rec.type} ${rec.id} 幂等查重失败（下轮重试）: ${errMessage(err)}`)
+		return { delivered: false, reason: 'write-failed' }
+	}
+
+	const content = sanitizeAgentMessageContent('user', buildFallbackContent(rec, meta))
+	if (!content) return { delivered: false, reason: 'empty-content' }
+
+	try {
+		await runWithMessageSeq(prisma as unknown as MessageSeqDb, threadId, (seq) =>
+			prisma.agentMessage.create({
+				data: {
+					sessionId: rec.sessionId as string,
+					threadId,
+					role: 'user',
+					content,
+					seq,
+					// ⚠️ 不设 `metadata.outOfTurn`（那是 agent 回合产出的标记）、
+					// 不设 `runId`（无对应 run）⇒ 不冒充 agent 产出（C2）。
+					metadata: JSON.stringify({
+						outOfTurnFallback: { recordId: rec.id, at: new Date(now).toISOString() },
+					}),
+				},
+			}),
+		)
+	} catch (err) {
+		// 不落 marker ⇒ 下一轮重试（fail-soft，绝不崩主链）。
+		logger.warn(`[out-of-turn-fallback] ${rec.type} ${rec.id} 落库失败（下轮重试）: ${errMessage(err)}`)
+		return { delivered: false, reason: 'write-failed' }
+	}
+
+	try {
+		await markFallback(prisma, rec.id, meta, `system-event:${rec.id}`)
+	} catch (err) {
+		// 消息已落但 marker 未落 ⇒ 下一轮会重扫，靠幂等查重保证不重复落库。
+		logger.warn(
+			`[out-of-turn-fallback] ${rec.type} ${rec.id} 落 marker 失败（下轮靠幂等查重补写）: ${errMessage(err)}`,
+		)
+		return { delivered: true, reason: 'mark-failed' }
+	}
+	logger.log(`[out-of-turn-fallback] ${rec.type} ${rec.id} node=${rec.nodeId} → thread=${threadId} 系统事件已落库`)
+	return { delivered: true }
+}
+
+/**
  * 回合外终态简报的送达兜底（轨道 B）。
  *
  * 返回本轮统计。**fail-soft**：任何一条记录处理失败只 warn，不抛错 ⇒ 绝不崩 reaper 主链。
@@ -321,68 +408,21 @@ export async function deliverOutOfTurnFallback(
 			continue
 		}
 
-		// 幂等（C5）：marker 写失败时下一轮会重扫 ⇒ 落库前先查本 record 的既有兜底消息，
-		// 命中则只补 marker，不重复落库。
-		try {
-			const existing = await prisma.agentMessage.findFirst({
-				where: { threadId: thread.id, metadata: { contains: fallbackFingerprint(rec.id) } },
-				select: { id: true },
-			})
-			if (existing) {
-				await markFallback(prisma, rec.id, meta, `system-event:${rec.id}`)
-				result.skipped += 1
-				continue
-			}
-		} catch (err) {
-			logger.warn(`[out-of-turn-fallback] ${rec.type} ${rec.id} 幂等查重失败（下轮重试）: ${errMessage(err)}`)
+		// 落库 + marker 收敛到单记录出口（P1-b）：轨道 B 与轨道 A 的限流失败分流共用同一实现，
+		// 避免两处写方漂移。计数口径与旧实现逐项对齐（见各分支注释）。
+		const outcome = await deliverSystemEventForRecord(prisma, logger, { rec, meta, threadId: thread.id, now })
+		if (outcome.delivered) {
+			// 旧实现：消息已落但 marker 未落 ⇒ 计 failed（下一轮靠幂等查重补写）。
+			if (outcome.reason === 'mark-failed') result.failed += 1
+			else result.delivered += 1
+			continue
+		}
+		// 幂等命中 / 内容清洗为空 ⇒ 确定性终态（出口已补 marker，记录自然滑出窗口）⇒ skipped。
+		if (outcome.reason === 'write-failed') {
 			result.failed += 1
 			continue
 		}
-
-		// 落库（与既有写方同款：runWithMessageSeq 取号 + 清洗）。
-		const content = sanitizeAgentMessageContent('user', buildFallbackContent(rec, meta))
-		if (!content) {
-			result.skipped += 1
-			continue
-		}
-		try {
-			await runWithMessageSeq(prisma as unknown as MessageSeqDb, thread.id, (seq) =>
-				prisma.agentMessage.create({
-					data: {
-						sessionId: rec.sessionId as string,
-						threadId: thread!.id,
-						role: 'user',
-						content,
-						seq,
-						// ⚠️ 不设 `metadata.outOfTurn`（那是 agent 回合产出的标记）、
-						// 不设 `runId`（无对应 run）⇒ 不冒充 agent 产出（C2）。
-						metadata: JSON.stringify({
-							outOfTurnFallback: { recordId: rec.id, at: new Date(now).toISOString() },
-						}),
-					},
-				}),
-			)
-		} catch (err) {
-			// 不落 marker ⇒ 下一轮重试（fail-soft，绝不崩主链）。
-			logger.warn(`[out-of-turn-fallback] ${rec.type} ${rec.id} 落库失败（下轮重试）: ${errMessage(err)}`)
-			result.failed += 1
-			continue
-		}
-
-		// 落库成功 ⇒ 落 marker（轨道 A / L1 由此短路 ⇒ 三腿互斥）。
-		try {
-			await markFallback(prisma, rec.id, meta, `system-event:${rec.id}`)
-			result.delivered += 1
-			logger.log(
-				`[out-of-turn-fallback] ${rec.type} ${rec.id} node=${rec.nodeId} → thread=${thread.id} 兜底消息已落库`,
-			)
-		} catch (err) {
-			// 消息已落但 marker 未落 ⇒ 下一轮会重扫，靠幂等查重保证不重复落库。
-			logger.warn(
-				`[out-of-turn-fallback] ${rec.type} ${rec.id} 落 marker 失败（下轮靠幂等查重补写）: ${errMessage(err)}`,
-			)
-			result.failed += 1
-		}
+		result.skipped += 1
 	}
 	return result
 }
