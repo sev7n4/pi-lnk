@@ -39,8 +39,8 @@
  *   与本问题（对话层失忆）是两件事。
  */
 
-/** 派发路径。`newTurn` = 新开一轮（自动续跑只走这条）；`skip` = 不派发。 */
-export type AutoResumePath = 'newTurn' | 'skip'
+/** 派发路径。`newTurn` = 新开一轮；`scheduled` = L3-C 配额墙定时续跑；`skip` = 不派发。 */
+export type AutoResumePath = 'newTurn' | 'scheduled' | 'skip'
 
 export interface AutoResumeInput {
   /**
@@ -75,6 +75,10 @@ export interface AutoResumeDecision {
   reason: string
   /** true = 同因连败降级：不再自动续跑（交回用户，避免无限重试）。 */
   degraded: boolean
+  /** L3-C：配额墙定时续跑的恢复时刻（epoch ms），仅 path='scheduled' 时有值。 */
+  retryAfterAt?: number
+  /** L3-C：到期续跑使用的显式模型，仅 path='scheduled' 且有备选时有值。 */
+  model?: string
 }
 
 /**
@@ -151,4 +155,42 @@ export function shouldTriggerAutoResume(input: {
   if (!input.runFailed) return false
   // ⛔ 缺 userId ⇒ streamConversation 的 piEligible 判定不通过 ⇒ 不派发。
   return Boolean(input.userId)
+}
+
+export interface QuotaResumeFact {
+  retryAfterAt: number | null
+  /** L2 `error.alternatives[0].modelKey`（显式备选模型）。 */
+  model?: string
+}
+
+/**
+ * L3-C：从本轮全量内存事实视图提取配额墙事实（纯函数，零 IO）。
+ *
+ * ⚠️ 输入必须是 `turnFactEvents`（全量），不是被 P1c 裁剪过的 `executionEvents`
+ * —— error 帧按 P1c 只进账本/全量内存投影，不在 metadata 保留集里。
+ */
+export function quotaRetryFromExecutionEvents(
+  events: readonly { type?: string; data?: unknown }[],
+): QuotaResumeFact | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (!e || e.type !== 'error') continue
+    const d = e.data as
+      | { quota_scope?: unknown; retry_after_at?: unknown; alternatives?: unknown }
+      | undefined
+    if (!d || typeof d.quota_scope !== 'string') continue
+    const retryAfterAt =
+      typeof d.retry_after_at === 'number' && Number.isFinite(d.retry_after_at)
+        ? d.retry_after_at
+        : null
+    const first = Array.isArray(d.alternatives) ? d.alternatives[0] : undefined
+    const model =
+      first &&
+      typeof first === 'object' &&
+      typeof (first as { modelKey?: unknown }).modelKey === 'string'
+        ? (first as { modelKey: string }).modelKey
+        : undefined
+    return { retryAfterAt, ...(model ? { model } : {}) }
+  }
+  return null
 }

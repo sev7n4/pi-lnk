@@ -149,4 +149,29 @@ describe('recommendRetryModel', () => {
     })
     expect(rec?.modelKey).toBe(PLATFORM_REF('alpha'))
   })
+
+  it('L3-A：cooldownUntil > now 的候选被排除，<= now 的候选参选', () => {
+    const now = 1_700_000_000_000
+    const rec = recommendRetryModel({
+      failedModelKey: PLATFORM_REF('a'),
+      capability: 'image',
+      now,
+      candidates: [
+        { modelKey: PLATFORM_REF('cooling'), successRate: 0.99, cooldownUntil: now + 60_000 },
+        { modelKey: PLATFORM_REF('ready'), successRate: 0.5, cooldownUntil: now - 1 },
+      ],
+    })
+    expect(rec?.modelKey).toBe(PLATFORM_REF('ready'))
+  })
+
+  it('L3-A：全部候选冷却 ⇒ null（零候选不硬推）', () => {
+    const now = 1_700_000_000_000
+    const rec = recommendRetryModel({
+      failedModelKey: PLATFORM_REF('a'),
+      capability: 'image',
+      now,
+      candidates: [{ modelKey: PLATFORM_REF('cooling'), successRate: 0.99, cooldownUntil: now + 1 }],
+    })
+    expect(rec).toBeNull()
+  })
 })
