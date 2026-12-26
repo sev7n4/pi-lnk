@@ -33,8 +33,10 @@
    改由注入的 `deliverSystemEvent` 端口落确定性系统事件消息 + marker `system-event:<recordId>`。
 2. **P1-b 单记录确定性写库出口**（`apps/server/src/agent/out-of-turn-fallback.ts`）：
    从既有轨道 B 抽出 `deliverSystemEventForRecord`（幂等查重 + `runWithMessageSeq` + 清洗 + marker），供 P1-a 复用。
-3. **P1-c 合并投递**（`services/pi-runtime/src/notify-coalesce.ts` + `session-manager.ts`）：
-   `notifyGenerationTerminal` 增加每会话去抖窗口，窗口内多条终态合成**一条** followUp 文案、只开一轮。
+3. **P1-c 合并投递（前沿触发）**（`services/pi-runtime/src/notify-coalesce.ts` + `session-manager.ts`）：
+   `notifyGenerationTerminal` 增加每会话窗口：窗口内**第一条立即投递**（零延迟、逐字节等于旧行为，
+   保住「`await` 返回时 followUp 已入队」的既有契约），**后续条目进缓冲**、窗口到期合并成**一条** followUp、只开一轮。
+   ⚠️ 合并是**突发保护**，不是风暴主修复——稀疏到达（每 tick 一条）时合并不产生收益，主修复是 P1-a。
 4. **P2-a details 体积上限**（`services/pi-runtime/src/tool-result-budget.ts` + `index.ts`）：`after_tool` 对 `details` 做 JSON 体积上限，超限替换为截断占位；**不动 `content`**。
 5. **P2-b 常驻工具 schema 预算机检**（`scripts/verify-tool-schema-budget.ts`）：断言常驻工具 schema+描述的 `approxTokens` ≤ 预算，超限 exit 1 并列出 top offenders。**不改任何工具定义**。
 6. **P3-a 压缩摘要预算**（`services/pi-runtime/src/compaction-retention.ts` + `session-manager.ts`）：保留段指令增加摘要总长硬预算；压缩审计处记录摘要字符数与超预算指标。
@@ -78,13 +80,13 @@ flowchart TD
   B -->|是| C["P1-a 确定性系统事件落库 + marker system-event"]
   B -->|否| D["调 runtime notify-generation"]
   C --> E["零 LLM 轮 · 画布节点状态已由既有写者更新"]
-  D --> F{"runtime 去抖窗口内还有终态？"}
-  F -->|是| G["并入同一条 followUp 文案"]
-  F -->|否| H["单条文案开一轮（逐字节旧行为）"]
-  G --> I["窗口到期：一条合并文案开一轮"]
+  D --> F{"该会话窗口内已有条目？"}
+  F -->|否| H["前沿触发：立即单条开一轮（逐字节旧行为）"]
+  F -->|是| G["进缓冲，等窗口到期"]
+  G --> I["窗口到期：其余合并成一条 followUp 开一轮"]
 ```
 
-**图 1 · 回合外终态通报的三条投递路径：限流失败走确定性落库（零 LLM），其余按去抖窗口合并为一次投递，窗口关闭时退回逐条旧行为。**
+**图 1 · 回合外终态通报的三条投递路径：限流失败走确定性落库（零 LLM）；其余按前沿触发——窗口内首条立即投递、后续条目合并为一次投递；窗口关闭时退回逐条旧行为。**
 
 ### 5.2 契约变更
 
@@ -122,7 +124,8 @@ flowchart TD
 | 判据 | 内容 |
 |---|---|
 | **P1-1** | 全为限流失败的 N 条记录 ⇒ `notifyGeneration` 调用 **0** 次、系统事件落库 **N** 条、marker 全为 `system-event:<id>` |
-| **P1-2** | 同线程 3 条非限流终态在窗口内 ⇒ runtime 只入队 **1** 条 followUp，文案含 3 个节点 |
+| **P1-2** | 前沿触发：窗口内第 1 条**立即**入队（`await` 返回时已入队）；后续 2 条进缓冲，窗口到期合并为 **1** 条 followUp（文案含这 2 个节点） |
+| **P1-2b** | 稀疏到达（每条之间窗口都已到期）⇒ 逐条投递（合并**不产生收益**，如实记录而非假装收敛） |
 | **P1-3** | 窗口关闭（`PI_RUNTIME_NOTIFY_COALESCE_MS=0`）或单条 ⇒ 文案与旧实现**逐字节相同** |
 | **P1-4** | flag 关闭 ⇒ P1-a 不生效（回退逐条 LLM 通报） |
 | **P2-1** | `details` 超限时 `content` 逐字节不变、`details` 被替换为截断占位 |

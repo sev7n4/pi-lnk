@@ -2661,33 +2661,44 @@ export class SessionManager {
 			return { delivered: false, reason: "tool-wait-active" };
 		}
 		const coalescer = this.noticeCoalescerFor(threadKey);
-		coalescer.push(data);
+		// 前沿触发命中时返回 Promise ⇒ await 它以保持「返回时 followUp 已入队」的既有契约；
+		// 进缓冲（窗口内后续条目）时返回 undefined，本条立即返回。
+		const immediate = coalescer.push(data);
+		if (immediate) await immediate;
 		// 语义保持「已接受投递」（进缓冲 ⇒ 窗口到期必送达）；合并轮数由 coalesce 指标观测。
 		this.metrics?.observeNotifyGeneration(true);
 		return { delivered: true };
 	}
 
-	/** P1-c：取（或懒建）该会话的通报合并器。 */
+	/**
+	 * P1-c：取（或懒建）该会话的通报合并器。
+	 *
+	 * ⭐ map 键必须是 `toSessionKey(threadKey)`（与 `require` / `destroy` 同源）——
+	 * 用原始 threadKey 会让「会话是否还在」判定恒为 false（通报被误判为会话已回收而丢弃），
+	 * 也会让 destroy 时的 dispose 找不到条目（map 泄漏）。CI 的既有契约测试抓到了这一点。
+	 */
 	private noticeCoalescerFor(threadKey: string): NoticeCoalescer<GenerationTerminalNotice> {
-		const existing = this.noticeCoalescers.get(threadKey);
+		const key = toSessionKey(threadKey);
+		const existing = this.noticeCoalescers.get(key);
 		if (existing) return existing;
 		const created = createNoticeCoalescer<GenerationTerminalNotice>({
 			windowMs: this.config.notifyCoalesceMs ?? 3_000,
-			onFlush: (items) => {
-				void this.flushGenerationNotices(threadKey, items);
-			},
+			// ⭐ 必须**返回** Promise（不能 void）：前沿触发时调用方要 await 到 followUp 真正入队，
+			// 否则破坏「await notifyGenerationTerminal 返回时通报已入队」的既有契约。
+			onFlush: (items) => this.flushGenerationNotices(threadKey, key, items),
 		});
-		this.noticeCoalescers.set(threadKey, created);
+		this.noticeCoalescers.set(key, created);
 		return created;
 	}
 
 	/** P1-c：窗口到期 → 一条合并文案开一轮（会话已回收则丢弃，不开轮）。 */
 	private async flushGenerationNotices(
 		threadKey: string,
+		key: string,
 		items: GenerationTerminalNotice[],
 	): Promise<void> {
 		if (items.length === 0) return;
-		if (!this.sessions.has(threadKey)) {
+		if (!this.sessions.has(key)) {
 			// 会话已回收/删除：积压无处投递 ⇒ 丢弃并留痕（不开轮、不重试）。
 			this.metrics?.observeNotifyCoalesced(items.length, "dropped");
 			return;

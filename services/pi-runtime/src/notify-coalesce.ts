@@ -70,8 +70,11 @@ export interface CoalesceTimer {
 }
 
 export interface NoticeCoalescer<T> {
-	/** 入缓冲；`windowMs <= 0` 时当场 flush。 */
-	push(item: T): void;
+	/**
+	 * 入队。前沿触发命中（首条 / `windowMs<=0`）时**返回 Promise**——调用方 `await` 它即可
+	 * 保持「返回时 followUp 已入队」的既有契约；进缓冲（窗口内后续条目）时返回 `undefined`。
+	 */
+	push(item: T): Promise<void> | undefined;
 	/** 立即排空并回调（幂等：无积压时 no-op）。 */
 	flush(): void;
 	/** 当前积压条数（观测用）。 */
@@ -81,15 +84,23 @@ export interface NoticeCoalescer<T> {
 }
 
 /**
- * 去抖合并器：窗口内多条 → 一次 `onFlush(items)`。
+ * **前沿触发（leading-edge）** 合并器：窗口内第一条**立即** flush（零延迟、逐字节等于旧行为），
+ * 窗口内**后续**条目进缓冲，窗口到期一次性合并 flush。
  *
- * - `windowMs <= 0` ⇒ 逐条立即 flush（**逐字节旧行为**的开关面）；
- * - 定时器在**第一条** push 时挂起，窗口到期一次性排空（不做滑动窗口，避免持续涌入时无限延后）；
+ * 为什么是前沿触发而不是纯去抖（trailing-only）：
+ * - 纯去抖会给「单条完成通知」凭空加 3s 延迟，并破坏既有契约
+ *   （`session-manager.test.ts` 断言 `await notifyGenerationTerminal` 返回时 followUp **已入队**）；
+ * - 稀疏到达（每 tick 一条）时合并**本来就不产生收益**——真正解决风暴的是 P1-a
+ *   （限流失败走确定性系统事件，零 LLM 轮）。本合并器是**突发保护**，不是主修复。
+ *
+ * - `windowMs <= 0` ⇒ 逐条立即 flush（关闭合并 = 旧行为）；
+ * - 固定窗口（不做滑动），避免持续涌入时无限延后；
  * - `onFlush` 抛错由调用方处理（此处不吞）。
  */
 export function createNoticeCoalescer<T>(opts: {
 	windowMs: number;
-	onFlush: (items: T[]) => void;
+	/** 抛错由调用方处理（此处不吞）。返回 Promise 时前沿触发会把它交回调用方 await。 */
+	onFlush: (items: T[]) => void | Promise<void>;
 	setTimer?: (fn: () => void, ms: number) => CoalesceTimer;
 }): NoticeCoalescer<T> {
 	const setTimer =
@@ -117,14 +128,20 @@ export function createNoticeCoalescer<T>(opts: {
 	};
 
 	return {
-		push(item: T): void {
-			if (disposed) return;
+		push(item: T): Promise<void> | undefined {
+			if (disposed) return undefined;
 			if (opts.windowMs <= 0) {
-				opts.onFlush([item]);
-				return;
+				return Promise.resolve(opts.onFlush([item])).then(() => undefined);
 			}
+			// 前沿触发：窗口内第一条立即发（零延迟 = 旧行为），并开启窗口。
+			if (!timer) {
+				const maybe = opts.onFlush([item]);
+				timer = setTimer(() => flush(), opts.windowMs);
+				return Promise.resolve(maybe).then(() => undefined);
+			}
+			// 窗口内后续条目进缓冲，窗口到期合并成一轮（调用方无法 await，由 onFlush 内部兜错）。
 			buffer.push(item);
-			if (!timer) timer = setTimer(() => flush(), opts.windowMs);
+			return undefined;
 		},
 		flush,
 		pending: () => buffer.length,

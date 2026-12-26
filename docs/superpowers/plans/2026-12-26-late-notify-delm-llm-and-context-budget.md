@@ -46,7 +46,9 @@ git worktree add .worktrees/context-quota-p123 -b feat/context-quota-p123 origin
    - 窗口内 3 条 ⇒ `onFlush` 恰 1 次、文案含 3 个节点 id（P1-2）；
    - `windowMs=0` ⇒ 每条立即 flush（回退旧行为）。
 3. 接线 `session-manager.notifyGenerationTerminal`：命中 `tool-wait-active` 的条目**立即返回** `delivered:false`（不进缓冲）；
-   其余进缓冲，窗口到期 flush 成一条 `followUp`。
+   其余走**前沿触发**：窗口内首条立即 `followUp`（并 `await`，保住既有契约），后续进缓冲、窗口到期合并成一条 `followUp`。
+   ⚠️ 合并器 map 必须以 `toSessionKey(threadKey)` 为键（与 `require` / `destroy` 同源）——用原始 threadKey 会让
+   「会话是否还在」恒判 false（通报被丢弃）且 destroy 时 dispose 找不到条目。
 4. 配置：`PI_RUNTIME_NOTIFY_COALESCE_MS`（默认 3000，0 = 关闭）经 `runtime-config.ts` 解析。
 5. 变异自检：把 flush 改成逐条 ⇒ P1-2 必红。
 

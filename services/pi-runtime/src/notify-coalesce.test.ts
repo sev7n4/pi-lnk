@@ -68,29 +68,53 @@ function fakeTimer() {
 	};
 }
 
-test("P1-2：窗口内 3 条 ⇒ onFlush 恰 1 次、含 3 条", () => {
+test("P1-2：前沿触发——首条立即 flush（零延迟 = 旧契约），窗口内其余合并成一轮", () => {
 	const t = fakeTimer();
 	const flushes: number[][] = [];
 	const c = createNoticeCoalescer<{ nodeId: string; status: "failed" }>({
 		windowMs: 3000,
-		onFlush: (items) => flushes.push(items.map((i) => Number(i.nodeId.slice(1)))),
+		onFlush: (items) => {
+			flushes.push(items.map((i) => Number(i.nodeId.slice(1))));
+		},
 		setTimer: t.setTimer,
 	});
 	c.push({ nodeId: "n1", status: "failed" });
+	// 首条：立即 flush（既有契约：await notifyGenerationTerminal 返回时 followUp 已入队）
+	assert.deepEqual(flushes, [[1]]);
+	assert.equal(c.pending(), 0);
 	c.push({ nodeId: "n2", status: "failed" });
 	c.push({ nodeId: "n3", status: "failed" });
-	assert.equal(flushes.length, 0);
-	assert.equal(c.pending(), 3);
+	assert.equal(flushes.length, 1, "窗口内后续条目进缓冲，不逐条开轮");
+	assert.equal(c.pending(), 2);
 	t.fire();
-	assert.deepEqual(flushes, [[1, 2, 3]]);
+	assert.deepEqual(flushes, [[1], [2, 3]], "窗口到期：其余合并为一次 flush");
 	assert.equal(c.pending(), 0);
+});
+
+test("稀疏到达（每 tick 一条）合并不产生收益——风暴主修复是 P1-a 而非合并", () => {
+	const t = fakeTimer();
+	const flushes: number[] = [];
+	const c = createNoticeCoalescer<{ nodeId: string; status: "failed" }>({
+		windowMs: 3000,
+		onFlush: (items) => {
+			flushes.push(items.length);
+		},
+		setTimer: t.setTimer,
+	});
+	for (const id of ["n1", "n2", "n3"]) {
+		c.push({ nodeId: id, status: "failed" });
+		t.fire(); // 每条之间窗口都已到期
+	}
+	assert.deepEqual(flushes, [1, 1, 1]);
 });
 
 test("windowMs=0 ⇒ 逐条立即 flush（回退旧行为）", () => {
 	const flushes: number[] = [];
 	const c = createNoticeCoalescer<{ nodeId: string; status: "failed" }>({
 		windowMs: 0,
-		onFlush: (items) => flushes.push(items.length),
+		onFlush: (items) => {
+			flushes.push(items.length);
+		},
 	});
 	c.push({ nodeId: "n1", status: "failed" });
 	c.push({ nodeId: "n2", status: "failed" });
@@ -100,43 +124,52 @@ test("windowMs=0 ⇒ 逐条立即 flush（回退旧行为）", () => {
 
 test("窗口是固定窗口而非滑动窗口（持续涌入不会无限延后）", () => {
 	const t = fakeTimer();
-	let flushes = 0;
+	const flushes: number[][] = [];
 	const c = createNoticeCoalescer<{ nodeId: string; status: "failed" }>({
 		windowMs: 3000,
-		onFlush: () => { flushes += 1; },
+		onFlush: (items) => {
+			flushes.push(items.map((i) => Number(i.nodeId.slice(1))));
+		},
 		setTimer: t.setTimer,
 	});
 	c.push({ nodeId: "n1", status: "failed" });
 	c.push({ nodeId: "n2", status: "failed" });
-	assert.equal(t.pending.length, 1, "只在首条挂定时器");
+	assert.equal(t.pending.length, 1, "只在首条挂定时器（后续不重挂）");
 	t.fire();
-	assert.equal(flushes, 1);
+	assert.deepEqual(flushes, [[1], [2]]);
 	c.push({ nodeId: "n3", status: "failed" });
 	assert.equal(t.pending.length, 1, "新窗口重新挂定时器");
 });
 
-test("dispose ⇒ 丢弃积压且不再回调", () => {
+test("dispose ⇒ 丢弃缓冲且不再回调（前沿那条已发出，不受影响）", () => {
 	const t = fakeTimer();
-	let flushes = 0;
+	const flushes: number[][] = [];
 	const c = createNoticeCoalescer<{ nodeId: string; status: "failed" }>({
 		windowMs: 3000,
-		onFlush: () => { flushes += 1; },
+		onFlush: (items) => {
+			flushes.push(items.map((i) => Number(i.nodeId.slice(1))));
+		},
 		setTimer: t.setTimer,
 	});
-	c.push({ nodeId: "n1", status: "failed" });
+	c.push({ nodeId: "n1", status: "failed" }); // 前沿：立即发
+	c.push({ nodeId: "n2", status: "failed" }); // 进缓冲
+	assert.equal(c.pending(), 1);
 	c.dispose();
 	t.fire();
-	assert.equal(flushes, 0);
+	assert.deepEqual(flushes, [[1]], "缓冲条目不得在 dispose 后回调");
 	assert.equal(c.pending(), 0);
-	c.push({ nodeId: "n2", status: "failed" });
+	c.push({ nodeId: "n3", status: "failed" });
 	assert.equal(c.pending(), 0);
+	assert.deepEqual(flushes, [[1]]);
 });
 
 test("flush 幂等：无积压时 no-op", () => {
 	let flushes = 0;
 	const c = createNoticeCoalescer<{ nodeId: string; status: "failed" }>({
 		windowMs: 3000,
-		onFlush: () => { flushes += 1; },
+		onFlush: () => {
+			flushes += 1;
+		},
 	});
 	c.flush();
 	c.flush();
