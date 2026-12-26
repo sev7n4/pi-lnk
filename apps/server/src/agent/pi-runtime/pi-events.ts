@@ -1110,6 +1110,10 @@ export function createUsageAccumulator(estimateCredits?: (totals: TurnUsage) => 
 			if (event.type === "agent_end") {
 				if (!seenUsage) return null;
 				const est = creditsOf();
+				// P3-b（2026-12-26）：本 run 的触发来源（runtime 在 agent_end.data 带上）。
+				// 无值不带键（向后兼容）——「未知」不是「user」，不许猜。
+				const rawTrigger = (event.data as { trigger?: unknown } | null | undefined)?.trigger;
+				const trigger = typeof rawTrigger === "string" && rawTrigger.trim() !== "" ? rawTrigger : undefined;
 				return {
 					type: "turn_usage",
 					data: {
@@ -1119,6 +1123,7 @@ export function createUsageAccumulator(estimateCredits?: (totals: TurnUsage) => 
 						outputTokens: output,
 						...(cost && cost > 0 ? { cost } : {}),
 						...(est !== null ? { estimatedCredits: est } : {}),
+						...(trigger ? { trigger } : {}),
 					},
 					seq: event.seq,
 					ts: event.ts,

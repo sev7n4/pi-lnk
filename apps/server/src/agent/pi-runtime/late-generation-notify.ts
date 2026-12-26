@@ -124,6 +124,77 @@ export function piLateNotifyEnabled(): boolean {
 }
 
 /**
+ * P1-a（2026-12-26）：失败原因是否属于「上游限流 / 配额」——这类失败**用户无可作为**，
+ * 通报它只需要一句事实，不值得开一轮 LLM。
+ *
+ * ⚠️ 刻意**不复用** `packages/shared/src/quotaFailure.ts` 的 `parseQuotaFailure`：
+ * 其正则是英文措辞（`rate.?limit` / `quota` / `429`），而生产视频失败文案是中文
+ * 「上游生成服务限流，请稍后重试」⇒ 复用会**假阴性**（判据打在测不到的路上）。
+ * 本谓词只判「是否限流类」，不解析恢复时刻（那仍归 `parseQuotaFailure`）。
+ */
+const RATE_LIMITED_REASON = /限流|配额|额度|\b429\b|rate.?limit|too many requests|quota/i
+
+export function isRateLimitedFailureReason(text: string | undefined | null): boolean {
+	if (typeof text !== 'string' || text.trim() === '') return false
+	return RATE_LIMITED_REASON.test(text)
+}
+
+/** P1-a kill switch：默认 on；`PI_LATE_NOTIFY_NO_LLM_RATE_LIMITED=false` 回退逐条 LLM 通报。 */
+export function noLlmRateLimitedEnabled(): boolean {
+	return process.env.PI_LATE_NOTIFY_NO_LLM_RATE_LIMITED !== 'false'
+}
+
+/**
+ * 确定性系统事件落库端口（P1-a）。
+ *
+ * 实现方 = `out-of-turn-fallback.ts` 的 `deliverSystemEventForRecord`（轨道 B 同源）。
+ * **缺省不传 = P1-a 不生效**（逐字节旧行为），保证既有调用点零回归。
+ */
+export interface DeliverSystemEventPort {
+	(input: {
+		rec: { id: string; type: string; status: string; url: string | null; sessionId: string | null; nodeId: string | null }
+		meta: Record<string, unknown>
+		threadId: string
+	}): Promise<{ delivered: boolean; reason?: string }>
+}
+
+/**
+ * P1-a 分流：限流失败 ⇒ 走确定性系统事件（零 LLM 轮）。
+ *
+ * 返回 `{ handled }`：`handled=true` 表示本记录已落终态标记（不再重扫）；
+ * `write-failed` ⇒ **不落标记**，下一轮重试（fail-soft）。
+ *
+ * ⚠️ 端口内部（`deliverSystemEventForRecord`）已落 marker；此处再落一次是**幂等**的
+ * （同键同值 `system-event:<recordId>`），目的是让本模块成为**唯一标记写者**——
+ * 端口可能被替换成不落标记的实现（测试替身/未来实现），不能把防重扫押在它身上。
+ */
+async function deliverDeterministicForRateLimited(
+	prisma: LateNotifyPrisma,
+	logger: { warn(msg: string): unknown; log(msg: string): unknown },
+	rec: { id: string; type: string; status: string; url: string | null; sessionId: string | null; nodeId: string | null },
+	meta: Record<string, unknown>,
+	threadId: string,
+	deliver: DeliverSystemEventPort,
+): Promise<{ handled: boolean }> {
+	try {
+		const out = await deliver({ rec, meta, threadId })
+		if (out.delivered || out.reason !== 'write-failed') {
+			await markNotified(prisma, rec.id, meta, `system-event:${rec.id}`)
+			logger.log(
+				`[late-notify] ${rec.type} ${rec.id} node=${rec.nodeId} → thread=${threadId} ` +
+					`限流失败走确定性系统事件（零 LLM）delivered=${out.delivered}${out.reason ? ` (${out.reason})` : ''}`,
+			)
+			return { handled: true }
+		}
+		logger.warn(`[late-notify] ${rec.type} ${rec.id} 确定性系统事件落库失败（下轮重试）`)
+		return { handled: false }
+	} catch (err) {
+		logger.warn(`[late-notify] ${rec.type} ${rec.id} 确定性系统事件异常（下轮重试）: ${errMessage(err)}`)
+		return { handled: false }
+	}
+}
+
+/**
  * push 重试封顶（L3，spec §L3-2）：reaper 5min 一轮，6 次 ≈ 30min。
  * 到顶落 `undeliverable:session-gone` 停止刷屏——该 marker 对 L1（deferred push）
  * 仍视为 pending（会话复活后补投），只是 reaper 不再重试。
@@ -236,6 +307,11 @@ export async function notifyLateGenerationTerminals(
 		 * 最坏丢一次简报落库，不影响通报去重主链路）。
 		 */
 		onBeforeNotify?: (threadId: string) => Promise<void> | void
+		/**
+		 * P1-a（2026-12-26）：确定性系统事件落库端口。传入即启用「限流失败免 LLM」分流；
+		 * **缺省不传 = 逐字节旧行为**（每条终态各开一轮 LLM）。
+		 */
+		deliverSystemEvent?: DeliverSystemEventPort
 	},
 ): Promise<number> {
 	// 回看窗：默认 10min（> reaper 5min 巡检间隔，覆盖窗口无缝；终态后 10min 内必被扫到）。
@@ -306,6 +382,27 @@ export async function notifyLateGenerationTerminals(
 			continue
 		}
 		// 失败原因/cancelled 语义统一在 payload builder（reaper scan 与 L1 共用）。
+		const payload = buildNotifyPayload({ ...rec, nodeId: rec.nodeId }, meta)
+		// P1-a：限流/配额类失败 ⇒ 用户无可作为，通报只需一句事实 ⇒ 走确定性系统事件（零 LLM 轮）。
+		// 生产实证（2026-12-26）：315 条回合外通报里 291 条是视频限流失败，每条各开一轮 LLM，
+		// 占该会话 prompt token 的 62.5%，并把文本模型日配额一并打穿（跨能力级联）。
+		if (
+			opts?.deliverSystemEvent &&
+			noLlmRateLimitedEnabled() &&
+			payload.status === 'failed' &&
+			isRateLimitedFailureReason(payload.error)
+		) {
+			const out = await deliverDeterministicForRateLimited(
+				prisma,
+				logger,
+				{ ...rec, nodeId: rec.nodeId },
+				meta,
+				thread.id,
+				opts.deliverSystemEvent,
+			)
+			if (out.handled) handled += 1
+			continue
+		}
 		// ⭐ 订阅先于触发（Layer 3）：先让投影方把事件订阅挂上并等 SSE open，
 		// 再发 notify——runtime 收到 notify 同步开简报轮，agent_start 必然落在
 		// 订阅窗口内。arm 失败 fail-open（照常通报，退化回旧行为）。
@@ -317,7 +414,7 @@ export async function notifyLateGenerationTerminals(
 			}
 		}
 		try {
-			const result = await client.notifyGeneration(thread.id, buildNotifyPayload({ ...rec, nodeId: rec.nodeId }, meta))
+			const result = await client.notifyGeneration(thread.id, payload)
 			// delivered=false（工具仍在等）也是确定性结果，落标记防重发。
 			// ⚠️ 会话不在这个 pi-runtime 实例（磁盘无/身份预检不过/BYOK 离线）是
 			// **throw 404**（走下方 catch），不是 delivered:false——此处注释曾经
@@ -422,6 +519,8 @@ export interface NotifyPendingOpts {
 	onBeforeNotify?: (threadId: string) => Promise<void> | void
 	/** 与 reaper scan 同形：delivered 后派发投影记账者。 */
 	onDelivered?: (threadId: string) => void
+	/** P1-a：确定性系统事件端口（与 reaper scan 同形；缺省 = 逐字节旧行为）。 */
+	deliverSystemEvent?: DeliverSystemEventPort
 }
 
 /**
@@ -501,6 +600,25 @@ export async function notifyPendingForSession(
 	for (const rec of pending) {
 		if (!rec.nodeId) continue
 		const meta = parseMeta(rec.metadata)
+		const payload = buildNotifyPayload({ ...rec, nodeId: rec.nodeId }, meta)
+		// P1-a：与 reaper scan 同形分流（限流失败 ⇒ 确定性系统事件，零 LLM 轮）。
+		if (
+			opts?.deliverSystemEvent &&
+			noLlmRateLimitedEnabled() &&
+			payload.status === 'failed' &&
+			isRateLimitedFailureReason(payload.error)
+		) {
+			const out = await deliverDeterministicForRateLimited(
+				prisma,
+				logger,
+				{ ...rec, nodeId: rec.nodeId },
+				meta,
+				threadId,
+				opts.deliverSystemEvent,
+			)
+			if (out.handled) handled += 1
+			continue
+		}
 		if (opts?.onBeforeNotify) {
 			try {
 				await opts.onBeforeNotify(threadId)
@@ -509,7 +627,7 @@ export async function notifyPendingForSession(
 			}
 		}
 		try {
-			const result = await client.notifyGeneration(threadId, buildNotifyPayload({ ...rec, nodeId: rec.nodeId }, meta))
+			const result = await client.notifyGeneration(threadId, payload)
 			await markNotified(prisma, rec.id, meta, result.delivered ? 'delivered' : `suppressed:${result.reason ?? 'unknown'}`)
 			handled += 1
 			if (result.delivered) opts?.onDelivered?.(threadId)

@@ -19,6 +19,7 @@ import {
 } from '../agent/pi-runtime/late-generation-notify'
 import {
   deliverOutOfTurnFallback,
+  deliverSystemEventForRecord,
   outOfTurnFallbackEnabled,
   type OutOfTurnFallbackPrisma,
 } from '../agent/out-of-turn-fallback'
@@ -408,6 +409,14 @@ export class GenerationReaperService implements OnModuleInit {
               /* fail-open：arm 失败在钩子内已 warn，这里不阻塞通报 */
             })
           },
+          // P1-a（2026-12-26）：限流/配额类失败走确定性系统事件（零 LLM 轮）。
+          // 与轨道 B 同源实现（deliverSystemEventForRecord），不新建写方。
+          deliverSystemEvent: (input) =>
+            deliverSystemEventForRecord(
+              this.prisma as unknown as OutOfTurnFallbackPrisma,
+              this.logger,
+              input,
+            ),
         },
       )
       if (notified > 0) {

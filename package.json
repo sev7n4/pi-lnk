@@ -20,6 +20,7 @@
     "verify-tool-contract": "npx tsx scripts/verify-tool-contract.ts",
     "verify-tool-args-drift": "npx tsx scripts/verify-tool-args-drift.ts",
     "verify-tool-tiering": "npx tsx scripts/verify-tool-tiering.ts",
+    "verify-tool-schema-budget": "npx tsx scripts/verify-tool-schema-budget.ts",
     "verify-u-i2v-phase3": "npx tsx scripts/verify-u-i2v-phase3.ts",
     "verify-spec-figures": "npx tsx scripts/verify-spec-figures.ts",
     "verify-reference-slot-docs": "npx tsx scripts/verify-reference-slot-docs.ts",

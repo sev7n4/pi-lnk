@@ -39,7 +39,9 @@ import { readRecord, readStringField, readBooleanField } from "./hook-contract.j
 import { appendVideoContract } from "./tools/video-prompt-contract.js";
 import { appendCameraShapeTrace } from "./tools/preset-shape-guard.js";
 import {
+	DEFAULT_TOOL_DETAILS_MAX_CHARS,
 	DEFAULT_TOOL_RESULT_MAX_CHARS,
+	capToolDetails,
 	capToolResult,
 	measureToolResult,
 } from "./tool-result-budget.js";
@@ -267,6 +269,23 @@ const manager = new SessionManager(
 			// 「正文→截断→信号」依赖此顺序。kill switch 在 wiring 内判定
 			// （hookCfg.resultSignals === false 不注册，回滚 = 环境变量一行）。
 			registerResultSignalListener(harness.hooks, hookCfg, { tiers: toolTiers, metrics });
+			// P2-a（2026-12-26）：details 体积上限。**必须注册在信号 listener 之后**——
+			// 信号 listener 读 `details._signal`，若先截断会把信号读成占位结构。
+			// 只治理磁盘/账本体积：details 不进模型上下文（openai-completions 只取 content）。
+			harness.hooks.on("after_tool", async (event) => {
+				try {
+					const capped = capToolDetails(
+						event.details,
+						hookCfg.toolDetailsMaxChars ?? DEFAULT_TOOL_DETAILS_MAX_CHARS,
+					);
+					if (!capped.trimmed) return undefined;
+					metrics.observeToolDetailsTrim(event.toolName);
+					return { details: capped.details as never };
+				} catch (err) {
+					console.warn("[pi-runtime] after_tool details cap failed (fail-soft):", err);
+					return undefined;
+				}
+			});
 			// 2026-11-28 根因修复（cmx05m9d2）：畸形 toolCall 结构卫生，必须注册在 trust boundary
 			// **之前**——HookMap 多 listener 链式 replace，后注册者看到前者 patch，复述与来源标注
 			// 才不会给即将被剔除的坏 toolResult 加头。纯函数 fail-soft；off = 逐字节旧行为。

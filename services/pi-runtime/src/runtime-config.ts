@@ -109,6 +109,22 @@ export interface RuntimeConfig {
 	/** 单条工具结果的字符上限。缺省 24000（高于现存各工具自带截断，只兜异常值）。 */
 	toolResultMaxChars?: number;
 	/**
+	 * P2-a（2026-12-26）：单条工具结果 `details` 的 JSON 字符上限。缺省 24000。
+	 *
+	 * ⚠️ `details` **不进模型上下文**（openai-completions 适配器只取 `content` 的 text/image），
+	 * 因此本上限只治理磁盘 transcript / 账本体积，**与 token 无关**——两者必须分开记账。
+	 */
+	toolDetailsMaxChars?: number;
+	/**
+	 * P1-c（2026-12-26）：回合外终态通报的合并窗口（ms）。缺省 3000；**0 = 关闭**（逐条立即投递 = 旧行为）。
+	 */
+	notifyCoalesceMs?: number;
+	/**
+	 * P3-a（2026-12-26）：压缩摘要字符预算（软约束 + 指标）。缺省 1500。
+	 * 刻意**不做硬截断**：摘要需保 `missingSummarySections` 的必需段，截断会破坏结构。
+	 */
+	compactionSummaryMaxChars?: number;
+	/**
 	 * 工具结果信号 listener 开关（P1 · spec 2026-10-12-tool-details-contract-design.md §6）。
 	 * off = 信号 listener 不注册（契约层类型化不受影响，行为与本开关引入前逐字节一致）。
 	 * 缺省 true。回滚 = 环境变量一行，无 schema 迁移。
@@ -267,6 +283,9 @@ export function loadRuntimeConfig(env: Record<string, string | undefined>): Runt
 		compactionRetention: parseBool(env.PI_RUNTIME_COMPACTION_RETENTION, true),
 		toolResultBudget: parseBool(env.PI_RUNTIME_TOOL_RESULT_BUDGET, true),
 		toolResultMaxChars: parsePositiveInt(env.PI_RUNTIME_TOOL_RESULT_MAX_CHARS, 24_000),
+		toolDetailsMaxChars: parsePositiveInt(env.PI_RUNTIME_TOOL_DETAILS_MAX_CHARS, 24_000),
+		notifyCoalesceMs: parseNonNegativeInt(env.PI_RUNTIME_NOTIFY_COALESCE_MS, 3_000),
+		compactionSummaryMaxChars: parsePositiveInt(env.PI_RUNTIME_COMPACTION_SUMMARY_MAX_CHARS, 1_500),
 		resultSignals: parseBool(env.PI_RUNTIME_RESULT_SIGNALS, true),
 		// steering/followUp 队列模式（2026-10-02 由 configmap 化石收编为 env 口径）
 		steeringMode: parseQueueMode(env.PI_RUNTIME_STEERING_MODE, d.steeringMode),

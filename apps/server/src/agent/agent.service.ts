@@ -158,6 +158,10 @@ import { SIDEBAR_MEDIA_PARSE_PROMPT } from './sidebar-media-parse-prompt'
 import { buildDirectImagePayload, type DirectImageBuild } from './direct-image-payload'
 import { mapThinkingLevel } from './pi-runtime/thinking-level'
 import { notifyPendingForSession, piLateNotifyEnabled } from './pi-runtime/late-generation-notify'
+import {
+  deliverSystemEventForRecord,
+  type OutOfTurnFallbackPrisma,
+} from './out-of-turn-fallback'
 import { parseSkillCommand } from './pi-runtime/skill-command'
 import { resolveForceSkillsMulti } from './pi-runtime/resolve-force-skills'
 import { stripPlanMarkers } from './planMarkers'
@@ -4108,6 +4112,13 @@ export class AgentService implements OnModuleInit {
           threadId: sessionKey,
           onBeforeNotify: (tid) => this.armOutOfTurnProjection(tid),
           onDelivered: (tid) => this.projectOutOfTurnRuns(tid),
+          // P1-a（2026-12-26）：限流/配额类失败走确定性系统事件（零 LLM 轮），与 reaper 同源。
+          deliverSystemEvent: (input) =>
+            deliverSystemEventForRecord(
+              this.prisma as unknown as OutOfTurnFallbackPrisma,
+              this.piLogger,
+              input,
+            ),
         }).catch(() => {})
       }
     } catch (err: unknown) {
