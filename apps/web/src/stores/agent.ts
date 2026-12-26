@@ -693,6 +693,16 @@ export const useAgentStore = defineStore('agent', () => {
     feedTimeline({ type: 'error', data })
   }
 
+  /** L1-B：上游重试瞬时态（recovery{reason:'llm_retry'}）——只进内存时间线，不落 trace / 账本。 */
+  function trackLlmRetry(data: {
+    reason: 'llm_retry'
+    attempt?: number
+    maxAttempts?: number
+    delayMs?: number
+  }) {
+    feedTimeline({ type: 'llm_retry', data })
+  }
+
   function trackThinking(data: { status: string; summary?: string }) {
     ensureExecutionTrace()
     const last = lastAssistant()
@@ -1300,6 +1310,7 @@ export const useAgentStore = defineStore('agent', () => {
     markMessageUtteranceConsumed,
     markMessageUtteranceStuck,
     setRecovering,
+    trackLlmRetry,
     addUserMessage,
     insertUserMessageBeforeAssistant,
     confirmSelectionBinding,

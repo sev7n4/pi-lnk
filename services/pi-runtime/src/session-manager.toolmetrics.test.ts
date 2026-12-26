@@ -193,11 +193,18 @@ test("重放同一 toolCallId 的 end：幂等，不双计（接线层不绕过�
 	assert.equal(metrics.toolMetrics().stats().duplicates, 1);
 });
 
-test("retry_scheduled 事件驱动 llm_retries（不进 SSE，只进指标）", async () => {
+test("retry_scheduled 事件驱动 llm_retries（stage 保持 unknown）+ recovery 可见状态", async () => {
 	const metrics = new Metrics();
-	const { events } = await makeManager(metrics);
+	const { sm, events } = await makeManager(metrics);
+	const dispatched: Array<{ type: string; data: Record<string, unknown> }> = [];
+	sm.subscribe("sess-1", (e) => dispatched.push({ type: e.type, data: e.data as Record<string, unknown> }));
 
-	events.emit("retry_scheduled", { attempt: 1, errorMessage: "rate limited" });
+	events.emit("retry_scheduled", {
+		attempt: 1,
+		maxAttempts: 3,
+		delayMs: 1000,
+		errorMessage: '{"error":"429 request_id=req-secret"}',
+	});
 
 	// `stage` 写死 `"unknown"` 而非通配：vendor 三处 retry_scheduled（主轮/compaction/
 	// branch_summary）载荷无法区分，本仓诚实报 unknown（理由见 session-manager 该订阅处注释）。
@@ -206,6 +213,22 @@ test("retry_scheduled 事件驱动 llm_retries（不进 SSE，只进指标）", 
 		metrics.render(0, "test"),
 		/pi_runtime_llm_retries_total\{stage="unknown",channel="agnes",model="agnes-2\.5-pro"\} 1/,
 	);
+	// B-1：普通重试经既有 recovery 通道下发可见状态；errorMessage 绝不下发。
+	const retry = dispatched.find((e) => e.type === "recovery");
+	assert.deepEqual(retry?.data, { reason: "llm_retry", attempt: 1, maxAttempts: 3, delayMs: 1000 });
+	assert.equal(JSON.stringify(dispatched).includes("req-secret"), false, "原始错误信息不得下发前端");
+});
+
+test("B-1: recovery:true 走 structural_recovery，与普通 llm_retry 严格区分", async () => {
+	const metrics = new Metrics();
+	const { sm, events } = await makeManager(metrics);
+	const dispatched: Array<{ type: string; data: Record<string, unknown> }> = [];
+	sm.subscribe("sess-1", (e) => dispatched.push({ type: e.type, data: e.data as Record<string, unknown> }));
+
+	events.emit("retry_scheduled", { attempt: 1, maxAttempts: 3, delayMs: 1000, recovery: true });
+
+	const rec = dispatched.find((e) => e.type === "recovery");
+	assert.deepEqual(rec?.data, { reason: "structural_recovery" });
 });
 
 test("retry_scheduled 不得被误标成 main_turn（压缩重试混进主轮即视为回归）", async () => {

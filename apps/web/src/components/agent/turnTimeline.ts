@@ -262,6 +262,14 @@ export type TimelineEvent =
       data: { nodeId: string; elapsedMs: number }
     }
   | { type: 'turn_usage'; data: TimelineUsage & { estimatedCredits?: number } }
+  /**
+   * L1-B：上游重试瞬时态（由 runtime `recovery{reason:'llm_retry'}` 派生）。
+   * **只进内存时间线，不落库、不进 AgentEvent 账本**；任意真实进展事件到达即清位。
+   */
+  | {
+      type: 'llm_retry'
+      data: { reason: 'llm_retry'; attempt?: number; maxAttempts?: number; delayMs?: number }
+    }
   | {
       /** 2026-11-03 结算摘要：turn_settled 权威结算进时间线（摘要行「共消耗 N 积分 · 模型名」
        *  数据源）。随 executionEvents 落库重放，键不出现纪律同 applyTurnSettled。 */
@@ -519,7 +527,36 @@ function findSubagentPart(
   })
 }
 
+/** L1-B：重试瞬时态 notice 的稳定 id（不落库，仅内存时间线）。 */
+export const LLM_RETRY_NOTICE_ID = 'notice:llm-retry'
+
+/** L1-B：重试状态人话（文案单源，供时间线 notice 与状态行共用）。 */
+export function llmRetryStatusText(data: {
+  reason?: string
+  attempt?: number
+  maxAttempts?: number
+  delayMs?: number
+}): string {
+  const { attempt, maxAttempts, delayMs } = data
+  const count =
+    typeof attempt === 'number' && typeof maxAttempts === 'number' &&
+    Number.isFinite(attempt) && Number.isFinite(maxAttempts) && attempt > 0 && maxAttempts > 0
+      ? ` (${attempt}/${maxAttempts})`
+      : ''
+  const wait =
+    typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs > 0
+      ? ` · ${Math.ceil(delayMs / 1000)}s 后重试`
+      : ''
+  return `重试中${count}${wait}`
+}
+
 export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent): void {
+  // L1-B：重试状态是瞬时态，不落库、不进账本；任意真实进展事件到达即清位，
+  // 杜绝「假重试中」残留（与 turnLiveStatus 单一真相同源）。
+  if (event.type !== 'llm_retry') {
+    const idx = timeline.parts.findIndex((p) => p.kind === 'notice' && p.id === LLM_RETRY_NOTICE_ID)
+    if (idx >= 0) timeline.parts.splice(idx, 1)
+  }
   // 非文本事件 ⇒ 先收口正在 streaming 的文本段（服务端 flush 同语义），保证文本按真实
   // 发生位置分段、与工具/思考交错顺序一致。文本类事件（text_delta/text/text_replace）与
   // 回合边界（message_start/message_end，由 finalizeTurnTimeline 收口）不触发。
@@ -1121,6 +1158,18 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
       })
       return
     }
+    case 'llm_retry': {
+      // L1-B：瞬时态 notice——用户看到「重试中 (1/3) · 1s 后重试」，
+      // 由 turnLiveStatus 尾扫读出；不落库、不触发 summary 收口。
+      const text = llmRetryStatusText(event.data)
+      const existing = timeline.parts.find(
+        (p): p is Extract<TimelinePart, { kind: 'notice' }> =>
+          p.kind === 'notice' && p.id === LLM_RETRY_NOTICE_ID,
+      )
+      if (existing) existing.text = text
+      else timeline.parts.push({ kind: 'notice', id: LLM_RETRY_NOTICE_ID, text, tone: 'warn' })
+      return
+    }
     case 'error': {
       const d = event.data
       const text = d.message || d.retry_hint || '执行出错'
@@ -1236,6 +1285,11 @@ function upsertArtifact(
   })
 }
 
+/** L1-A：时间线是否已有失败 notice（回放 `error` 事件或失败终态 notice）。 */
+function hasFailedTurnNotice(timeline: TurnTimeline): boolean {
+  return timeline.parts.some((p) => p.kind === 'notice' && p.tone === 'error')
+}
+
 /** 回合结束：收口 running 态、补摘要 notice（设计 §4 规则 4：摘要是末尾 notice）。 */
 export function finalizeTurnTimeline(timeline: TurnTimeline): void {
   const now = Date.now()
@@ -1276,7 +1330,7 @@ export function finalizeTurnTimeline(timeline: TurnTimeline): void {
       kind: 'notice',
       id: 'notice:turn-summary',
       text: summary,
-      tone: 'info',
+      tone: hasFailedTurnNotice(timeline) ? 'warn' : 'info',
       detail: composeTokensDetail(timeline) ?? undefined,
     })
   }
@@ -1299,6 +1353,7 @@ export function refreshTimelineSummary(timeline: TurnTimeline): void {
   if (!summaryNotice) return
   const summary = summarizeTimeline(timeline)
   if (summary) summaryNotice.text = summary
+  summaryNotice.tone = hasFailedTurnNotice(timeline) ? 'warn' : 'info'
   summaryNotice.detail = composeTokensDetail(timeline) ?? undefined
 }
 
@@ -1397,7 +1452,10 @@ export function summarizeTimeline(timeline: TurnTimeline): string | null {
       segments.push(`消耗 ${tokenStr} tokens`)
     }
   }
-  return segments.length > 0 ? segments.join(' · ') : null
+  if (segments.length === 0) return null
+  // L1-A：失败轮已含 error notice，摘要必须显式标明「失败轮」，不得只留
+  // 「用时 9s · 预计消耗 ≈3 积分」这类成功完成态文案（生产 cmy3wx3ok03qxrm01rpz4azbc 实证）。
+  return hasFailedTurnNotice(timeline) ? `失败轮 · ${segments.join(' · ')}` : segments.join(' · ')
 }
 
 /**
