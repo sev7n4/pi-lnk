@@ -187,7 +187,10 @@ export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt, ca
   const raw = callRaw ?? createClient({ baseUrl, jwt, fetchImpl }).callRaw
   const readCanvas = async (sessionId) => {
     await assertOwnership(sessionId)
-    return call(`/api/sessions/${encodeURIComponent(sessionId)}`)
+    // GET /api/sessions/:id 返回会话包装体 { id, title, canvasData: { nodes, edges } }；
+    // 投影与写后回读消费的是 canvasData 本身，不能把包装体当画布传下去。
+    const session = await call(`/api/sessions/${encodeURIComponent(sessionId)}`)
+    return session?.canvasData ?? {}
   }
 
   const defs = {
@@ -226,7 +229,7 @@ export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt, ca
           method: 'PATCH',
           body: { ops: a.ops },
         })
-        const after = await call(`/api/sessions/${encodeURIComponent(a.sessionId)}`)
+        const after = await readCanvas(a.sessionId)
         const result = { ...verifyOpsApplied(before, after, a.ops), applied: patch?.applied ?? null }
         if (result.verified < result.expected) {
           throw new ToolError(
@@ -251,12 +254,12 @@ export function createTools({ call, assertOwnership, fetchImpl, baseUrl, jwt, ca
           ...(a.model === undefined ? {} : { model: a.model }),
           ...(a.force === undefined ? {} : { force: a.force }),
         }
-        const { res } = await raw('/api/agent/chat/conversation', {
+        const { res, data } = await raw('/api/agent/chat/conversation', {
           method: 'POST',
           body,
           ...(a.idempotencyKey === undefined ? {} : { headers: { 'Idempotency-Key': a.idempotencyKey } }),
         })
-        return parseSubmitResponse(res, { threadId: a.threadId })
+        return parseSubmitResponse(res, { threadId: a.threadId, ackData: data })
       },
     },
     lnkpi_get_turn_events: {

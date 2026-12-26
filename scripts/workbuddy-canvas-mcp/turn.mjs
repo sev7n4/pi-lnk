@@ -64,15 +64,16 @@ export const SUBMIT_LOCAL_TIMEOUT_MS = 55_000
 
 const TERMINAL_TYPES = new Set(['done', 'error'])
 
-export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LOCAL_TIMEOUT_MS } = {}) {
+export async function parseSubmitResponse(res, { threadId, timeoutMs = SUBMIT_LOCAL_TIMEOUT_MS, ackData } = {}) {
   const ct = (res.headers?.get?.('content-type') ?? '').toLowerCase()
 
   if (ct.includes('application/json')) {
-    const json = await res.json()
+    // 统一出网口已消费一次 JSON body；不得再次 res.json()（真实 Response 单次消费）。
+    const data = ackData !== undefined ? ackData : (await res.json())?.data
     return {
       mode: 'ack',
-      threadId: json?.data?.threadId ?? threadId ?? null,
-      ack: json?.data ?? null,
+      threadId: data?.threadId ?? threadId ?? null,
+      ack: data ?? null,
       submitted: true,
       notices: [],
     }
