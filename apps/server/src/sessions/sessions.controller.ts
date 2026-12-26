@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Headers, Inject, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common'
+import { Body, Controller, Delete, Get, Headers, Inject, Optional, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common'
+import { JwtService } from '@nestjs/jwt'
 import { ArrayMaxSize, IsArray, IsOptional, IsString } from 'class-validator'
 import { AuthGuard } from '../auth/auth.guard'
 import { SessionsService } from './sessions.service'
@@ -33,7 +34,10 @@ class BatchDeleteSessionsDto {
 
 @Controller('sessions')
 export class SessionsController {
-  constructor(@Inject(SessionsService) private readonly sessionsService: SessionsService) {}
+  constructor(
+    @Inject(SessionsService) private readonly sessionsService: SessionsService,
+    @Optional() @Inject(JwtService) private readonly jwtService?: JwtService,
+  ) {}
 
   @Post()
   @UseGuards(AuthGuard)
@@ -56,10 +60,29 @@ export class SessionsController {
     return { code: 0, message: 'ok', data }
   }
 
+  /**
+   * 公开回放读：仅属主（已验签 JWT）拿全量 canvasData，其余返回公开投影，
+   * 既不打断 `/replay/:sessionId` 的匿名/跨账号访问，也不泄漏画布内容。
+   */
   @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const data = await this.sessionsService.findOne(id)
+  async findOne(@Param('id') id: string, @Req() req?: { headers?: Record<string, string | undefined> }) {
+    const viewerUserId = await this.optionalUserId(req)
+    const data = await this.sessionsService.findOneForViewer(id, viewerUserId)
     return { code: 0, message: 'ok', data }
+  }
+
+  private async optionalUserId(req?: { headers?: Record<string, string | undefined> }): Promise<string | null> {
+    if (!this.jwtService) return null
+    const auth = req?.headers?.authorization
+    if (typeof auth !== 'string') return null
+    const [type, token] = auth.split(' ')
+    if (type !== 'Bearer' || !token) return null
+    try {
+      const payload = await this.jwtService.verifyAsync<{ sub?: string }>(token)
+      return typeof payload?.sub === 'string' ? payload.sub : null
+    } catch {
+      return null
+    }
   }
 
   @Put(':id')
