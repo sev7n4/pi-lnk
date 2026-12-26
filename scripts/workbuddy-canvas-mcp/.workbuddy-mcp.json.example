@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "lnkpi-canvas": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/pi-lnk/scripts/workbuddy-canvas-mcp/server.mjs"],
+      "env": {
+        "LNKPI_BASE_URL": "http://119.29.173.89:8888",
+        "LNKPI_JWT": "REPLACE_WITH_DEDICATED_TEST_ACCOUNT_JWT"
+      }
+    }
+  }
+}
