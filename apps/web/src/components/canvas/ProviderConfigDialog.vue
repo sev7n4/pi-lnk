@@ -1131,7 +1131,10 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
    ON 色由 --lnk-accent 改为 --lnk-warning（琥珀）：本能力是「agent 正在替你行动」的注意态，
    与主行动色区分；旋钮色随主题（--lnk-surface-canvas）保证深色主题下的对比度。 */
 
-.provider-config-dialog .el-dialog {
+/* ⚠️ Element Plus 把 class 透传到 .el-dialog 自身（非外层 overlay），
+   故必须是复合选择器 `.provider-config-dialog.el-dialog`；
+   写成后代 `.provider-config-dialog .el-dialog` 永远不匹配 ⇒ 弹层退回 EP 浅色默认皮。 */
+.provider-config-dialog.el-dialog {
   background: var(--lnk-surface-raised);
   border: 1px solid var(--lnk-border-default);
   max-width: 96vw;

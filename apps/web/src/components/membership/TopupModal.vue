@@ -281,7 +281,8 @@ function onPayFailed(reason: string) {
  *   （= --lnk-purple-600 = #5b4ce6）同色 ⇒ 字/底同色全隐形（深色主题
  *   #a89dff on #6d5dfc 也只有 1.87:1）。实心 accent 底上的前景只有一个合法值：
  *   var(--lnk-text-on-accent)（白，5.80:1，见 design-tokens.css 注释）。 */
-.topup-dialog .el-dialog {
+/* Element Plus 把 class 透传到 .el-dialog 自身，须用复合选择器 */
+.topup-dialog.el-dialog {
   background: var(--lnk-surface-base);
   border: 1px solid var(--lnk-border-subtle);
   border-radius: 16px;
