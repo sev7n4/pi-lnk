@@ -5,6 +5,96 @@
 @import './neowow-tokens.css';
 @import './neo-node.css';
 
+/* ============================================================
+   Element Plus ↔ Design Tokens 桥接（2026-12-27 「配置与用户偏好」深色适配）
+   ⚠️ 根因：applyTheme() 同步了 <html class="dark">，但按按需引入决策，
+      `element-plus/theme-chalk/dark/css-vars.css` 从未引入（见 main.ts 注释）
+      ⇒ Element Plus 全是浅色默认值（白底 / 蓝主色 / 深灰字），而组件里的
+      Tailwind `text-fg*` / `border-line` 跟随 --lnk-* 深色令牌（浅色字）
+      ⇒ 深色主题下弹层白底浅字、文字看不清。
+   ✅ 修法：不引上游第二套色板，直接把 --el-* 变量接到 --lnk-* L2 语义令牌上。
+      全部取值都是 L2/L3 令牌 ⇒ 单一真相源、双主题自动翻转、零硬编码颜色。
+      ⚠️ 选择器必须是 `:root[data-theme]`（而非 `:root`）：main.ts 里
+      `element-plus/theme-chalk/base.css` 在 main.css **之后**加载，其 `:root`
+      浅色默认值会以同特异性后发覆盖 `:root` 桥接 ⇒ 桥接静默失效。
+      ⛔ 只在此处接线，组件里禁止再直接写 --el-* 颜色值。
+   ============================================================ */
+:root[data-theme] {
+  /* 字体 / 圆角 / 阴影：跟随设计体系 */
+  --el-font-family: var(--lnk-font-sans);
+  --el-border-radius-base: var(--lnk-radius-sm);
+  --el-box-shadow: var(--lnk-shadow-lg);
+  --el-box-shadow-light: var(--lnk-shadow-md);
+  --el-box-shadow-lighter: var(--lnk-shadow-sm);
+  --el-box-shadow-dark: var(--lnk-shadow-xl);
+
+  /* 表面：弹层 / 下拉浮层用 raised，输入框用 base（均不透明） */
+  --el-bg-color-page: var(--lnk-surface-canvas);
+  --el-bg-color: var(--lnk-surface-raised);
+  --el-bg-color-overlay: var(--lnk-surface-raised);
+  --el-fill-color-blank: var(--lnk-surface-base);
+  --el-disabled-bg-color: var(--lnk-surface-sunken);
+  /* 叠加态用跨主题 overlay 通道：叠在任意表面之上自动翻转 */
+  --el-fill-color-extra-light: var(--lnk-hover-overlay);
+  --el-fill-color-lighter: var(--lnk-hover-overlay);
+  --el-fill-color-light: var(--lnk-hover-overlay);
+  --el-fill-color: var(--lnk-pressed-overlay);
+  --el-fill-color-dark: var(--lnk-selected-overlay);
+  --el-fill-color-darker: var(--lnk-selected-overlay);
+
+  /* 文字：实色 L2，双主题均过 WCAG AA */
+  --el-text-color-primary: var(--lnk-text-primary);
+  --el-text-color-regular: var(--lnk-text-secondary);
+  --el-text-color-secondary: var(--lnk-text-muted);
+  --el-text-color-placeholder: var(--lnk-text-muted);
+  --el-text-color-disabled: var(--lnk-text-disabled);
+  --el-disabled-text-color: var(--lnk-text-disabled);
+  --el-svg-monochrome-grey: var(--lnk-text-muted);
+
+  /* 边框 */
+  --el-border-color-extra-light: var(--lnk-border-subtle);
+  --el-border-color-lighter: var(--lnk-border-subtle);
+  --el-border-color-light: var(--lnk-border-subtle);
+  --el-border-color: var(--lnk-border-default);
+  --el-border-color-hover: var(--lnk-border-strong);
+  --el-border-color-dark: var(--lnk-border-strong);
+  --el-border-color-darker: var(--lnk-border-strong);
+  --el-disabled-border-color: var(--lnk-border-subtle);
+  --el-border: 1px solid var(--el-border-color);
+
+  /* 品牌点睛：不再出现 Element Plus 默认蓝 */
+  --el-color-primary: var(--lnk-accent);
+  --el-color-primary-light-3: var(--lnk-accent-hover);
+  --el-color-primary-dark-2: var(--lnk-accent-active);
+  --el-color-primary-light-5: var(--lnk-accent-border);
+  --el-color-primary-light-7: var(--lnk-accent-subtle);
+  --el-color-primary-light-8: var(--lnk-accent-subtle);
+  --el-color-primary-light-9: var(--lnk-accent-subtle);
+
+  /* 状态色：plain 按钮 / 图标 / 输入框错误提示 */
+  --el-color-success: var(--lnk-success);
+  --el-color-warning: var(--lnk-warning);
+  --el-color-danger: var(--lnk-error);
+  --el-color-error: var(--lnk-error);
+  --el-color-info: var(--lnk-text-muted);
+  --el-color-success-dark-2: var(--lnk-success);
+  --el-color-warning-dark-2: var(--lnk-warning);
+  --el-color-danger-dark-2: var(--lnk-error);
+  --el-color-error-dark-2: var(--lnk-error);
+  --el-color-success-light-5: var(--lnk-success-border);
+  --el-color-warning-light-5: var(--lnk-warning-border);
+  --el-color-danger-light-5: var(--lnk-error-border);
+  --el-color-error-light-5: var(--lnk-error-border);
+  --el-color-success-light-9: var(--lnk-success-bg);
+  --el-color-warning-light-9: var(--lnk-warning-bg);
+  --el-color-danger-light-9: var(--lnk-error-bg);
+  --el-color-error-light-9: var(--lnk-error-bg);
+
+  /* 遮罩：loading 蒙层与弹层遮罩随主题翻转 */
+  --el-mask-color: var(--lnk-surface-overlay);
+  --el-overlay-color: var(--lnk-scrim);
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

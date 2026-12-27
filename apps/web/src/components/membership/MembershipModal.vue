@@ -474,7 +474,8 @@ const ICONS: Record<string, string> = {
 </template>
 
 <style>
-.membership-dialog .el-dialog {
+/* Element Plus 把 class 透传到 .el-dialog 自身，须用复合选择器 */
+.membership-dialog.el-dialog {
   background: var(--lnk-surface-base);
   border: 1px solid var(--lnk-border-subtle);
   border-radius: var(--lnk-radius-xl);

@@ -249,7 +249,8 @@ async function handlePublish() {
 </template>
 
 <style>
-.publish-dialog .el-dialog {
+/* Element Plus 把 class 透传到 .el-dialog 自身，须用复合选择器 */
+.publish-dialog.el-dialog {
   background: var(--lnk-surface-overlay);
   border: 1px solid rgb(var(--lnk-overlay-rgb) / 0.08);
 }
