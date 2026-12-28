@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""剧情七步创作链路 P2 · 审查修复变异自检（fix wave 1 的 M1–M9 + fix wave 2 的 W1–W4）。
+"""剧情七步创作链路 P2 · 审查修复变异自检（wave1 M1–M9 + wave2 W1–W4 + wave3 V1–V3）。
 
-纪律（简报 §5 / 波 2 §3）：
+纪律（简报 §5 / 波 2 §3 / 波 3 §3）：
   - 逐条把**生产代码**改回缺陷形态 ⇒ 目标用例必须变红；
   - 改完**回读校验**（确认变异真的落到磁盘上）；
   - 恢复原文件必须**逐字节还原**（sha256 比对）；
   - 挂 SIGTERM / SIGINT 处理器：被杀 ⇒ 立即还原所有已改文件 ⇒ 不留残留污染后续结论；
-  - 变异必须**精确命中**目标用例（`must_contain` 命中目标用例名），不是「红在别处」也算过。
+  - 变异必须**精确命中**目标用例：**首个** FAIL 的用例名必须 **==** 目标用例名
+    （波 3 W-N6：原先只做子串包含 ⇒ 无法自动守住「红在兄弟上」）。
 
 用法：
     python3 scripts/creation-chain-p2-fix-wave1-mutation.py            # 跑全部变异点
     python3 scripts/creation-chain-p2-fix-wave1-mutation.py M3 M4      # 只跑指定变异点
-    python3 scripts/creation-chain-p2-fix-wave1-mutation.py W1 W2 W3 W4 M6   # 波 2 的点 + 复跑 M6
+    python3 scripts/creation-chain-p2-fix-wave1-mutation.py V1 V2 V3 M6 W1 W2 W3   # 波 3 的点 + 复跑
 
 退出码 0 = 全部变异点都按预期转红且已逐字节还原；非 0 = 有变异点未转红 / 还原失败。
 """
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -115,9 +117,48 @@ def run(cmd: list[str], cwd: Path) -> tuple[int, str]:
     return proc.returncode, out
 
 
+# ── 波 3 · W-N6：解析 vitest 输出的**首个** FAIL 行 ⇒ 用例名（最后一段 ' > ' 之后）──
+FAIL_LINE_RE = re.compile(r"^\s*FAIL\s+\S+\s+>\s+(.+?)\s*$")
+
+
+def parse_first_failed_test(output: str) -> str | None:
+    """返回首个失败用例的**标题**（不含 describe 前缀）；解析不出返回 None。
+
+    ⚠️ 解析不可靠时返回 None ⇒ 调用方**如实说明**「本点未自动验证首个红点」，
+    只保留 `must_contain` 兜底（不得假称已守住「红在兄弟上」）。
+    """
+    for line in output.splitlines():
+        m = FAIL_LINE_RE.match(line)
+        if not m:
+            continue
+        title = m.group(1).split(" > ")[-1].strip()
+        if title:
+            return title
+    return None
+
+
 VITEST = str(SERVER / "node_modules/.bin/vitest")
 SHARED_VITEST = str(SHARED / "node_modules/.bin/vitest")
 WEB_VITEST = str(WEB / "node_modules/.bin/vitest")
+
+# 目标用例名（首个 FAIL 必须 == 它）
+T_F5_LEGAL = "needs_repair + 合法证据键 ⇒ 重入成功、autoRerunCount 归零、下一 tick 真的能再次 autoRerun S5"
+T_P2_START_FAILED = "start 返回 ok:false ⇒ repair delivery_execution_start_failed、tick 零调用、S7 不是 done"
+T_P2_UNAVAILABLE = "未注入 runner/execution ⇒ repair delivery_execution_unavailable，绝不 dispatch、零画布写入"
+T_P2_F2_NO_FILM = "F2：说明单缺「未出片」正向标记 ⇒ repair degrade_honesty_violation（禁词兜底抓不到）"
+T_P2_F3_DRIFT = "F3：S6 阶段行 artifactHash 是旧指纹 ⇒ repair delivery_plan_anchor_drift 且 runner.tick 零调用"
+T_P2_F4_ONE = "F4：只给 1 个产物（说明单）⇒ repair missing_review_report"
+T_P2_F9_PAID = "F9：渲染关 + 说明单声称「已出片」⇒ repair 且 paid.runGenerate 零调用（付费在全部校验之后）"
+T_P2_N2_SELF_CERT = "N2：说明单带「审片」二字 + 第二个无关产物 ⇒ repair missing_review_report（说明单不得自证）"
+T_P2_N3_RENDER_ON = "N3：渲染开时无说明单、只有成片节点 + 审片报告 ⇒ dispatch（不是 repair）"
+T_P2_N3_NEED_REVIEW = "N3：渲染开时仍要求审片报告（2 个成片节点均无审片标记 ⇒ repair missing_review_report）"
+T_P2_WN1_OFF = "W-N1：不误伤（渲染关：审片报告节点排在说明单之前、正文罗列三要素 ⇒ dispatch）"
+T_P2_WN1_ON = "W-N1：不误伤（渲染开：审片报告节点排在前面、正文罗列三要素 ⇒ dispatch）"
+T_SHARED_SELF_CERT = "N2 / W-N1：审片报告不得由说明单自证（说明单带审片标记 + 另一个无关产物 ⇒ missing_review_report）"
+T_SHARED_WN1_OFF = "W-N1：不误伤（渲染关：审片报告排在说明单之前、正文罗列三要素 ⇒ ok：true）"
+T_SHARED_WN1_ON = "W-N1：不误伤（渲染开：审片报告排在前面、正文罗列三要素 ⇒ ok：true）"
+T_SHARED_N3_TWO = "N3：渲染开时 2 个产物均无审片标记 ⇒ missing_review_report（审片报告必需这条判定本身可证伪）"
+T_WEB_F5 = "F5：needs_repair 时「确认执行回溯」带上合法证据键 impact_reconfirmed（running 态不带证据）"
 
 MUTATIONS: dict[str, dict] = {
     # M1：删掉 start/tick 的 !result?.ok 判定（恢复成丢弃返回值）
@@ -132,6 +173,7 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": "delivery_execution_start_failed",
+        "first_fail_test": T_P2_START_FAILED,
     },
     # M2：把 delivery_execution_unavailable 分支去掉（缺执行器也放行）
     "M2": {
@@ -149,6 +191,7 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": "delivery_execution_unavailable",
+        "first_fail_test": T_P2_UNAVAILABLE,
     },
     # M3：去掉无片标记正向断言（F2）
     "M3": {
@@ -166,6 +209,7 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": "degrade_honesty_violation",
+        "first_fail_test": T_P2_F2_NO_FILM,
     },
     # M4：去掉 deliveryPlanDigest 指纹比对（F3）
     "M4": {
@@ -183,16 +227,17 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": "delivery_plan_anchor_drift",
+        "first_fail_test": T_P2_F3_DRIFT,
     },
-    # M5：去掉「≥2 产物 / 审片标记」判定（F4）
+    # M5：去掉「≥2 产物 / 审片报告」判定（F4）
     "M5": {
-        "desc": "去掉「≥2 产物 / 审片标记」判定（F4）",
+        "desc": "去掉「≥2 产物 / 审片报告」判定（F4；波 3 口径：审片报告判定 = 配对判定）",
         "target": "F4 用例（1 产物 / 无审片标记）",
         "files": [(CONTRACT, [
             (
                 "export function checkRequiredProducts(contents: string[]): DegradeDeliveryVerdict {\n"
                 "\tif (contents.length < 2) return { ok: false, reason: 'missing_review_report' }\n"
-                "\tif (!hasReviewReport(contents, findReceiptIndex(contents))) {\n"
+                "\tif (reviewIndexes(contents).length === 0) {\n"
                 "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
                 "\t}\n",
                 "export function checkRequiredProducts(contents: string[]): DegradeDeliveryVerdict {\n",
@@ -200,18 +245,21 @@ MUTATIONS: dict[str, dict] = {
             (
                 "export function checkDegradeDelivery(contents: string[]): DegradeDeliveryVerdict {\n"
                 "\tif (contents.length < 2) return { ok: false, reason: 'missing_review_report' }\n"
-                "\tconst receiptIndex = findReceiptIndex(contents)\n"
-                "\tif (receiptIndex < 0) return { ok: false, reason: 'degrade_honesty_violation' }\n"
-                "\tif (!hasReviewReport(contents, receiptIndex)) return { ok: false, reason: 'missing_review_report' }\n",
+                "\tconst receipts = receiptIndexes(contents)\n"
+                "\tif (receipts.length === 0) return { ok: false, reason: 'degrade_honesty_violation' }\n"
+                "\tif (!hasDistinctReviewAndReceipt(reviewIndexes(contents), receipts)) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
                 "export function checkDegradeDelivery(contents: string[]): DegradeDeliveryVerdict {\n"
-                "\tconst receiptIndex = findReceiptIndex(contents)\n"
-                "\tif (receiptIndex < 0) return { ok: false, reason: 'degrade_honesty_violation' }\n",
+                "\tconst receipts = receiptIndexes(contents)\n"
+                "\tif (receipts.length === 0) return { ok: false, reason: 'degrade_honesty_violation' }\n",
             ),
         ])],
         "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts"],
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": "missing_review_report",
+        "first_fail_test": T_P2_F4_ONE,
     },
     # M6：把 needs_repair 放行条件改回只允许 awaiting_user（F5）
     "M6": {
@@ -227,6 +275,7 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": ["合法证据键", "chain_state_needs_repair_requires_evidence"],
+        "first_fail_test": T_F5_LEGAL,
     },
     # M7：去掉重入时的 autoRerunCount 重置（F5）
     "M7": {
@@ -244,6 +293,7 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": ["合法证据键", "autoRerunCount"],
+        "first_fail_test": T_F5_LEGAL,
     },
     # M8：门禁禁词判定改回字面 includes（F6）
     "M8": {
@@ -259,6 +309,8 @@ MUTATIONS: dict[str, dict] = {
         "cwd": ROOT,
         "expect": "fail",
         "must_contain": "注入",
+        # 非 vitest 目标（门禁脚本自带自检）⇒ 不做「首个 FAIL」判定
+        "no_first_fail_check": True,
     },
     # M9（额外）：把 paid.runGenerate 提前到校验之前（F9）
     "M9": {
@@ -278,38 +330,44 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": ["F9：渲染关 + 说明单声称", "runGenerate"],
+        "first_fail_test": T_P2_F9_PAID,
     },
     # ===== 修复波 2 =====
-    # W1：把 shared 的「审片报告必须与说明单不同」判定去掉（退回 contents.some）
+    # W1：把「审片报告 ≠ 说明单」按**下标耦合**实现（波 2 形态；波 3 改造后重锚到渲染开分支）
     "W1": {
-        "desc": "把 shared 的「审片报告必须与说明单不同」判定去掉（退回 `contents.some`）",
-        "target": "N2 的 shared 用例 + server 用例（missing_review_report）",
+        "desc": "把渲染开的「审片报告 ≠ 说明单」判定按**下标耦合**实现（波 2 形态 ⇒ 重引入顺序依赖）",
+        "target": "W-N1 的渲染开「审片报告排在前面 ⇒ ok」用例（shared + server）",
         "files": [(CONTRACT, [
             (
-                "function hasReviewReport(contents: string[], excludeIndex: number): boolean {\n"
-                "\treturn contents.some((c, i) =>\n"
-                "\t\ti !== excludeIndex && DEGRADE_REVIEW_REPORT_MARKERS.some((k) => mdIncludesIgnoreCase(c, k)))\n"
-                "}",
-                "function hasReviewReport(contents: string[], excludeIndex: number): boolean {\n"
-                "\tvoid excludeIndex\n"
-                "\treturn contents.some((c) => DEGRADE_REVIEW_REPORT_MARKERS.some((k) => mdIncludesIgnoreCase(c, k)))\n"
-                "}",
+                "export function checkRequiredProducts(contents: string[]): DegradeDeliveryVerdict {\n"
+                "\tif (contents.length < 2) return { ok: false, reason: 'missing_review_report' }\n"
+                "\tif (reviewIndexes(contents).length === 0) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
+                "export function checkRequiredProducts(contents: string[]): DegradeDeliveryVerdict {\n"
+                "\tif (contents.length < 2) return { ok: false, reason: 'missing_review_report' }\n"
+                "\tconst receiptIndex = contents.findIndex((c) => DEGRADE_DELIVERABLE_ELEMENTS.every((k) => mdIncludes(c, k)))\n"
+                "\tif (!contents.some((c, i) => i !== receiptIndex && DEGRADE_REVIEW_REPORT_MARKERS.some((k) => mdIncludesIgnoreCase(c, k)))) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
             ),
         ])],
         "cmds": [
             {
-                "cmd": [SHARED_VITEST, "run", "src/degradeDeliveryContract.test.ts"],
+                "cmd": [SHARED_VITEST, "run", "src/degradeDeliveryContract.test.ts", "-t", "W-N1：不误伤（渲染开"],
                 "cwd": SHARED,
-                "must_contain": ["审片报告不得由说明单自证", "missing_review_report"],
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_SHARED_WN1_ON,
             },
             {
-                "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts"],
+                "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts", "-t", "W-N1：不误伤（渲染开"],
                 "cwd": SERVER,
-                "must_contain": ["说明单带「审片」二字", "missing_review_report"],
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_P2_WN1_ON,
             },
         ],
         "expect": "fail",
-        "must_contain": ["missing_review_report", "说明单不得自证"],
+        "must_contain": ["missing_review_report"],
     },
     # W2：渲染开时又要求三要素说明单（把 N3 的分段核验合回单一严格口径）
     "W2": {
@@ -317,16 +375,17 @@ MUTATIONS: dict[str, dict] = {
         "target": "N3 的渲染开用例（渲染开 + 无说明单 ⇒ 必须 ok，改回后必须 repair）",
         "files": [(SERVICE, [
             (
-                "\t\t\t\t\tconst verdict = isVideoTimelineRenderEnabled()\n"
-                "\t\t\t\t\t\t? checkRequiredProducts(contents)\n"
-                "\t\t\t\t\t\t: checkDegradeDelivery(contents)\n",
-                "\t\t\t\t\tconst verdict = checkDegradeDelivery(contents)\n",
+                "\t\t\t\t\t\tconst verdict = isVideoTimelineRenderEnabled()\n"
+                "\t\t\t\t\t\t\t? checkRequiredProducts(contents)\n"
+                "\t\t\t\t\t\t\t: checkDegradeDelivery(contents)\n",
+                "\t\t\t\t\t\tconst verdict = checkDegradeDelivery(contents)\n",
             ),
         ])],
         "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts"],
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": ["渲染开时无说明单", "degrade_honesty_violation"],
+        "first_fail_test": T_P2_N3_RENDER_ON,
     },
     # W3：把 F5 的「合法证据重入」那条断言改坏（autoRerunCount 期望值改回上界 3）
     "W3": {
@@ -342,6 +401,7 @@ MUTATIONS: dict[str, dict] = {
         "cwd": SERVER,
         "expect": "fail",
         "must_contain": ["合法证据键", "to be 3"],
+        "first_fail_test": T_F5_LEGAL,
     },
     # W4（波 2 附加）：web 组件不再给 needs_repair 态带重入证据
     "W4": {
@@ -357,6 +417,103 @@ MUTATIONS: dict[str, dict] = {
         "cwd": WEB,
         "expect": "fail",
         "must_contain": ["needs_repair 时「确认执行回溯」带上合法证据键", "impact_reconfirmed"],
+        "first_fail_test": T_WEB_F5,
+    },
+    # ===== 修复波 3 =====
+    # V1：把配对判定退回「排除首个下标」（波 2 形态 ⇒ 顺序依赖回归）
+    "V1": {
+        "desc": "把配对判定退回「排除首个三要素下标」（波 2 形态 ⇒ 重引入顺序依赖误伤）",
+        "target": "W-N1 的「审片报告排在说明单之前的合法交付 ⇒ ok」用例（shared + server）",
+        "files": [(CONTRACT, [
+            (
+                "\tconst receipts = receiptIndexes(contents)\n"
+                "\tif (receipts.length === 0) return { ok: false, reason: 'degrade_honesty_violation' }\n"
+                "\tif (!hasDistinctReviewAndReceipt(reviewIndexes(contents), receipts)) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
+                "\tconst receiptIndex = contents.findIndex((c) => DEGRADE_DELIVERABLE_ELEMENTS.every((k) => mdIncludes(c, k)))\n"
+                "\tif (receiptIndex < 0) return { ok: false, reason: 'degrade_honesty_violation' }\n"
+                "\tif (!contents.some((c, i) => i !== receiptIndex && DEGRADE_REVIEW_REPORT_MARKERS.some((k) => mdIncludesIgnoreCase(c, k)))) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
+            ),
+        ])],
+        "cmds": [
+            {
+                "cmd": [SHARED_VITEST, "run", "src/degradeDeliveryContract.test.ts", "-t", "W-N1：不误伤（渲染关"],
+                "cwd": SHARED,
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_SHARED_WN1_OFF,
+            },
+            {
+                "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts", "-t", "W-N1：不误伤（渲染关"],
+                "cwd": SERVER,
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_P2_WN1_OFF,
+            },
+        ],
+        "expect": "fail",
+        "must_contain": ["missing_review_report"],
+    },
+    # V2：把配对判定退回 contents.some（自证放行）
+    "V2": {
+        "desc": "把配对判定退回 `contents.some`（说明单自证审片报告被放行）",
+        "target": "W-N1 的「自证仍被拦」用例（shared + server）",
+        "files": [(CONTRACT, [
+            (
+                "\tif (!hasDistinctReviewAndReceipt(reviewIndexes(contents), receipts)) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
+                "\tif (!contents.some((c) => DEGRADE_REVIEW_REPORT_MARKERS.some((k) => mdIncludesIgnoreCase(c, k)))) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
+            ),
+        ])],
+        "cmds": [
+            {
+                "cmd": [SHARED_VITEST, "run", "src/degradeDeliveryContract.test.ts", "-t", "审片报告不得由说明单自证"],
+                "cwd": SHARED,
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_SHARED_SELF_CERT,
+            },
+            {
+                "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts", "-t", "说明单带「审片」二字"],
+                "cwd": SERVER,
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_P2_N2_SELF_CERT,
+            },
+        ],
+        "expect": "fail",
+        "must_contain": ["missing_review_report"],
+    },
+    # V3：渲染开时不再要求审片报告（删掉 R 为空的判定）
+    "V3": {
+        "desc": "渲染开时不再要求审片报告（删掉「R 为空 ⇒ missing_review_report」判定）",
+        "target": "W-N2 修好的 server 用例（2 产物均无审片标记 ⇒ 必须 repair）",
+        "files": [(CONTRACT, [
+            (
+                "\tif (reviewIndexes(contents).length === 0) {\n"
+                "\t\treturn { ok: false, reason: 'missing_review_report' }\n"
+                "\t}\n",
+                "",
+            ),
+        ])],
+        "cmds": [
+            {
+                "cmd": [SHARED_VITEST, "run", "src/degradeDeliveryContract.test.ts", "-t", "N3：渲染开时 2 个产物均无审片标记"],
+                "cwd": SHARED,
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_SHARED_N3_TWO,
+            },
+            {
+                "cmd": [VITEST, "run", "src/agent/creation-chain.p2.test.ts", "-t", "N3：渲染开时仍要求审片报告"],
+                "cwd": SERVER,
+                "must_contain": ["missing_review_report"],
+                "first_fail_test": T_P2_N3_NEED_REVIEW,
+            },
+        ],
+        "expect": "fail",
+        "must_contain": ["missing_review_report"],
     },
 }
 
@@ -365,6 +522,7 @@ def run_mutation(key: str) -> bool:
     spec = MUTATIONS[key]
     print(f"\n===== {key}: {spec['desc']} =====")
     digests: dict[Path, str] = {}
+    precision_ok = True
     try:
         for path, edits in spec["files"]:
             digests[path] = backup(path)
@@ -383,9 +541,23 @@ def run_mutation(key: str) -> bool:
             job_markers = job.get("must_contain")
             if job_markers:
                 hit = all(marker in job_out for marker in job_markers)
-                print(f"[mutation] {key} 子命令 {' '.join(job['cmd'][-1:])} 退出码 {code}；命中 {job_markers}：{hit}")
+                print(f"[mutation] {key} 子命令 {' '.join(job['cmd'][-2:])} 退出码 {code}；命中 {job_markers}：{hit}")
                 if not hit:
                     print(job_out[-3000:])
+                    precision_ok = False
+            # 波 3 · W-N6：首个 FAIL 必须 == 目标用例名（否则「红在兄弟上」也能过关）
+            expected_first = job.get("first_fail_test") or spec.get("first_fail_test")
+            if expected_first and not (job.get("no_first_fail_check") or spec.get("no_first_fail_check")):
+                first = parse_first_failed_test(out)
+                if first is None:
+                    precision_ok = False
+                    print(f"[mutation] {key} ⚠️ 未能解析出首个 FAIL 用例名 ⇒ 本点**未**自动验证「首个红点」，"
+                          f"仅靠 must_contain 兜底（台架仍不能自动排除红在兄弟上）")
+                elif first != expected_first:
+                    precision_ok = False
+                    print(f"[mutation] {key} ❌ 首个 FAIL 用例名 != 目标：\n    实际: {first}\n    目标: {expected_first}")
+                else:
+                    print(f"[mutation] {key} ✅ 首个 FAIL 精确命中目标用例：{first}")
     finally:
         for path, digest in digests.items():
             restore(path, digest)
@@ -401,7 +573,7 @@ def run_mutation(key: str) -> bool:
     tail = [line for line in out.splitlines() if "FAIL" in line or "×" in line or "变异自检失败" in line]
     for line in tail[:12]:
         print("    " + line)
-    return hit
+    return hit and precision_ok
 
 
 def main() -> int:
@@ -416,7 +588,7 @@ def main() -> int:
     if failed:
         print(f"\n[mutation] 失败变异点：{', '.join(failed)}")
         return 1
-    print(f"\n[mutation] 全部 {len(keys)} 个变异点均按预期转红，且生产代码已逐字节还原。")
+    print(f"\n[mutation] 全部 {len(keys)} 个变异点均按预期转红、首个红点精确命中，且生产代码已逐字节还原。")
     return 0
 
 

@@ -55,8 +55,15 @@ export const RECEIPT_MARKDOWN_NO_FILM = '逐镜素材 + timeline 草稿 + 说明
 export const RECEIPT_SELF_CERTIFIED = '逐镜素材 + timeline 草稿 + 说明单；本批次待审片；未出片。'
 /** N2：第二个无关产物（无审片标记 / 无禁词 / 有无片标记）。 */
 export const UNRELATED_PRODUCT = '逐镜素材补充说明：素材齐备；未出片。'
+/**
+ * W-N1：审片报告正文**罗列三要素**（真实审片报告完全可能这么写），
+ * 且它排在说明单**之前** ⇒ 波 2 的「排除首个三要素下标」会误伤（合法交付被判 repair）。
+ */
+export const REVIEW_LISTING_ELEMENTS = '审片报告：已核对逐镜素材 + timeline 草稿 + 说明单；未出片。'
 /** N3：渲染开时的成片节点（无说明单、无三要素）。 */
 export const FILM_NODE = '成片节点：drama-s01.mp4（720p / mp4）。'
+/** N3：渲染开时的第二个成片节点（同样不含审片标记）。 */
+export const FILM_NODE_2 = '成片节点：drama-s02.mp4（720p / mp4）。'
 /** N3：渲染开时的审片报告。 */
 export const FILM_REVIEW = '审片报告：镜头表与成片一致，通过。'
 
@@ -443,7 +450,7 @@ describe('N2 / N3 · 审片报告自证与渲染开关口径', () => {
 		expect(s.stages.find((x) => x.stageId === 'S7')!.artifactNodeIds).toBe(JSON.stringify(['node-S7', 'node-qc']))
 	})
 
-	it('N3：渲染开时仍要求审片报告（只有成片节点 ⇒ repair missing_review_report）', async () => {
+	it('N3：渲染开时仍要求审片报告（2 个成片节点均无审片标记 ⇒ repair missing_review_report）', async () => {
 		process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
 		const s = makeState('S7')
 		withS6Plan(s)
@@ -452,10 +459,21 @@ describe('N2 / N3 · 审片报告自证与渲染开关口径', () => {
 		const start = vi.fn(async () => ({ ok: true }))
 		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
 		await svc.confirmHardStage('chain-1', plan, 'S7')
-		svc.setStageDirective('chain-1', 'S7', { nodes: [{ nodeId: 'node-S7', content: FILM_NODE }] })
+		// ⚠️ 必须给 **2 个**产物（都不含审片标记）：只给 1 个会先命中「产物数 < 2」短路 ⇒
+		//    断言落不到「审片报告必需」这条判定上（波 2 复审 W-N2：原用例恒真于短路）。
+		svc.setStageDirective('chain-1', 'S7', {
+			nodes: [
+				{ nodeId: 'node-S7', content: FILM_NODE },
+				{ nodeId: 'node-S7-2', content: FILM_NODE_2 },
+			],
+		})
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'missing_review_report' })
+		// 交付执行零调用（连 start 都不能发生）
+		expect(start).not.toHaveBeenCalled()
 		expect(tick).not.toHaveBeenCalled()
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S7')).toBeUndefined()
 	})
 
 	it('N3：渲染开时不套用降级文案口径（成片节点含「已渲染成片」且无「未出片」标记 ⇒ 仍 dispatch）', async () => {
@@ -469,5 +487,47 @@ describe('N2 / N3 · 审片报告自证与渲染开关口径', () => {
 		await svc.confirmHardStage('chain-1', plan, 'S7')
 		injectS7(svc, '成片节点：drama-s01.mp4（720p / mp4），已渲染成片。', FILM_REVIEW)
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+	})
+
+	it('W-N1：不误伤（渲染关：审片报告节点排在说明单之前、正文罗列三要素 ⇒ dispatch）', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		// ⚠️ 审片报告排在**前面**，且正文罗列了三要素（真实审片报告完全可能这么写）。
+		//    波 2 的「排除首个三要素下标」会把审片报告当成说明单 ⇒ 合法交付被判 repair（W-N1 回归）。
+		svc.setStageDirective('chain-1', 'S7', {
+			nodes: [
+				{ nodeId: 'node-qc', content: REVIEW_LISTING_ELEMENTS },
+				{ nodeId: 'node-S7', content: DEGRADE_RECEIPT },
+			],
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).toBe('done')
+		expect(s.canvas.nodes.find((n) => n.id === 'node-qc')!.data.content).toBe(REVIEW_LISTING_ELEMENTS)
+	})
+
+	it('W-N1：不误伤（渲染开：审片报告节点排在前面、正文罗列三要素 ⇒ dispatch）', async () => {
+		process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		svc.setStageDirective('chain-1', 'S7', {
+			nodes: [
+				{ nodeId: 'node-qc', content: REVIEW_LISTING_ELEMENTS },
+				{ nodeId: 'node-S7', content: FILM_NODE },
+			],
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).toBe('done')
 	})
 })

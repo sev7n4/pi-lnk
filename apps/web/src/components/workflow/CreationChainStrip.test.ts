@@ -148,10 +148,14 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(COMPONENT).toContain('CHAIN_REENTRY_PRECONDITIONS')
     // ⚠️ 不断言「文件里出现过某个字符串」（恒真）；只断言该表达式落在 confirmImpact 函数体内，
     //    且该函数体同时出现 needs_repair 与 awaiting_user 两个取证据的状态。
-    const fn = COMPONENT.slice(
-      COMPONENT.indexOf('async function confirmImpact'),
-      COMPONENT.indexOf('async function confirmHardGate'),
-    )
+    // ⚠️ W-N5：**先断言两个切片标记都找得到**——`indexOf` 找不到时返回 -1，
+    //    `slice(start, -1)` 仍会切出一大段 ⇒ 「length > 50」护栏会失效（防空转名不副实）。
+    const start = COMPONENT.indexOf('async function confirmImpact')
+    const end = COMPONENT.indexOf('async function confirmHardGate')
+    expect(start, '必须找得到 confirmImpact 函数起点').toBeGreaterThanOrEqual(0)
+    expect(end, '必须找得到 confirmHardGate 函数（切片终点标记）').toBeGreaterThanOrEqual(0)
+    expect(end, '切片终点必须落在起点之后').toBeGreaterThan(start)
+    const fn = COMPONENT.slice(start, end)
     expect(fn.length, '必须扫到 confirmImpact 函数体（防正则空转假绿）').toBeGreaterThan(50)
     expect(fn).toContain('needs_repair')
     expect(fn).toContain('awaiting_user')
