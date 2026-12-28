@@ -10,6 +10,7 @@ import {
 	compileChainPlan,
 	decideChainStep,
 	deliveryPlanDigest,
+	discoverStageArtifacts,
 	isVideoTimelineRenderEnabled,
 	resolveVideoModelCapabilities,
 	stageArtifactNodeIds,
@@ -53,6 +54,18 @@ export interface ChainStoryboardDirective {
 	/** 真实资产/基准卡画布节点 id 全集 */
 	assetNodeIds: string[]
 	/** 分组键（V01）/ 裸镜键（S03）→ 真实资产节点 id */
+	nodeBindings?: Record<string, string>
+}
+
+/**
+ * S5 机检输入元数据（`node.data.storyboard` 落库形态）——**directive 注入**与
+ * **画布回读**两条来源同形 ⇒ 机检判定只有一份口径（`verifyStoryboardMachineCheck`）。
+ */
+export interface ChainStoryboardMeta {
+	table?: string
+	modelKey?: string
+	gatewayModelId?: string
+	assetNodeIds?: string[]
 	nodeBindings?: Record<string, string>
 }
 
@@ -378,7 +391,10 @@ export class CreationChainService {
 				? [{ nodeId: directive.nodeId, content: directive.content ?? '' }]
 				: []
 		if (!targets.length) {
-			return this.markRepair(chainId, stageId, 'missing_stage_directive')
+			// P3-M3（D5 / D11 / D14）：**没有进程内 directive** ⇒ 走画布发现路径。
+			// ⚠️ 发现路径**只核验、不代写**：零画布 op（build 返回 null ⇒ skipped_no_ops）。
+			//    既有 directive 路径**完全保留**（上方分支不动 ⇒ P0–P2 回归红线）。
+			return this.executeDiscoveredStage(chainId, sessionId, plan, facts, decision)
 		}
 		// S4 冻结唯一 producer 守卫：未冻结不得写定稿正文（AC-3 / AC-11）。
 		if (stageId === plan.gates.hardFreeze) {
@@ -403,32 +419,18 @@ export class CreationChainService {
 				} as unknown as Pick<PrismaService, '$transaction'>
 				let compiledPlan: DeliveryPlan | undefined
 				const outcome = await transactGovernedCanvasOps(scoped, sessionId, (canvas) => {
-					// S5 镜头表机检（AC-4）：**无条件**执行——机检输入缺失即 repair，
-					// 绝不允许「只给正文就标 done」绕过 validateStoryboardTable。
-					if (stageId === 'S5') {
-						const sb = directive?.storyboard
-						if (!sb?.modelKey) throw new ChainDirectiveError('storyboard_input_missing')
-						const table = targets[0]?.content ?? ''
-						if (!table.trim()) throw new ChainDirectiveError('storyboard_table_missing')
-						const { maxDuration } = resolveVideoModelCapabilities(sb.modelKey, sb.gatewayModelId)
-						if (!validateStoryboardTable(table, { maxDuration }).ok) {
-							throw new ChainDirectiveError('storyboard_table_invalid')
-						}
-						if (sb.table && sb.table.trim() !== table.trim()) {
-							throw new ChainDirectiveError('storyboard_table_drift')
-						}
-						const assetIds = new Set(sb.assetNodeIds ?? [])
-						if (!assetIds.size) throw new ChainDirectiveError('storyboard_asset_anchor_missing')
-						for (const id of assetIds) {
-							const node = canvas.nodes.find((n) => n.id === id)
-							if (!node || (node.type !== 'image' && node.type !== 'text')) {
-								throw new ChainDirectiveError('storyboard_asset_anchor_missing')
-							}
-						}
-						for (const bound of Object.values(sb.nodeBindings ?? {})) {
-							if (!assetIds.has(bound)) throw new ChainDirectiveError('storyboard_asset_anchor_missing')
-						}
-					}
+				// S5 镜头表机检（AC-4）：**无条件**执行——机检输入缺失即 repair，
+				// 绝不允许「只给正文就标 done」绕过 validateStoryboardTable。
+				// ⚠️ 与 P3-M3 的**画布发现路径共用同一口径**（`verifyStoryboardMachineCheck`）
+				//    ⇒ 两条路径的判定绝不各写一份（禁双真值）。
+				if (stageId === 'S5') {
+					const reason = this.verifyStoryboardMachineCheck(
+						canvas,
+						targets[0]?.content ?? '',
+						directive?.storyboard,
+					)
+					if (reason) throw new ChainDirectiveError(reason)
+				}
 					// S6 确定性编译（AC-5）：只读 S5 真实落库镜头表 + 真实画布资产节点，
 					// 任何 directive 自报 deliveryPlan 必须与重算 digest 相等。
 					if (stageId === 'S6' && (directive?.compilePlan || directive?.deliveryPlan)) {
@@ -439,9 +441,7 @@ export class CreationChainService {
 						// 机检输入随 S5 产物落库（data.storyboard）⇒ 跨进程重启后仍可恢复，
 						// 绝不依赖内存里的 directive（进程重启即失 ⇒ 必 repair）。
 						const s5Meta = s5NodeId
-							? canvas.nodes.find((n) => n.id === s5NodeId)?.data?.storyboard as
-								| { table?: string; modelKey?: string; gatewayModelId?: string; assetNodeIds?: string[]; nodeBindings?: Record<string, string> }
-								| undefined
+							? canvas.nodes.find((n) => n.id === s5NodeId)?.data?.storyboard as ChainStoryboardMeta | undefined
 							: undefined
 						if (!cp || !s5Meta?.modelKey || !s5Table) {
 							throw new ChainDirectiveError('missing_s5_storyboard_anchor')
@@ -672,6 +672,194 @@ export class CreationChainService {
 			}
 		}
 		return decision
+	}
+
+	/**
+	 * P3-M3 画布发现路径（spec D5 / D11 / D14；plan C12–C16）：
+	 *
+	 * ⭐ 存在理由：生产上阶段产物由**用户在真实对话里产出到画布上** ⇒ 服务端拿不到
+	 * 「进程内 directive」（进程一重启就丢 ⇒ 链建起来即坏：永远撞 `missing_stage_directive`）。
+	 *
+	 * 硬性纪律：
+	 * - **只核验、不代写**：本路径**零画布 op**（发现到的节点正文一字不改）⇒
+	 *   `session.canvasData` 完全不写（`transactGovernedCanvasOps` 的 build 返回 `null`
+	 *   ⇒ outcome = `skipped_no_ops`）⇒ 治理门禁白名单零新增。
+	 * - **画布快照走既有治理通道**（`transactGovernedCanvasOps` 的 build 回调拿快照）
+	 *   ⇒ 不新造「只读旁路」（改服务端画布读 ⇒ 必须走治理合规通道）。
+	 * - **发现不是重跑** ⇒ 绝不推进 `autoRerunCount`。
+	 * - **旧形态 fail-closed**（D14）：发现到 `EP(\d{2}) <集标题> · <剧名>` ⇒
+	 *   `stage_artifact_legacy_ep_title`（**不得**静默当 S3/S4：旧形态只有一层分集节点 ⇒
+	 *   结构上也分不出 S3/S4 ⇒ 误分类会把「剧本」当「梗概」⇒ S4 冻结锚到梗概节点）。
+	 * - **集数 SSOT = `Story.episodeCount` 既有列**（禁模型自报 / 禁 directive 自报 / 禁造数）。
+	 * - **S4 是硬门**：冻结未批准 ⇒ 发现路径**不得**把 S4 标 done（沿用 `script_freeze_required` 交回语义）。
+	 */
+	private async executeDiscoveredStage(
+		chainId: string,
+		sessionId: string,
+		plan: ChainPlan,
+		facts: ChainExecutionFacts,
+		decision: Extract<ReturnType<typeof decideChainStep>, { kind: 'dispatch' | 'autoRerun' }>,
+	): Promise<ReturnType<typeof decideChainStep>> {
+		const stageId = decision.stageId
+		// ① 硬门优先（S4 冻结）：冻结未批准 ⇒ 绝不把 S4 标 done（发现路径不得绕过冻结校验）。
+		if (stageId === plan.gates.hardFreeze) {
+			const stageFact = facts.stages.find((s) => s.stageId === stageId)
+			if (!facts.pendingScriptFreezeApproved && !stageFact?.confirmed) {
+				await this.updateChainState(chainId, 'awaiting_user', stageId)
+				await this.updateStageDetail(chainId, stageId, 'script_freeze_required')
+				return { kind: 'handoff', stageId, reason: 'script_freeze_required' }
+			}
+		}
+		// ② 画布快照（**零写**：build 返回 null ⇒ skipped_no_ops ⇒ canvasData 完全不写）。
+		const canvas = await this.readCanvasSnapshot(sessionId)
+		if (!canvas) return this.markRepair(chainId, stageId, 'missing_stage_directive')
+		// ③ 纯发现（shared）：产物锚点与正文**只来自画布真实节点**。
+		const discovery = discoverStageArtifacts(canvas, stageId)
+		// S1 / S6 / S7 不需发现 ⇒ 沿用既有「无指令」语义（回归红线）。
+		if (discovery.outcome === 'not_discoverable') {
+			return this.markRepair(chainId, stageId, 'missing_stage_directive')
+		}
+		if (discovery.legacyEpisodeTitles.length) {
+			return this.markRepair(chainId, stageId, 'stage_artifact_legacy_ep_title')
+		}
+		if (discovery.missingStoryboard) {
+			return this.markRepair(chainId, stageId, 'missing_storyboard_anchor')
+		}
+		if (!discovery.found.length) {
+			return this.markRepair(chainId, stageId, 'missing_stage_directive')
+		}
+		// ④ 集数核验（S3 / S4）：SSOT = `Story.episodeCount`（既有列，零迁移）。
+		//    `episodeCount <= 1` ⇒ **不核验**（Prisma default 1 不得造成假红）。
+		if (stageId === 'S3' || stageId === 'S4') {
+			const episodeCount = await this.readEpisodeCount(chainId, sessionId)
+			if (episodeCount > 1 && discovery.found.length !== episodeCount) {
+				return this.markRepair(chainId, stageId, 'episode_count_mismatch')
+			}
+		}
+		// ⑤ S5 机检输入**从画布回读**（`data.storyboard`，P1 落库元数据）⇒ 无需 directive 注入。
+		if (stageId === 'S5') {
+			try {
+				const nodeId = discovery.found[0]!.nodeId
+				const meta = canvas.nodes.find((n) => n.id === nodeId)?.data?.storyboard as ChainStoryboardMeta | undefined
+				const reason = this.verifyStoryboardMachineCheck(canvas, discovery.found[0]!.content, meta)
+				if (reason) return this.markRepair(chainId, stageId, reason)
+			} catch (err) {
+				return this.markRepair(chainId, stageId, err instanceof ChainDirectiveError ? err.reason : 'stage_execution_failed')
+			}
+		}
+		// ⑥ 核验路径：只更新**阶段事实**（锚点 + hash + done）⇒ 零画布 op、零节点正文改写。
+		try {
+			await this.runInTransaction(async (tx) => {
+				const contents = discovery.found.map((f) => ({ nodeId: f.nodeId, content: f.content }))
+				const nodeIds = contents.map((c) => c.nodeId)
+				// ⭐ hash 口径与既有 directive 路径**逐字一致**（多节点按 nodeId 排序做确定性摘要）
+				//    ⇒ 否则 S3 / S4 多节点阶段的 hash 与写路径不一致 ⇒ `anchorViolation` 误判。
+				const artifactHash = contents.length === 1
+					? this.computeArtifactHash(contents[0]!.content)
+					: this.computeArtifactHash(JSON.stringify(
+						[...contents].sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+							.map((c) => [c.nodeId, c.content]),
+					))
+				const singleNodeId = nodeIds.length === 1 ? nodeIds[0]! : null
+				const multiNodeIds = nodeIds.length > 1 ? JSON.stringify(nodeIds) : null
+				await tx.creationChainStage.upsert({
+					where: { chainId_stageId: { chainId, stageId } },
+					create: {
+						chainId,
+						stageId,
+						status: 'done',
+						artifactNodeId: singleNodeId,
+						artifactNodeIds: multiNodeIds,
+						artifactHash,
+						confirmed: true,
+						// 发现**不是重跑** ⇒ 计数从 0 起，绝不继承「重跑」语义。
+						autoRerunCount: 0,
+						staleFromStage: null,
+						detail: null,
+					},
+					update: {
+						status: 'done',
+						artifactNodeId: singleNodeId,
+						artifactNodeIds: multiNodeIds,
+						artifactHash,
+						confirmed: true,
+						// ⚠️ **不**推进 autoRerunCount（发现不是重跑）⇒ update 里刻意不出现该字段。
+						staleFromStage: null,
+						detail: null,
+					},
+				})
+				const idx = CHAIN_STAGE_IDS.indexOf(stageId)
+				await tx.creationChain.update({
+					where: { id: chainId },
+					data: { state: 'running', currentStage: CHAIN_STAGE_IDS[idx + 1] ?? stageId },
+				})
+			})
+		} catch (err) {
+			const reason = err instanceof ChainDirectiveError ? err.reason : 'stage_execution_failed'
+			return this.markRepair(chainId, stageId, reason)
+		}
+		return decision
+	}
+
+	/**
+	 * 画布快照（**零写**读取）：走既有治理通道 `transactGovernedCanvasOps`，
+	 * `build` 回调取快照后**返回 null** ⇒ outcome = `skipped_no_ops` ⇒ `session.canvasData` 完全不写。
+	 * ⛔ 不新造绕过治理通道的画布读取函数（改服务端画布面 ⇒ 必须走合规通道）。
+	 * ⚠️ stagedActions 在场时通道直接退让（`skipped_staged`）⇒ 拿不到快照 ⇒ fail-closed（按「无产物」处理）。
+	 */
+	private async readCanvasSnapshot(sessionId: string): Promise<CanvasData | undefined> {
+		let snapshot: CanvasData | undefined
+		const outcome = await transactGovernedCanvasOps(
+			this.prisma,
+			sessionId,
+			(canvas) => {
+				snapshot = canvas
+				return null
+			},
+			{ onStaged: 'skip' },
+		)
+		return outcome.outcome === 'skipped_no_ops' ? snapshot : undefined
+	}
+
+	/**
+	 * 计划集数 SSOT = `Story.episodeCount`（**既有列**，零迁移、零新字段）。
+	 * ⛔ 禁造数：不得从模型自报 / directive / 计划里取集数（`ChainPlan` 内**不存在** `episodeCount` 键）。
+	 * 取不到 Story 行 ⇒ 视为「未知」（0）⇒ 不做集数核验（不判假红）。
+	 */
+	private async readEpisodeCount(chainId: string, sessionId: string): Promise<number> {
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		const story = chain?.storyId
+			? (await this.prisma.story?.findUnique?.({ where: { id: chain.storyId } }))
+				?? (await this.prisma.story?.findFirst?.({ where: { sessionId } }))
+			: await this.prisma.story?.findFirst?.({ where: { sessionId } })
+		const raw = (story as { episodeCount?: number } | null | undefined)?.episodeCount
+		return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0
+	}
+
+	/**
+	 * S5 镜头表机检（**唯一口径**）：directive 注入路径与画布发现路径共用。
+	 * 返回失败原因；`undefined` = 通过。
+	 */
+	private verifyStoryboardMachineCheck(
+		canvas: CanvasData,
+		table: string,
+		sb: ChainStoryboardMeta | undefined,
+	): string | undefined {
+		if (!sb?.modelKey) return 'storyboard_input_missing'
+		if (!table.trim()) return 'storyboard_table_missing'
+		const { maxDuration } = resolveVideoModelCapabilities(sb.modelKey, sb.gatewayModelId)
+		if (!validateStoryboardTable(table, { maxDuration }).ok) return 'storyboard_table_invalid'
+		if (sb.table && sb.table.trim() !== table.trim()) return 'storyboard_table_drift'
+		const assetIds = new Set(sb.assetNodeIds ?? [])
+		if (!assetIds.size) return 'storyboard_asset_anchor_missing'
+		for (const id of assetIds) {
+			const node = canvas.nodes.find((n) => n.id === id)
+			if (!node || (node.type !== 'image' && node.type !== 'text')) return 'storyboard_asset_anchor_missing'
+		}
+		for (const bound of Object.values(sb.nodeBindings ?? {})) {
+			if (!assetIds.has(bound)) return 'storyboard_asset_anchor_missing'
+		}
+		return undefined
 	}
 
 	/** 单产物 `nodeId`/`content` 便捷字段与多产物 `nodes` 全集统一归一。 */

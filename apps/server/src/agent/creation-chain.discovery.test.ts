@@ -1,0 +1,472 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+	CHAIN_LENGTH_PROFILES,
+	CHAIN_STAGE_IDS,
+	validateChainPlan,
+	type ChainPlan,
+	type ChainStageId,
+} from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
+import { CreationChainService } from './creation-chain.service'
+
+/**
+ * P3-M3 画布发现路径集成单测（AC-7 / AC-11 / AC-12 / D11 / D14 / C12–C16）。
+ *
+ * 覆盖点：
+ * - 发现 ⇒ 阶段标 `done` + 锚点（`artifactNodeId` / `artifactNodeIds`）+ `artifactHash` 与既有口径一致；
+ * - 旧形态（`EP01 归来 · 声纹追凶`）⇒ `needs_repair` + reason **精确**；
+ * - S3 / S4 发现数 ≠ `Story.episodeCount`（>1 时）⇒ `needs_repair` + reason **精确**；
+ * - S5 缺 `data.storyboard` ⇒ `needs_repair` + `missing_storyboard_anchor`；
+ * - 发现路径**零画布写**（治理通道 outcome = `skipped_no_ops` + `session.canvasData` 未更新）；
+ * - 既有 directive 路径**行为零变化**（回归红线）。
+ */
+
+// 治理通道 outcome 记录器：证明「发现路径」经 `transactGovernedCanvasOps` 的 build 回调
+// 取快照后返回 null ⇒ outcome = `skipped_no_ops` ⇒ **零画布写**。
+const { canvasOpOutcomes } = vi.hoisted(() => ({ canvasOpOutcomes: [] as string[] }))
+
+vi.mock('../sessions/canvas-op-write', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../sessions/canvas-op-write')>()
+	return {
+		...actual,
+		transactGovernedCanvasOps: async (...args: Parameters<typeof actual.transactGovernedCanvasOps>) => {
+			const outcome = await actual.transactGovernedCanvasOps(...args)
+			canvasOpOutcomes.push(outcome.outcome)
+			return outcome
+		},
+	}
+})
+
+const OUTPUT_ANCHOR: Record<ChainStageId, ChainPlan['stages'][number]['outputAnchor']> = {
+	S1: 'story_row', S2: 'outline_text', S3: 'episode_synopsis_text', S4: 'script_text_frozen',
+	S5: 'storyboard_table', S6: 'delivery_plan', S7: 'degrade_delivery',
+}
+
+const plan: ChainPlan = {
+	format: 'drama_short',
+	stages: CHAIN_STAGE_IDS.map((stageId, idx) => ({
+		stageId,
+		inputAnchor: idx === 0 ? ['brief'] : [OUTPUT_ANCHOR[CHAIN_STAGE_IDS[idx - 1]!]],
+		outputAnchor: OUTPUT_ANCHOR[stageId],
+		confirmation: stageId === 'S1' ? 'soft' : stageId === 'S4' ? 'hard_freeze' : stageId === 'S7' ? 'hard_execute' : 'none',
+		paid: stageId === 'S7',
+		dependsOn: idx === 0 ? [] : [CHAIN_STAGE_IDS[idx - 1]!],
+	})),
+	gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+	length: CHAIN_LENGTH_PROFILES.drama_short,
+}
+
+const HEADER = '| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |'
+const SEP = '|---|---|---|---|---|---|---|---|---|---|---|'
+const TABLE = [
+	HEADER,
+	SEP,
+	'| V01·S01 | [0-3s] 车厢全景推近 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
+	'| V01·S02 | [0-4s] 手机滑落 | MS | 平视 | 主体 | static | 4s | 变化 | 调度 | 静默 | 锚点 |',
+].join('\n')
+
+interface FakeStage {
+	id: string
+	chainId: string
+	stageId: string
+	status: string
+	artifactNodeId: string | null
+	artifactNodeIds: string | null
+	artifactHash: string | null
+	staleFromStage: string | null
+	autoRerunCount: number
+	confirmed: boolean
+	detail: string | null
+}
+
+interface FakeState {
+	chain: {
+		id: string
+		sessionId: string
+		storyId: string | null
+		format: string
+		planJson: string
+		planDigest: string
+		state: string
+		currentStage: string
+	}
+	stages: FakeStage[]
+	gate: { status: string; questionsJson: string | null; answerJson: string | null } | null
+	story: { id: string; sessionId: string | null; title: string; episodeCount: number; contentHash: string | null; lockedVersion: number | null } | null
+	canvas: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] }
+	stagedActions: string | null
+	sessionUpdates: number
+}
+
+function makeFakePrisma(s: FakeState) {
+	const tx = {
+		creationChain: {
+			findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+				s.chain.id === where.id ? { ...s.chain } : null),
+			update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+				Object.assign(s.chain, data)
+				return { ...s.chain }
+			}),
+		},
+		creationChainStage: {
+			findMany: vi.fn(async ({ where }: { where: { chainId: string } }) =>
+				s.stages.filter((x) => x.chainId === where.chainId).map((x) => ({ ...x }))),
+			updateMany: vi.fn(async ({ where, data }: { where: { chainId: string; stageId: string }; data: Record<string, unknown> }) => {
+				const row = s.stages.find((x) => x.chainId === where.chainId && x.stageId === where.stageId)
+				if (row) Object.assign(row, data)
+				return { count: row ? 1 : 0 }
+			}),
+			upsert: vi.fn(async ({
+				where, create, update,
+			}: {
+				where: { chainId_stageId: { chainId: string; stageId: string } }
+				create: Partial<FakeStage>
+				update: Record<string, unknown>
+			}) => {
+				const row = s.stages.find((x) =>
+					x.chainId === where.chainId_stageId.chainId && x.stageId === where.chainId_stageId.stageId)
+				if (row) {
+					Object.assign(row, update)
+					return { ...row }
+				}
+				const created = {
+					id: `stage-${create.stageId}`,
+					chainId: where.chainId_stageId.chainId,
+					stageId: where.chainId_stageId.stageId,
+					status: 'pending',
+					artifactNodeId: null,
+					artifactNodeIds: null,
+					artifactHash: null,
+					staleFromStage: null,
+					autoRerunCount: 0,
+					confirmed: false,
+					detail: null,
+					...create,
+				} as FakeStage
+				s.stages.push(created)
+				return { ...created }
+			}),
+		},
+		pendingInterruption: {
+			findFirst: vi.fn(async () => (s.gate ? { ...s.gate } : null)),
+		},
+		story: {
+			findFirst: vi.fn(async () => (s.story ? { ...s.story } : null)),
+			findUnique: vi.fn(async () => (s.story ? { ...s.story } : null)),
+			update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+				if (s.story) Object.assign(s.story, data)
+				return { ...s.story }
+			}),
+		},
+		session: {
+			findUnique: vi.fn(async () => ({
+				id: s.chain.sessionId,
+				userId: 'owner-1',
+				canvasData: JSON.stringify(s.canvas),
+				stagedActions: s.stagedActions,
+			})),
+			update: vi.fn(async ({ data }: { data: { canvasData?: string } }) => {
+				s.sessionUpdates += 1
+				if (data.canvasData) s.canvas = JSON.parse(data.canvasData)
+				return { id: s.chain.sessionId }
+			}),
+		},
+	}
+	const prisma = {
+		...tx,
+		$transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+	}
+	return { prisma, tx }
+}
+
+function textNode(id: string, data: Record<string, unknown>, type = 'text') {
+	return { id, type, position: { x: 0, y: 0 }, data }
+}
+
+/** 已完成到某阶段之前（该阶段自身 pending ⇒ 成为本 tick 的目标阶段）。 */
+function doneThrough(stage: ChainStageId): Partial<Record<ChainStageId, string>> {
+	const out: Partial<Record<ChainStageId, string>> = {}
+	for (const id of CHAIN_STAGE_IDS) {
+		if (CHAIN_STAGE_IDS.indexOf(id) < CHAIN_STAGE_IDS.indexOf(stage)) out[id] = 'done'
+	}
+	return out
+}
+
+function makeState(opts: {
+	stageStatus?: Partial<Record<ChainStageId, string>>
+	episodeCount?: number
+	gate?: FakeState['gate']
+	nodes?: FakeState['canvas']['nodes']
+} = {}): FakeState {
+	const s: FakeState = {
+		chain: {
+			id: 'chain-1',
+			sessionId: 'session-1',
+			storyId: 'story-1',
+			format: 'drama_short',
+			planJson: JSON.stringify(plan),
+			planDigest: chainPlanDigest(plan),
+			state: 'running',
+			currentStage: 'S1',
+		},
+		stages: CHAIN_STAGE_IDS.map((stageId) => ({
+			id: `stage-${stageId}`,
+			chainId: 'chain-1',
+			stageId,
+			status: opts.stageStatus?.[stageId] ?? 'pending',
+			artifactNodeId: opts.stageStatus?.[stageId] === 'done' ? `node-${stageId}` : null,
+			artifactNodeIds: null,
+			artifactHash: opts.stageStatus?.[stageId] === 'done' ? `hash-${stageId}` : null,
+			staleFromStage: null,
+			autoRerunCount: 0,
+			confirmed: opts.stageStatus?.[stageId] === 'done',
+			detail: null,
+		})),
+		gate: opts.gate ?? null,
+		story: {
+			id: 'story-1',
+			sessionId: 'session-1',
+			title: '某剧',
+			episodeCount: opts.episodeCount ?? 1,
+			contentHash: null,
+			lockedVersion: null,
+		},
+		canvas: { nodes: opts.nodes ?? [], edges: [] },
+		stagedActions: null,
+		sessionUpdates: 0,
+	}
+	return s
+}
+
+/** S3 的两集梗概节点（画布节点顺序 = EP01 → EP02）。 */
+const EPISODE_NODES = [
+	textNode('node-ep01-syn', { title: 'EP01 梗概 · 某剧', prompt: 'EP01 梗概 · 某剧', content: 'EP01 梗概正文' }),
+	textNode('node-ep02-syn', { title: 'EP02 梗概 · 某剧', prompt: 'EP02 梗概 · 某剧', content: 'EP02 梗概正文' }),
+]
+
+describe('P3-M3 画布发现路径（只核验、不代写）', () => {
+	it('AC-7：发现 ⇒ 阶段标 done，锚点与 artifactHash 与既有口径一致（多节点按 nodeId 排序）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: EPISODE_NODES })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S3' })
+
+		const row = s.stages.find((x) => x.stageId === 'S3')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBeNull()
+		expect(JSON.parse(row.artifactNodeIds!)).toEqual(['node-ep01-syn', 'node-ep02-syn'])
+		const expectedHash = svc.computeArtifactHash(JSON.stringify([
+			['node-ep01-syn', 'EP01 梗概正文'],
+			['node-ep02-syn', 'EP02 梗概正文'],
+		]))
+		expect(row.artifactHash).toBe(expectedHash)
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S4')
+	})
+
+	it('AC-7：多节点阶段的 artifactHash 按 nodeId 排序（与既有写路径口径逐字一致）', async () => {
+		// 画布节点顺序与 nodeId 排序**相反** ⇒ hash 必须仍是排序后的确定性摘要。
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 2,
+			nodes: [...EPISODE_NODES].reverse(),
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S3')!
+		expect(row.status).toBe('done')
+		expect(row.artifactHash).toBe(svc.computeArtifactHash(JSON.stringify([
+			['node-ep01-syn', 'EP01 梗概正文'],
+			['node-ep02-syn', 'EP02 梗概正文'],
+		])))
+	})
+
+	it('AC-7：单节点阶段（S2）的发现 ⇒ artifactNodeId + 单节点 hash', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S2'),
+			nodes: [textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S2')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBe('node-outline')
+		expect(row.artifactNodeIds).toBeNull()
+		expect(row.artifactHash).toBe(svc.computeArtifactHash('大纲正文'))
+	})
+
+	it('D11：双字段容错 —— title 被改写但 prompt 命中 ⇒ 仍算命中（服务端同口径）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 1,
+			nodes: [textNode('node-rewritten', { title: '随手改的标题', prompt: 'EP01 梗概 · 某剧', content: 'EP01 梗概正文' })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S3')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBe('node-rewritten')
+	})
+
+	it('AC-12：旧形态分集标题 ⇒ needs_repair + reason 精确（stage_artifact_legacy_ep_title），且不被当成 S3 产物', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 1,
+			nodes: [textNode('node-legacy', { title: 'EP01 归来 · 声纹追凶', content: '第一集正文' })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'stage_artifact_legacy_ep_title' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.artifactNodeId).toBeNull()
+	})
+
+	it('AC-7 / AC-11：S3 发现数 ≠ Story.episodeCount（>1）⇒ needs_repair + reason 精确（episode_count_mismatch）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 3, nodes: EPISODE_NODES })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_count_mismatch' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+	})
+
+	it('AC-7 / AC-11：episodeCount ≤ 1（Prisma default）⇒ 不核验集数（不判假红）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 1, nodes: EPISODE_NODES })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).toBe('done')
+	})
+
+	it('C15：S5 缺 data.storyboard ⇒ needs_repair + missing_storyboard_anchor（不猜、不补）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			nodes: [textNode('node-sb', { title: '分镜脚本完整版本', manifestKey: 'storyboard_script', content: TABLE })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'missing_storyboard_anchor' })
+		expect(s.stages.find((x) => x.stageId === 'S5')?.status).not.toBe('done')
+	})
+
+	it('C15：S5 机检输入从画布回读（data.storyboard）⇒ 发现路径也能把 S5 标 done', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			nodes: [
+				textNode('asset-s01', { shotId: 'S01' }, 'image'),
+				textNode('node-sb', {
+					title: '分镜脚本完整版本',
+					manifestKey: 'storyboard_script',
+					content: TABLE,
+					storyboard: { table: TABLE, modelKey: 'seedance-2.0', assetNodeIds: ['asset-s01'], nodeBindings: { 'V01·S01': 'asset-s01' } },
+				}),
+			],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBe('node-sb')
+		expect(row.artifactHash).toBe(svc.computeArtifactHash(TABLE))
+	})
+
+	it('C16：发现路径零画布写（治理通道 outcome=skipped_no_ops + session.canvasData 未更新 + 节点正文未改）', async () => {
+		canvasOpOutcomes.length = 0
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: EPISODE_NODES })
+		const canvasBefore = JSON.stringify(s.canvas)
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).toBe('done')
+		// ① 治理通道 outcome = skipped_no_ops（build 返回 null ⇒ 零 op）
+		expect(canvasOpOutcomes).toContain('skipped_no_ops')
+		expect(canvasOpOutcomes).not.toContain('applied')
+		// ② session.canvasData 未被写（session.update 零调用）
+		expect(s.sessionUpdates).toBe(0)
+		expect(prisma.session.update).not.toHaveBeenCalled()
+		// ③ 画布快照逐字节未变（节点正文一字未改）
+		expect(JSON.stringify(s.canvas)).toBe(canvasBefore)
+	})
+
+	it('回归红线：既有 directive 路径行为零变化（写路径照旧落画布，发现规则不介入）', async () => {
+		canvasOpOutcomes.length = 0
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 1,
+			// 画布上同时存在旧形态分集节点：directive 路径必须照旧（发现规则不得介入写路径）
+			nodes: [textNode('node-legacy', { title: 'EP01 归来 · 声纹追凶', content: '旧形态正文' })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		svc.setStageDirective('chain-1', 'S3', { nodeId: 'node-S3-directive', content: 'S3 梗概正文' })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S3' })
+		const row = s.stages.find((x) => x.stageId === 'S3')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBe('node-S3-directive')
+		expect(row.artifactHash).toBe(svc.computeArtifactHash('S3 梗概正文'))
+		// 写路径照旧落画布（outcome=applied）⇒ 发现路径未接管
+		expect(canvasOpOutcomes).toContain('applied')
+		expect(s.sessionUpdates).toBe(1)
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S3-directive')?.data.content).toBe('S3 梗概正文')
+	})
+
+	it('硬门：S4 冻结未批准 ⇒ 发现路径不得把 S4 标 done（交回 script_freeze_required）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			nodes: [textNode('node-ep01-script', { title: 'EP01 剧本 · 某剧', content: 'EP01 剧本正文' })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'handoff', stageId: 'S4', reason: 'script_freeze_required' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+	})
+
+	it('发现不是重跑：发现路径绝不推进 autoRerunCount', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: EPISODE_NODES })
+		s.stages.find((x) => x.stageId === 'S3')!.autoRerunCount = 2
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.autoRerunCount).toBe(2)
+	})
+
+	it('发现不是重跑：stale 触发的 autoRerun 走发现路径时，autoRerunCount 保持不变（写路径会 +1）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: EPISODE_NODES })
+		const s3 = s.stages.find((x) => x.stageId === 'S3')!
+		s3.status = 'stale'
+		s3.staleFromStage = 'S2'
+		s3.autoRerunCount = 1
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'autoRerun', stageId: 'S3' })
+		expect(s3.status).toBe('done')
+		expect(s3.autoRerunCount).toBe(1)
+	})
+
+	it('回归红线：画布上无产物 ⇒ 沿用既有 missing_stage_directive（零画布写）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'missing_stage_directive' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('计划与事实自洽：compilePlan 产出的计划仍可被 validateChainPlan 通过（禁改 M2 契约）', () => {
+		const svc = new CreationChainService({} as never)
+		expect(validateChainPlan(svc.compilePlan('drama_short')).ok).toBe(true)
+		expect(Object.keys(svc.compilePlan('drama_short'))).not.toContain('episodeCount')
+	})
+})

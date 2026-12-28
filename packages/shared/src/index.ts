@@ -96,6 +96,7 @@ export * from './imagePromptingGuide'
 export * from './gridSlice'
 export * from './creationChain'
 export * from './creationChainStep'
+export * from './creationChainDiscovery'
 export * from './degradeDeliveryContract'
 export * from './storyboardToClips'
 
