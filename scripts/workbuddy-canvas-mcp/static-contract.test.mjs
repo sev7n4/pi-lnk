@@ -1,8 +1,8 @@
 // scripts/workbuddy-canvas-mcp/static-contract.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -47,8 +47,10 @@ test('配置模板不含真实凭据', () => {
 })
 
 test('package.json 与 pnpm-lock.yaml 未被改动', () => {
-  const out = execSync('git status --porcelain -- package.json pnpm-lock.yaml', {
-    cwd: join(dir, '../../..'),
+  // 锚到测试文件所属工作树：主仓与 git worktree 下均不得越界到父目录或主仓
+  const repoRoot = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  assert.equal(realpathSync(repoRoot), realpathSync(join(dir, '../..')), 'git 根与测试文件所属工作树不一致')
+  const out = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', 'package.json', 'pnpm-lock.yaml'], {
     encoding: 'utf8',
   })
   assert.equal(out.trim(), '')
