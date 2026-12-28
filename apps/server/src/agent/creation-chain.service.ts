@@ -6,6 +6,7 @@ import {
 	chainImpact,
 	decideChainStep,
 	deliveryPlanDigest,
+	isVideoTimelineRenderEnabled,
 	resolveVideoModelCapabilities,
 	stageArtifactNodeIds,
 	storyboardToClips,
@@ -26,6 +27,8 @@ import {
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
+import { DeliveryExecutionService } from './delivery-execution.service'
+import { DeliveryRunnerService } from './delivery-runner.service'
 import { isScriptFreezeApproved, ScriptFreezeProjectionService } from './script-freeze-projection.service'
 
 /** 付费执行器注入口：编排层绝不直接调用 run_*，仅 S7 经硬门②确认后的 dispatch 可透传。 */
@@ -142,6 +145,9 @@ export class CreationChainService {
 		@Inject(PrismaService) private readonly prisma: PrismaService,
 		@Optional() private readonly paid: ChainPaidActions = {},
 		@Optional() private readonly scriptFreezeProjection?: ScriptFreezeProjectionService,
+		/** S7 复用既有 4 步交付执行器（spec §5.2 / AC-6）；可选注入，测试替身可独立构造。 */
+		@Optional() private readonly deliveryRunner?: DeliveryRunnerService,
+		@Optional() private readonly deliveryExecution?: DeliveryExecutionService,
 	) {}
 
 	/** 显式指令注入口：仅由真实阶段执行器（drama-* skill）经本方法写入，服务不生成业务正文。 */
@@ -434,6 +440,25 @@ export class CreationChainService {
 						}
 						compiledPlan = compiled.plan
 					}
+					// S7 降级交付（AC-6 / AC-8）：必须从 S6 真实落库 DeliveryPlan 接线，
+					// 渲染关时核验说明单三要素与「不得声称已出片」诚实性。
+					let s7Plan: DeliveryPlan | undefined
+					if (stageId === plan.gates.hardExecute) {
+						const s6 = facts.stages.find((s) => s.stageId === 'S6')
+						const s6NodeId = s6?.artifactNodeId ?? s6?.artifactNodeIds?.[0]
+						const persisted = s6NodeId ? canvas.nodes.find((n) => n.id === s6NodeId)?.data?.deliveryPlan : undefined
+						const checked = validateDeliveryPlan(persisted)
+						if (!checked.ok) throw new ChainDirectiveError('missing_delivery_plan_anchor')
+						s7Plan = checked.plan
+						if (!isVideoTimelineRenderEnabled()) {
+							const receipt = targets[0]?.content ?? ''
+							const forbidden = ['已出片', '已合成', '成片已导出', '已渲染成片']
+							if (!['逐镜素材', 'timeline 草稿', '说明单'].every((k) => receipt.includes(k))
+								|| targets.some((t) => forbidden.some((k) => t.content.includes(k)))) {
+								throw new ChainDirectiveError('degrade_honesty_violation')
+							}
+						}
+					}
 					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何其他阶段的产物节点（含多节点全集）；
 					// S3 必须存在独立 S2 锚点且全部节点与 S2 不相交（否则先覆盖 S2 正文）。
 					const s2 = facts.stages.find((s) => s.stageId === 'S2')
@@ -457,14 +482,14 @@ export class CreationChainService {
 							throw new ChainDirectiveError('artifact_node_type_mismatch')
 						}
 					}
-					const ops: CanvasAction[] = targets.map((target) => ({
+					const ops: CanvasAction[] = targets.map((target, idx) => ({
 						type: canvas.nodes.some((n) => n.id === target.nodeId) ? 'update_node' : 'add_node',
 						payload: {
 							id: target.nodeId,
 							nodeType: 'text',
 							data: {
 								...(target.content ? { content: target.content } : {}),
-								...(compiledPlan ? { deliveryPlan: compiledPlan } : {}),
+								...(compiledPlan || (s7Plan && idx === 0) ? { deliveryPlan: compiledPlan ?? s7Plan } : {}),
 							},
 						},
 					}))
@@ -544,6 +569,23 @@ export class CreationChainService {
 				: err instanceof ChainDirectiveError ? err.reason
 				: 'stage_execution_failed'
 			return this.markRepair(chainId, stageId, reason)
+		}
+		// S7 经硬门②确认后的 dispatch 才复用既有 DeliveryExecution 4 步 tick；
+		// autoRerun 永不可达 S7（CHAIN_AUTO_RERUN_ELIGIBLE 不含 S7）。
+		if (stageId === plan.gates.hardExecute && decision.kind === 'dispatch' && this.deliveryRunner) {
+			try {
+				const session = await this.prisma.session?.findUnique?.({
+					where: { id: sessionId },
+					select: { userId: true },
+				})
+				const userId = session?.userId
+				if (!userId) throw new Error('session_owner_missing')
+				const nodeId = targets[0]!.nodeId
+				await this.deliveryExecution?.start({ sessionId, userId, nodeId })
+				await this.deliveryRunner.tick({ sessionId, userId, nodeId })
+			} catch {
+				return this.markRepair(chainId, stageId, 'delivery_execution_failed')
+			}
 		}
 		return decision
 	}
