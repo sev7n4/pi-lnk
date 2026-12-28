@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import {
 	CHAIN_LENGTH_PROFILES,
 	compileChainPlan,
@@ -6,6 +7,13 @@ import {
 	type ChainFormat,
 	type ChainPlan,
 } from './creationChain'
+import { chainPlanDigest } from './creationChain.server'
+
+/** 旧版摘要归一化（只含 `{format, stages, gates}` 三字段）——既有链的落库摘要就是它算出来的。 */
+function legacyChainPlanDigest(plan: { format: string; stages: unknown; gates: unknown }): string {
+	const normalized = JSON.stringify({ format: plan.format, stages: plan.stages, gates: plan.gates })
+	return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 12)
+}
 
 /** 类型面守卫：ChainPlan 一旦新增 `episodeCount` ⇒ 编译期红（AC-10 / C11）。 */
 type HasEpisodeCount = 'episodeCount' extends keyof ChainPlan ? true : false
@@ -42,6 +50,28 @@ describe('篇幅参数常量与计划字段（P3-M2 / C6 / C7 / AC-1）', () => 
 	})
 })
 
+describe('摘要覆盖篇幅参数（P3-M2 / C9 / AC-2a）', () => {
+	it('AC-2a：改 length ⇒ 摘要变化；改 format ⇒ 摘要变化', () => {
+		const plan = compileChainPlan('drama_short')
+		const base = chainPlanDigest(plan)
+		const changedLength = chainPlanDigest({
+			...plan,
+			length: { ...plan.length, episodeChars: { min: 150, max: 200 } },
+		})
+		expect(changedLength).not.toBe(base)
+		const changedFormat = chainPlanDigest({ ...plan, format: 'drama_long' as ChainFormat })
+		expect(changedFormat).not.toBe(base)
+	})
+
+	it('C9 兼容：既有链（库内 planJson 无 length）的摘要与旧版归一化逐字节一致 ⇒ 不会误判 plan_digest_mismatch', () => {
+		const plan = compileChainPlan('drama_short')
+		const legacy = JSON.parse(JSON.stringify(plan))
+		delete legacy.length
+		expect(chainPlanDigest(legacy as ChainPlan)).toBe(legacyChainPlanDigest(legacy))
+		// ⭐ 反向断言：新计划（含 length）的摘要必须与旧版不同 ⇒ 「摘要覆盖 length」不是假判据。
+		expect(chainPlanDigest(plan)).not.toBe(legacyChainPlanDigest(legacy))
+	})
+})
 
 describe('length 校验（P3-M2 / C8）', () => {
 	it('C8：length 被改（自造区间 / 改边界 / 混入别的 format 的字段）⇒ 拒绝', () => {
