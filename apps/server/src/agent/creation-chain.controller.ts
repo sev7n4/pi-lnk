@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, NotFoundException, Param, Post, Req, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common'
 import { CHAIN_STAGE_IDS, chainPlanDigest, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
@@ -9,7 +9,9 @@ const IMPACT_FROM_STAGES: readonly ChainStageId[] = CHAIN_STAGE_IDS.slice(0, 6)
 
 /**
  * 七步链读/回溯端点（Task 6 `creationChainApi` 消费）：
- * - `GET /api/creation-chains/:sessionId`：读会话已有链；无链则按 `compilePlan('drama_short')` 建链；
+ * - `GET /api/creation-chains/:sessionId`：读会话已有链；无链则按 `compilePlan('drama_short')` 建链
+ *   （画布按需使用）；`?create=false` 为只读模式：无链返回 `null`（HTTP 200）且零写库
+ *   （故事列表等批量展示入口使用，浏览项目不得静默建链）；
  * - `POST /api/creation-chains/:chainId/impact`：用户确认影响面后调用 `applyImpact`。
  */
 @Controller('creation-chains')
@@ -24,14 +26,18 @@ export class CreationChainController {
 	async getBySession(
 		@Param('sessionId') sessionId: string,
 		@Req() req: { user: { sub: string } },
+		@Query('create') create?: string | boolean | { create?: boolean },
 	) {
 		if (!sessionId) throw new BadRequestException('sessionId required')
+		// 只读模式也必须先做会话归属校验（404/403 与默认模式一致），绝不泄漏他人链路存在性
+		const readOnly = create === 'false' || create === false || (typeof create === 'object' && create?.create === false)
 		await this.assertSessionOwner(sessionId, req.user.sub)
 		let chain = await this.prisma.creationChain.findFirst({
 			where: { sessionId },
 			orderBy: { createdAt: 'desc' },
 		})
 		if (!chain) {
+			if (readOnly) return null
 			const plan = this.service.compilePlan('drama_short')
 			chain = await this.prisma.creationChain.create({
 				data: {

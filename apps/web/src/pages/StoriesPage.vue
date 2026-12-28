@@ -44,14 +44,16 @@ function chainStatusText(story: Story): string | null {
 async function loadChainStatuses(list: Story[]) {
   const targets = list.filter((s) => s.sessionId)
   if (!targets.length) return
-  // 单项目失败不拖垮整页：Promise.allSettled 逐项降级，未拿到的项目不显示链路状态
+  // 只读模式 ?create=false：打开故事页绝不静默建链；单项目失败也不拖垮整页
+  // （Promise.allSettled 逐项降级，无链返回 null 的项目不显示链路状态）
   const results = await Promise.allSettled(
-    targets.map((s) => creationChainApi.get(s.sessionId!)),
+    targets.map((s) => creationChainApi.get(s.sessionId!, { create: false })),
   )
   const next: Record<string, ChainStatusChip> = {}
   results.forEach((r) => {
     if (r.status !== 'fulfilled') return
     const view = r.value.data
+    if (!view) return
     next[view.sessionId] = {
       state: view.state,
       currentStage: view.currentStage,
@@ -69,7 +71,7 @@ async function load() {
   try {
     const { data } = await storiesApi.list()
     stories.value = data.data
-    // 链路状态是卡片上的渐进增强：不阻塞列表渲染（GET 在无链时会建链，慢请求不应卡住整页）
+    // 链路状态是卡片上的渐进增强：只读查询不阻塞列表渲染，也不产生任何建链写库
     void loadChainStatuses(stories.value)
   } finally {
     loading.value = false

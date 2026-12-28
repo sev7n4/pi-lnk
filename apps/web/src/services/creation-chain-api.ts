@@ -56,9 +56,16 @@ export interface CreationChainImpactView {
 }
 
 export const creationChainApi = {
-  /** 无链时服务端按 compilePlan('drama_short') 建链；需鉴权 + 会话属主。 */
-  get: (sessionId: string) =>
-    api.get<CreationChainView>(`/creation-chains/${sessionId}`),
+  /**
+   * 默认无链时服务端按 compilePlan('drama_short') 建链（画布按需使用）；
+   * 传 `{ create: false }` 走只读模式 `?create=false`：无链返回 `null` 且零写库
+   * （故事列表等批量展示入口必须使用，浏览不得静默建链）。
+   * 两种模式均需鉴权 + 会话属主校验（404/403）。
+   */
+  get: (sessionId: string, opts?: { create?: boolean }) =>
+    api.get<CreationChainView | null>(
+      `/creation-chains/${sessionId}${opts?.create === false ? '?create=false' : ''}`,
+    ),
   /** 仅允许从 S1..S6 回溯（S7 为终态，传 S7 会被服务端 400 拒绝）。 */
   impact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>) =>
     api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact`, { fromStage }),

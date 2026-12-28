@@ -139,7 +139,7 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
   })
 
   it('GET / POST 泛型为 controller 直返的裸对象（非 { data } 信封）', () => {
-    expect(API_CLIENT).toMatch(/api\.get<CreationChainView>\(`\/creation-chains\/\$\{sessionId\}`\)/)
+    expect(API_CLIENT).toMatch(/api\.get<CreationChainView \| null>\(\s*`\/creation-chains\/\$\{sessionId\}/)
     expect(API_CLIENT).toMatch(/api\.post<CreationChainImpactView>\(`\/creation-chains\/\$\{chainId\}\/impact`/)
     expect(API_CLIENT).not.toContain('api.get<{ data:')
     expect(API_CLIENT).not.toContain('api.post<{ data:')
@@ -159,6 +159,18 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
     expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact', { fromStage: 'S2' })
     expect(API_CLIENT).toContain("Exclude<CreationChainStageId, 'S7'>")
   })
+
+  it('只读模式 get(sessionId, { create: false }) 发 ?create=false；controller 对应零写库', () => {
+    apiGet.mockReset()
+    void creationChainApi.get('sess-2', { create: false })
+    expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-2?create=false')
+    // controller 侧：?create=false 无链返回 null 且零写
+    expect(CONTROLLER).toContain("@Query('create') create?:")
+    expect(CONTROLLER).toContain("if (readOnly) return null")
+    expect(CONTROLLER).toContain("create === 'false'")
+    // 画布组件仍走默认按需建链，不传 create=false
+    expect(COMPONENT).not.toContain('create=false')
+  })
 })
 
 describe('页面接线', () => {
@@ -170,10 +182,23 @@ describe('页面接线', () => {
     expect(tag).not.toContain('isMobileLayout')
   })
 
-  it('StoriesPage 项目入口透出链路状态', () => {
+  it('StoriesPage 项目入口透出链路状态，且只读查询绝不静默建链', () => {
     expect(STORIES_PAGE).toMatch(/creationChainApi[\s\S]*?from '@\/services\/creation-chain-api'/)
     expect(STORIES_PAGE).toContain('data-testid="story-chain-status"')
+    // Fix round 1：所有 creationChainApi.get 调用必须带 { create: false }
+    const getCalls = [...STORIES_PAGE.matchAll(/creationChainApi\.get\([^)]*\)/g)].map((m) => m[0])
+    expect(getCalls.length, '必须扫到 StoriesPage 的链路查询调用').toBeGreaterThan(0)
+    for (const call of getCalls) {
+      expect(call, '打开故事页不得触发默认建链 GET').toContain('{ create: false }')
+    }
+    expect(STORIES_PAGE).toContain('if (!view) return')
     expect(STORIES_PAGE).not.toContain('rgba(')
     expect(STORIES_PAGE).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+  })
+
+  it('Minor：后续阶段态不用裸 opacity 数值，改走 L2 语义令牌', () => {
+    expect(COMPONENT).not.toMatch(/opacity:\s*\d/)
+    expect(COMPONENT).toContain('var(--lnk-text-muted)')
+    expect(COMPONENT).toContain('var(--lnk-surface-sunken)')
   })
 })

@@ -256,6 +256,19 @@ watch(() => props.sessionId, () => {
   background: var(--lnk-surface-base);
 }
 
+/* P0 未开放阶段用 muted 语义色与 sunken 面表达「后续」，不引入裸 opacity 数字；
+   置于 .is-current 之前，避免当前阶段落在 S5–S7 时被后续态盖掉高亮 */
+.creation-chain-strip__step.is-future {
+  background: var(--lnk-surface-sunken);
+  color: var(--lnk-text-muted);
+}
+
+.creation-chain-strip__step.is-future .creation-chain-strip__stage-id,
+.creation-chain-strip__step.is-future .creation-chain-strip__label,
+.creation-chain-strip__step.is-future .creation-chain-strip__status {
+  color: var(--lnk-text-muted);
+}
+
 .creation-chain-strip__step.is-current {
   border-color: var(--lnk-accent-border);
   background: var(--lnk-accent-subtle);
@@ -274,10 +287,6 @@ watch(() => props.sessionId, () => {
 .creation-chain-strip__step.is-failed {
   border-color: var(--lnk-error-border);
   background: var(--lnk-error-bg);
-}
-
-.creation-chain-strip__step.is-future {
-  opacity: 0.72;
 }
 
 .creation-chain-strip__stage-id {
