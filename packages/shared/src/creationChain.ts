@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-
+/** Web-safe 纯逻辑（零 node 内建依赖）；node:crypto 版 chainPlanDigest 见
+ * ./creationChain.server.ts（subpath export，barrel 不 re-export）。 */
 export const CHAIN_STAGE_IDS = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'] as const
 export type ChainStageId = (typeof CHAIN_STAGE_IDS)[number]
 export type ChainFormat = 'drama_short' | 'drama_long'
@@ -78,11 +78,6 @@ const CHAIN_STAGE_INPUT_ANCHOR: Record<ChainStageId, readonly ChainArtifactKind[
 	S7: ['delivery_plan'],
 }
 const CHAIN_STAGE_INDEX = new Map<string, number>(CHAIN_STAGE_IDS.map((id, i) => [id, i]))
-
-export function chainPlanDigest(plan: ChainPlan): string {
-	const normalized = JSON.stringify({ format: plan.format, stages: plan.stages, gates: plan.gates })
-	return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 12)
-}
 
 export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } | { ok: false; errors: string[] } {
 	const errors: string[] = []

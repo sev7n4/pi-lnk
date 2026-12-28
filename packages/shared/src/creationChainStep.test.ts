@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
 	CHAIN_AUTO_RERUN_MAX,
 	CHAIN_STAGE_IDS,
-	chainPlanDigest,
 	type ChainExecutionFacts,
 	type ChainPlan,
 } from './creationChain'
+import { chainPlanDigest } from './creationChain.server'
 import { decideChainStep } from './creationChainStep'
 
 const plan: ChainPlan = {

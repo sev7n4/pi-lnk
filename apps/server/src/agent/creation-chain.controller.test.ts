@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { CHAIN_STAGE_IDS, chainPlanDigest } from '@lnkpi/shared'
+import { CHAIN_STAGE_IDS } from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { CreationChainController } from './creation-chain.controller'
 import { CreationChainService } from './creation-chain.service'
 

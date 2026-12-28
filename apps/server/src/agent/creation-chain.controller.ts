@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, NotFoundException, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common'
-import { CHAIN_STAGE_IDS, chainPlanDigest, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
+import { CHAIN_STAGE_IDS, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
 import { ChainConfirmError, ChainStateEvidenceError, CreationChainService } from './creation-chain.service'

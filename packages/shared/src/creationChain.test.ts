@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
 	CHAIN_STAGE_IDS,
 	chainImpact,
-	chainPlanDigest,
 	validateChainPlan,
 	type ChainArtifactKind,
 	type ChainPlan,
 	type ChainStageId,
 } from './creationChain'
+import { chainPlanDigest } from './creationChain.server'
 
 const STAGE_OUTPUT_ANCHORS: Record<ChainStageId, ChainArtifactKind> = {
 	S1: 'story_row',

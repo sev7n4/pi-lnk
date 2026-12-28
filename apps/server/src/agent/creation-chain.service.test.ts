@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import {
 	CHAIN_AUTO_RERUN_MAX,
 	CHAIN_STAGE_IDS,
-	chainPlanDigest,
 	decideChainStep,
 	validateChainPlan,
 	type ChainPlan,
 	type ChainStageId,
 } from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { CreationChainService } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 import { CreationChainController } from './creation-chain.controller'

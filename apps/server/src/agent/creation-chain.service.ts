@@ -4,7 +4,6 @@ import type { Prisma } from '@prisma/client'
 import {
 	CHAIN_STAGE_IDS,
 	chainImpact,
-	chainPlanDigest,
 	decideChainStep,
 	stageArtifactNodeIds,
 	validateChainPlan,
@@ -17,6 +16,7 @@ import {
 	type ChainStageFact,
 	type ChainStageId,
 } from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
 import { isScriptFreezeApproved, ScriptFreezeProjectionService } from './script-freeze-projection.service'
