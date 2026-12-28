@@ -160,9 +160,9 @@ describe('小地图单框极简 + 激活节点高亮', () => {
     expect(code).not.toContain('100px')
   })
 
-  it('激活节点高亮：vue-flow 的 .selected 方块填 accent 实心色', () => {
+  it('激活节点高亮：vue-flow 的 .selected 方块填主题自适应主文字色（深色白/浅色墨）', () => {
     expect(code).toMatch(
-      /:deep\(\.popover-minimap \.vue-flow__minimap-node\.selected\)\s*\{[^}]*fill:\s*var\(--lnk-accent\)/,
+      /:deep\(\.popover-minimap \.vue-flow__minimap-node\.selected\)\s*\{[^}]*fill:\s*var\(--lnk-text-primary\)/,
     )
   })
 
