@@ -1,0 +1,439 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  creationChainApi,
+  type CreationChainConfirmation,
+  type CreationChainExecutionState,
+  type CreationChainImpactView,
+  type CreationChainStageId,
+  type CreationChainStageStatus,
+  type CreationChainView,
+} from '@/services/creation-chain-api'
+
+/**
+ * 七步创作链路进度条骨架（Task 6 / P0：S1–S4 可见、S5–S7 仅占位露出）。
+ *
+ * 诚实性纪律：
+ * - S1 标「立项确认（可跳过）」（软门，绝不暗示必经审批）；
+ * - S4 标「剧本冻结硬门」（hard_freeze，冻结后才允许下游推进）；
+ * - S7 标「降级交付：草稿 + 说明单」（hard_execute 且付费，P0 未接线，绝不暗示已出片）。
+ *
+ * 移动端不自造 isMobileLayout 分支或 767px 补丁，编排归 MobileCanvasShell（AGENTS.md 移动端规则）；
+ * 色值只消费 design-tokens.css 的 L2/L3 令牌（无裸色值、透明度字面量或深色专用类）。
+ */
+const props = defineProps<{ chainId: string; sessionId: string }>()
+const emit = defineEmits<{ 'locate-node': [nodeId: string] }>()
+
+interface StageMeta {
+  stageId: CreationChainStageId
+  label: string
+  confirmation: CreationChainConfirmation
+  /** P0 仅开放 S1–S4 交互；S5–S7 以「后续阶段」诚实占位。 */
+  p0Visible: boolean
+}
+
+const STAGE_META: readonly StageMeta[] = [
+  { stageId: 'S1', label: '立项确认（可跳过）', confirmation: 'soft', p0Visible: true },
+  { stageId: 'S2', label: '大纲', confirmation: 'none', p0Visible: true },
+  { stageId: 'S3', label: '分集梗概', confirmation: 'none', p0Visible: true },
+  { stageId: 'S4', label: '剧本冻结硬门', confirmation: 'hard_freeze', p0Visible: true },
+  { stageId: 'S5', label: '分镜表', confirmation: 'none', p0Visible: false },
+  { stageId: 'S6', label: '交付计划', confirmation: 'none', p0Visible: false },
+  { stageId: 'S7', label: '降级交付：草稿 + 说明单', confirmation: 'hard_execute', p0Visible: false },
+]
+
+const STATUS_LABEL: Record<CreationChainStageStatus, string> = {
+  pending: '待开始',
+  running: '进行中',
+  done: '已完成',
+  stale: '需回溯',
+  failed: '失败',
+}
+
+const STATE_LABEL: Record<CreationChainExecutionState, string> = {
+  running: '链路进行中',
+  awaiting_user: '等待确认',
+  needs_repair: '需修复',
+  completed: '链路已结束',
+  cancelled: '链路已取消',
+}
+
+const chainView = ref<CreationChainView | null>(null)
+const loading = ref(false)
+const loadError = ref<string | null>(null)
+const impactBusy = ref(false)
+const impactError = ref<string | null>(null)
+const impactPreview = ref<CreationChainImpactView | null>(null)
+const impactFromStage = ref<Exclude<CreationChainStageId, 'S7'> | null>(null)
+
+/** chainId 为空时由 GET 响应给出权威 id；非空时优先用服务端 id。 */
+const resolvedChainId = computed(() => chainView.value?.id || props.chainId)
+const isTerminal = computed(
+  () => chainView.value?.state === 'completed' || chainView.value?.state === 'cancelled',
+)
+const hasChain = computed(() => chainView.value !== null)
+const stateLabel = computed(() => (chainView.value ? STATE_LABEL[chainView.value.state] : '未启动'))
+const doneInP0Count = computed(
+  () => chainView.value?.stages.filter((s) => STAGE_META.slice(0, 4).some((m) => m.stageId === s.stageId) && s.status === 'done').length ?? 0,
+)
+const needsGateConfirm = computed(
+  () => chainView.value?.state === 'awaiting_user'
+    && (chainView.value.currentStage === 'S4' || chainView.value.currentStage === 'S7'),
+)
+
+const stageRows = computed(() =>
+  STAGE_META.map((meta) => {
+    const fact = chainView.value?.stages.find((s) => s.stageId === meta.stageId)
+    return {
+      ...meta,
+      status: fact?.status ?? 'pending',
+      artifactNodeId: fact?.artifactNodeId,
+      artifactNodeIds: fact?.artifactNodeIds ?? [],
+      isCurrent: chainView.value?.currentStage === meta.stageId,
+      canPreviewImpact: meta.p0Visible && meta.stageId !== 'S7',
+    }
+  }),
+)
+
+/** 默认只读：无链时不建链，由用户显式点击「启动剧情七步链路」才传 create=true。 */
+async function load() {
+  if (!props.sessionId) return
+  loading.value = true
+  loadError.value = null
+  try {
+    const { data } = await creationChainApi.get(props.sessionId)
+    chainView.value = data
+    impactPreview.value = null
+    impactFromStage.value = null
+    impactError.value = null
+  } catch {
+    chainView.value = null
+    loadError.value = '链路状态加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function startChain() {
+  if (!props.sessionId || loading.value) return
+  loading.value = true
+  loadError.value = null
+  try {
+    const { data } = await creationChainApi.get(props.sessionId, { create: true })
+    chainView.value = data
+    impactPreview.value = null
+    impactError.value = null
+  } catch {
+    chainView.value = null
+    loadError.value = '启动剧情七步链路失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 仅调用只读 preview，绝不写库；用户再显式点击「确认执行回溯」才调 confirmImpact。 */
+async function previewImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
+  if (isTerminal.value || !resolvedChainId.value) return
+  impactBusy.value = true
+  impactError.value = null
+  try {
+    const { data } = await creationChainApi.previewImpact(resolvedChainId.value, stageId)
+    impactFromStage.value = stageId
+    impactPreview.value = data
+  } catch {
+    impactPreview.value = null
+    impactFromStage.value = null
+    impactError.value = '回溯影响面预览失败'
+  } finally {
+    impactBusy.value = false
+  }
+}
+
+async function confirmImpact() {
+  if (!impactFromStage.value || !resolvedChainId.value || impactBusy.value) return
+  impactBusy.value = true
+  impactError.value = null
+  try {
+    const evidence = chainView.value?.state === 'awaiting_user' ? 'impact_confirm' : undefined
+    await creationChainApi.confirmImpact(resolvedChainId.value, impactFromStage.value, evidence)
+    impactPreview.value = null
+    impactFromStage.value = null
+    await load()
+  } catch {
+    impactError.value = '确认执行回溯失败'
+  } finally {
+    impactBusy.value = false
+  }
+}
+
+async function confirmHardGate() {
+  if (!resolvedChainId.value || !chainView.value) return
+  const stageId = chainView.value.currentStage
+  if (stageId !== 'S4' && stageId !== 'S7') return
+  impactBusy.value = true
+  impactError.value = null
+  try {
+    await creationChainApi.confirmStage(resolvedChainId.value, stageId)
+    await load()
+  } catch {
+    impactError.value = stageId === 'S4' ? '剧本冻结尚未批准，无法确认' : '执行确认失败'
+  } finally {
+    impactBusy.value = false
+  }
+}
+
+function locate(nodeId?: string) {
+  if (!nodeId) return
+  emit('locate-node', nodeId)
+}
+
+onMounted(() => {
+  void load()
+})
+
+watch(() => props.sessionId, () => {
+  void load()
+})
+</script>
+
+<template>
+  <section class="creation-chain-strip" data-testid="creation-chain-strip" aria-label="七步创作链路进度">
+    <header class="creation-chain-strip__head">
+      <span class="creation-chain-strip__brand">创作链路</span>
+      <span v-if="chainView" class="creation-chain-strip__state" data-testid="creation-chain-state">
+        {{ stateLabel }} · 当前 {{ chainView.currentStage }} · S1–S4 {{ doneInP0Count }}/4
+      </span>
+      <button
+        v-if="loadError"
+        type="button"
+        class="creation-chain-strip__link"
+        @click="load"
+      >{{ loadError }}，重试</button>
+      <span v-else-if="loading" class="creation-chain-strip__muted">加载中…</span>
+      <button
+        v-else-if="!hasChain"
+        type="button"
+        class="creation-chain-strip__link"
+        data-testid="creation-chain-start"
+        @click="startChain"
+      >启动剧情七步链路</button>
+    </header>
+
+    <p v-if="needsGateConfirm" class="creation-chain-strip__preview" data-testid="creation-chain-gate-confirm">
+      {{ chainView?.currentStage === 'S4' ? '剧本冻结硬门需确认（S4）' : '执行/渲染硬门需确认（S7）' }}
+      <button
+        type="button"
+        class="creation-chain-strip__link"
+        :disabled="impactBusy"
+        @click="confirmHardGate"
+      >确认硬门</button>
+    </p>
+
+    <ol class="creation-chain-strip__steps">
+      <li
+        v-for="stage in stageRows"
+        :key="stage.stageId"
+        class="creation-chain-strip__step"
+        :class="{
+          'is-current': stage.isCurrent,
+          'is-done': stage.status === 'done',
+          'is-stale': stage.status === 'stale',
+          'is-failed': stage.status === 'failed',
+          'is-future': !stage.p0Visible,
+        }"
+        :data-stage-id="stage.stageId"
+        :data-status="stage.status"
+        :data-confirmation="stage.confirmation"
+        data-testid="creation-chain-step"
+      >
+        <span class="creation-chain-strip__stage-id">{{ stage.stageId }}</span>
+        <span class="creation-chain-strip__label">{{ stage.label }}</span>
+        <span class="creation-chain-strip__status">
+          {{ stage.p0Visible ? STATUS_LABEL[stage.status] : '后续阶段' }}
+        </span>
+        <button
+          v-if="stage.artifactNodeId"
+          type="button"
+          class="creation-chain-strip__link"
+          :data-locate-node-id="stage.artifactNodeId"
+          @click="locate(stage.artifactNodeId)"
+        >定位产物</button>
+        <button
+          v-if="stage.canPreviewImpact && resolvedChainId"
+          type="button"
+          class="creation-chain-strip__link"
+          :disabled="impactBusy || isTerminal"
+          :data-impact-from="stage.stageId"
+          @click="previewImpact(stage.stageId as Exclude<CreationChainStageId, 'S7'>)"
+        >回溯影响面</button>
+      </li>
+    </ol>
+
+    <p v-if="impactError" class="creation-chain-strip__error" role="alert">{{ impactError }}</p>
+    <div v-if="impactPreview" class="creation-chain-strip__preview" data-testid="creation-chain-impact-preview">
+      <p>
+        回溯影响面：受影响阶段 {{ impactPreview.affectedStages.join('、') || '无' }}
+        ｜ 自动重跑 {{ impactPreview.autoRerunStages.join('、') || '无' }}
+        ｜ 需人工确认 {{ impactPreview.manualConfirmStages.join('、') || '无' }}
+        ｜ {{ impactPreview.requireReconfirm ? '需重新确认冻结/交付' : '无需重新确认' }}
+      </p>
+      <p v-if="impactPreview.affectedNodeIds.length">
+        受影响产物节点：{{ impactPreview.affectedNodeIds.join('、') }}
+      </p>
+      <button
+        type="button"
+        class="creation-chain-strip__link"
+        data-testid="creation-chain-impact-confirm"
+        :disabled="impactBusy"
+        @click="confirmImpact"
+      >确认执行回溯</button>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.creation-chain-strip {
+  position: relative;
+  z-index: var(--lnk-z-canvas-ui);
+  margin: var(--lnk-space-2) var(--lnk-space-4);
+  padding: var(--lnk-space-2) var(--lnk-space-3);
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-lg);
+  background: var(--lnk-surface-raised);
+  box-shadow: var(--lnk-shadow-sm);
+  color: var(--lnk-text-primary);
+  font-size: var(--lnk-text-xs);
+  line-height: var(--lnk-lh-xs);
+}
+
+.creation-chain-strip__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lnk-space-2);
+  margin-bottom: var(--lnk-space-2);
+}
+
+.creation-chain-strip__brand {
+  font-weight: var(--lnk-weight-semibold);
+  color: var(--lnk-text-primary);
+}
+
+.creation-chain-strip__state {
+  color: var(--lnk-text-secondary);
+}
+
+.creation-chain-strip__muted {
+  color: var(--lnk-text-muted);
+}
+
+.creation-chain-strip__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lnk-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.creation-chain-strip__step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lnk-space-1);
+  min-height: var(--lnk-control-sm);
+  padding: var(--lnk-space-1) var(--lnk-space-2);
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-md);
+  background: var(--lnk-surface-base);
+}
+
+/* P0 未开放阶段用 muted 语义色与 sunken 面表达「后续」，不引入裸 opacity 数字；
+   置于 .is-current 之前，避免当前阶段落在 S5–S7 时被后续态盖掉高亮 */
+.creation-chain-strip__step.is-future {
+  background: var(--lnk-surface-sunken);
+  color: var(--lnk-text-muted);
+}
+
+.creation-chain-strip__step.is-future .creation-chain-strip__stage-id,
+.creation-chain-strip__step.is-future .creation-chain-strip__label,
+.creation-chain-strip__step.is-future .creation-chain-strip__status {
+  color: var(--lnk-text-muted);
+}
+
+.creation-chain-strip__step.is-current {
+  border-color: var(--lnk-accent-border);
+  background: var(--lnk-accent-subtle);
+}
+
+.creation-chain-strip__step.is-done {
+  border-color: var(--lnk-success-border);
+  background: var(--lnk-success-bg);
+}
+
+.creation-chain-strip__step.is-stale {
+  border-color: var(--lnk-warning-border);
+  background: var(--lnk-warning-bg);
+}
+
+.creation-chain-strip__step.is-failed {
+  border-color: var(--lnk-error-border);
+  background: var(--lnk-error-bg);
+}
+
+.creation-chain-strip__stage-id {
+  color: var(--lnk-accent-text);
+  font-weight: var(--lnk-weight-semibold);
+  font-family: var(--lnk-font-mono);
+}
+
+.creation-chain-strip__label {
+  color: var(--lnk-text-primary);
+}
+
+.creation-chain-strip__status {
+  color: var(--lnk-text-secondary);
+  font-size: var(--lnk-text-2xs);
+  line-height: var(--lnk-lh-2xs);
+}
+
+.creation-chain-strip__link {
+  border: 1px solid var(--lnk-border-default);
+  border-radius: var(--lnk-radius-sm);
+  padding: 0 var(--lnk-space-1);
+  min-height: var(--lnk-control-sm);
+  background: var(--lnk-surface-sunken);
+  color: var(--lnk-accent-text);
+  font-size: var(--lnk-text-2xs);
+  line-height: var(--lnk-lh-2xs);
+  cursor: pointer;
+}
+
+.creation-chain-strip__link:hover:not(:disabled) {
+  background: var(--lnk-hover-overlay);
+}
+
+.creation-chain-strip__link:disabled {
+  color: var(--lnk-text-disabled);
+  cursor: not-allowed;
+}
+
+.creation-chain-strip__link:focus-visible {
+  outline: 2px solid var(--lnk-border-focus);
+  outline-offset: 2px;
+}
+
+.creation-chain-strip__error {
+  margin: var(--lnk-space-2) 0 0;
+  color: var(--lnk-error);
+}
+
+.creation-chain-strip__preview {
+  margin: var(--lnk-space-2) 0 0;
+  color: var(--lnk-text-secondary);
+}
+
+.creation-chain-strip__preview p {
+  margin: 0 0 var(--lnk-space-1);
+}
+</style>

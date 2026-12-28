@@ -77,6 +77,7 @@ import NodePanelDock from '@/components/canvas/NodePanelDock.vue'
 import DockStudioToolbar from '@/components/canvas/DockStudioToolbar.vue'
 import DockNoticeLayer from '@/components/notice/DockNoticeLayer.vue'
 import WorkspaceTopBar from '@/components/canvas/WorkspaceTopBar.vue'
+import CreationChainStrip from '@/components/workflow/CreationChainStrip.vue'
 import RefineCanvasBack from '@/components/canvas/RefineCanvasBack.vue'
 import MembershipModal from '@/components/membership/MembershipModal.vue'
 import type { MobileAppTab } from '@/components/mobile/MobileTabBar.vue'
@@ -6401,11 +6402,20 @@ onUnmounted(() => {
             @action="undoLastDelete"
           />
         </Teleport>
-        <WorkspaceTopBar
-          v-if="!canvasChromeHidden && !isMobileLayout"
-          :project-name="sessionTitle"
-          @go-gallery="backToCreationHome"
-        />
+        <!-- 七步链进度条骨架（Task 6 P0）：沿用 WorkspaceTopBar 既有 PC chrome 门控，
+             页面层不新增 isMobileLayout 分支；移动端编排归 MobileCanvasShell。
+             chainId 留空 = 由组件按 sessionId 调 GET 取得权威 chain.id。 -->
+        <template v-if="!canvasChromeHidden && !isMobileLayout">
+          <WorkspaceTopBar
+            :project-name="sessionTitle"
+            @go-gallery="backToCreationHome"
+          />
+          <CreationChainStrip
+            chain-id=""
+            :session-id="sessionId"
+            @locate-node="focusNodeById"
+          />
+        </template>
 
         <!-- 2026-10-26 规格收敛 v2（D7）：PC 项目面板已退场（切换项目 = 返回创作首页）。 -->
 

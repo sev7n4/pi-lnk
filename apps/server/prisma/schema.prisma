@@ -338,6 +338,47 @@ model Story {
   updatedAt    DateTime @updatedAt
 }
 
+/// 七步创作链项目级状态（spec 2026-12-27-seven-step-creation-chain-architecture-design §6.1）：
+/// - storyId 暂不建 relation（遵循既有 Story 独立维护方式，避免影响 User/Session 级联）；
+///   sessionId 存 Session.id 字符串。
+/// - planDigest = sha256(normalizeChainPlan(plan)) 前 12 位，推进前必须比对。
+/// - format 链路入口闭集 drama_short | drama_long，阶段中途不可切换。
+model CreationChain {
+  id            String   @id @default(cuid())
+  storyId       String?
+  sessionId     String   @unique
+  format        String   @default("drama_short")
+  planJson      String
+  planDigest    String
+  state         String   @default("running")
+  currentStage  String   @default("S1")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+/// 阶段事实与依赖（spec §6.1）：按 (chainId, stageId) 唯一索引阶段状态、
+/// 产物锚点、stale 来源与有界自动重跑计数。
+/// autoRerunCount 仅服务有界自动重跑（上界 3 次），由派发 autoRerun 时事务级递增，
+/// 达到上界即停止自动重跑并转 needs_repair。
+model CreationChainStage {
+  id              String   @id @default(cuid())
+  chainId         String
+  stageId         String
+  status          String   @default("pending")
+  artifactNodeId  String?
+  /// S3「一集一节点」多产物阶段的节点 id JSON 数组（SQLite 不支持标量列表）。
+  artifactNodeIds String?
+  /// 显式确认门确认标记（S4 重冻结 / S7 执行确认，confirm 端点写入）。
+  confirmed       Boolean  @default(false)
+  artifactHash    String?
+  staleFromStage  String?
+  autoRerunCount  Int      @default(0)
+  detail          String?
+  updatedAt       DateTime @updatedAt
+
+  @@unique([chainId, stageId])
+}
+
 model Session {
   id                   String         @id @default(cuid())
   title                String         @default("未命名画布")

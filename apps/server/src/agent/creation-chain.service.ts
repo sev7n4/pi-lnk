@@ -1,0 +1,484 @@
+import { Inject, Injectable, Optional } from '@nestjs/common'
+import { createHash } from 'node:crypto'
+import type { Prisma } from '@prisma/client'
+import {
+	CHAIN_STAGE_IDS,
+	chainImpact,
+	decideChainStep,
+	stageArtifactNodeIds,
+	validateChainPlan,
+	type CanvasAction,
+	type CanvasData,
+	type ChainExecutionFacts,
+	type ChainFormat,
+	type ChainImpact,
+	type ChainPlan,
+	type ChainStageFact,
+	type ChainStageId,
+} from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
+import { PrismaService } from '../prisma/prisma.service'
+import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
+import { isScriptFreezeApproved, ScriptFreezeProjectionService } from './script-freeze-projection.service'
+
+/** 付费执行器注入口：编排层绝不直接调用 run_*，仅 S7 经硬门②确认后的 dispatch 可透传。 */
+export interface ChainPaidActions {
+	runGenerate?: (...args: unknown[]) => Promise<unknown>
+}
+
+/** 阶段执行器（drama-* skill）产出注入口；本服务只做 IO 与合规 op 转换，绝不自行生成业务正文。
+ *  `nodeId`/`content` 供单产物阶段（S1/S2/S4）便捷使用；
+ *  `nodes` 供 S3「一集一节点」等多产物阶段锚定全集（AC-2 / Important 6）。 */
+export interface ChainStageDirective {
+	nodeId?: string
+	content?: string
+	nodes?: Array<{ nodeId: string; content: string }>
+}
+
+export class ChainStateEvidenceError extends Error {
+	constructor(readonly state: string) {
+		super(`chain_state_${state}_requires_evidence`)
+	}
+}
+
+export class ChainConfirmError extends Error {
+	constructor(readonly reason: string) {
+		super(reason)
+	}
+}
+
+/** 读取 `CreationChainStage.artifactNodeIds` 的 JSON 数组（SQLite 标量列表以 JSON 字符串存储）。 */
+export function parseArtifactNodeIds(raw: unknown): string[] | undefined {
+	if (typeof raw !== 'string' || !raw.trim()) return undefined
+	try {
+		const parsed = JSON.parse(raw)
+		if (!Array.isArray(parsed)) return undefined
+		const ids = parsed.filter((x): x is string => typeof x === 'string' && !!x.trim())
+		return ids.length ? ids : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/** spec §5.2 每阶段唯一输出产物锚点（与 shared creationChain.ts 校验口径一致）。 */
+const STAGE_OUTPUT_ANCHOR: Record<ChainStageId, ChainPlan['stages'][number]['outputAnchor']> = {
+	S1: 'story_row',
+	S2: 'outline_text',
+	S3: 'episode_synopsis_text',
+	S4: 'script_text_frozen',
+	S5: 'storyboard_table',
+	S6: 'delivery_plan',
+	S7: 'degrade_delivery',
+}
+
+class ChainCanvasWriteError extends Error {
+	constructor(readonly outcome: string) {
+		super(`governed canvas write not applied: ${outcome}`)
+	}
+}
+
+/** S4 冻结投影失败（唯一 producer 未落 Story.contentHash）⇒ 事务回滚并 needs_repair。 */
+class ChainFreezeProjectionError extends Error {
+	constructor() {
+		super('script_freeze_projection_failed')
+	}
+}
+
+/** 写前指令/产物锚点守卫失败（如 S3 复用 S2 节点）⇒ 零画布写入并 needs_repair。 */
+class ChainDirectiveError extends Error {
+	constructor(readonly reason: string) {
+		super(reason)
+	}
+}
+
+/**
+ * 七步链服务端 IO 层（spec §5.1 分层不变量）：
+ * - 判定全下沉 shared（`validateChainPlan` / `chainImpact` / `decideChainStep`），本服务只做事实组装与合规 op 转换；
+ * - 画布正文写入唯一通道 `transactGovernedCanvasOps`（事务 + op 语义 + stagedActions 守卫）；
+ * - S4 冻结唯一 producer 仍是 `ScriptFreezeProjectionService.isScriptFreezeApproved` / `projectOnTextWrite`；
+ * - `autoRerunCount` 仅在实际派发 `autoRerun` 的事务内递增（`applyImpact` 只标 stale），保证 ≤3 次实际执行。
+ */
+@Injectable()
+export class CreationChainService {
+	/** 阶段执行器产出按 chainId 隔离，杜绝多链串扰（HTTP 注入端点 P1/P2 再接）。 */
+	private readonly stageDirectives = new Map<string, Partial<Record<ChainStageId, ChainStageDirective>>>()
+
+	constructor(
+		@Inject(PrismaService) private readonly prisma: PrismaService,
+		@Optional() private readonly paid: ChainPaidActions = {},
+		@Optional() private readonly scriptFreezeProjection?: ScriptFreezeProjectionService,
+	) {}
+
+	/** 显式指令注入口：仅由真实阶段执行器（drama-* skill）经本方法写入，服务不生成业务正文。 */
+	setStageDirective(chainId: string, stageId: ChainStageId, directive: ChainStageDirective): void {
+		if (!chainId) return
+		let byStage = this.stageDirectives.get(chainId)
+		if (!byStage) {
+			byStage = {}
+			this.stageDirectives.set(chainId, byStage)
+		}
+		byStage[stageId] = directive
+	}
+
+	getStageDirective(chainId: string, stageId: ChainStageId): ChainStageDirective | undefined {
+		return this.stageDirectives.get(chainId)?.[stageId]
+	}
+
+	compilePlan(format: ChainFormat): ChainPlan {
+		const plan: ChainPlan = {
+			format,
+			stages: CHAIN_STAGE_IDS.map((stageId, idx) => ({
+				stageId,
+				inputAnchor: idx === 0 ? ['brief'] : [STAGE_OUTPUT_ANCHOR[CHAIN_STAGE_IDS[idx - 1]]],
+				outputAnchor: STAGE_OUTPUT_ANCHOR[stageId],
+				confirmation: stageId === 'S1' ? 'soft' : stageId === 'S4' ? 'hard_freeze' : stageId === 'S7' ? 'hard_execute' : 'none',
+				paid: stageId === 'S7',
+				dependsOn: idx === 0 ? [] : [CHAIN_STAGE_IDS[idx - 1]],
+			})),
+			gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+		}
+		const v = validateChainPlan(plan)
+		if (!v.ok) throw new Error(`invalid chain plan: ${v.errors.join('; ')}`)
+		return v.plan
+	}
+
+	/** 锚点 hash 只从画布真实节点正文计算，禁模型自报。 */
+	computeArtifactHash(content: string): string {
+		return createHash('sha256').update(content.trim(), 'utf8').digest('hex').slice(0, 12)
+	}
+
+	async readFacts(chainId: string, plan: ChainPlan, digest: string): Promise<ChainExecutionFacts> {
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
+		const stages: ChainStageFact[] = CHAIN_STAGE_IDS.map((stageId) => {
+			const r = rows.find((x) => x.stageId === stageId)
+			return {
+				stageId,
+				status: (r?.status ?? 'pending') as ChainStageFact['status'],
+				artifactNodeId: r?.artifactNodeId ?? undefined,
+				artifactNodeIds: parseArtifactNodeIds(r?.artifactNodeIds),
+				staleFromStage: r?.staleFromStage ?? undefined,
+				artifactHash: r?.artifactHash ?? undefined,
+				autoRerunCount: r?.autoRerunCount ?? 0,
+				confirmed: r?.confirmed ?? r?.status === 'done',
+			}
+		})
+		const gate = await this.prisma.pendingInterruption?.findFirst?.({
+			where: { threadId: chain?.sessionId, status: 'answered' },
+			orderBy: { createdAt: 'desc' },
+		})
+		const pendingScriptFreezeApproved = !!gate && isScriptFreezeApproved({
+			status: gate.status,
+			questionsJson: gate.questionsJson ?? null,
+			answerJson: gate.answerJson ?? null,
+		})
+		const story = chain?.storyId
+			? (await this.prisma.story?.findUnique?.({ where: { id: chain.storyId } }))
+				?? (await this.prisma.story?.findFirst?.({ where: { sessionId: chain.sessionId } }))
+			: await this.prisma.story?.findFirst?.({ where: { sessionId: chain?.sessionId } })
+		return {
+			planDigest: chain?.planDigest ?? digest,
+			state: (chain?.state ?? 'running') as ChainExecutionFacts['state'],
+			stages,
+			storyContentHash: story?.contentHash ?? undefined,
+			storyLockedVersion: story?.lockedVersion ?? undefined,
+			pendingScriptFreezeApproved,
+		}
+	}
+
+	/** 纯只读影响面预览：零写库，映射所有受影响阶段的 artifactNodeId + artifactNodeIds。 */
+	async previewImpact(chainId: string, plan: ChainPlan, fromStage: ChainStageId): Promise<ChainImpact> {
+		const impact = chainImpact(plan, fromStage)
+		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
+		const affectedNodeIds: string[] = []
+		const seen = new Set<string>()
+		for (const stageId of impact.affectedStages) {
+			const row = rows.find((x) => x.stageId === stageId)
+			if (!row) continue
+			for (const id of stageArtifactNodeIds({
+				stageId,
+				status: 'done',
+				artifactNodeId: row.artifactNodeId ?? undefined,
+				artifactNodeIds: parseArtifactNodeIds(row.artifactNodeIds),
+				autoRerunCount: 0,
+			})) {
+				if (seen.has(id)) continue
+				seen.add(id)
+				affectedNodeIds.push(id)
+			}
+		}
+		return { ...impact, affectedNodeIds }
+	}
+
+	/**
+	 * 用户确认影响面后把受影响阶段标 stale（含真实受影响节点清单）。
+	 * ⚠️ 计数裁决：本方法**不**递增 `autoRerunCount`；仅在 tick 实际派发 autoRerun 时事务级递增。
+	 * ⚠️ 状态纪律（Minor 15）：非 `running` 态拒绝无证据重置；仅 `awaiting_user` 可凭显式证据键恢复。
+	 */
+	async applyImpact(
+		chainId: string,
+		plan: ChainPlan,
+		fromStage: ChainStageId,
+		opts?: { evidence?: string },
+	): Promise<ChainImpact> {
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		if (chain?.state && chain.state !== 'running') {
+			if (chain.state !== 'awaiting_user' || !opts?.evidence?.trim()) {
+				throw new ChainStateEvidenceError(chain.state)
+			}
+		}
+		const preview = await this.previewImpact(chainId, plan, fromStage)
+		await this.runInTransaction(async (tx) => {
+			const rows = await tx.creationChainStage.findMany({ where: { chainId } })
+			for (const stageId of preview.affectedStages) {
+				const row = rows.find((x) => x.stageId === stageId)
+				if (!row) continue
+				await tx.creationChainStage.update({
+					where: { id: row.id },
+					data: { status: 'stale', staleFromStage: fromStage, confirmed: false, detail: null },
+				})
+			}
+			await tx.creationChain.update({
+				where: { id: chainId },
+				data: { state: 'running', currentStage: preview.affectedStages[0] ?? 'S1' },
+			})
+		})
+		return preview
+	}
+
+	/**
+	 * 硬门阶段显式确认恢复（Critical 1）：
+	 * - S4 必须已由 `isScriptFreezeApproved` 批准（经 readFacts().pendingScriptFreezeApproved 核验）；
+	 * - S7 设 `confirmed=true`（付费阶段永不自动重跑，只有确认后才可 dispatch）；
+	 * - 两者均清 `staleFromStage` 并把 status 复位为 pending，使下一 tick 进入硬门检查而非再落 stale handoff。
+	 */
+	async confirmHardStage(chainId: string, plan: ChainPlan, stageId: 'S4' | 'S7'): Promise<void> {
+		const facts = await this.readFacts(chainId, plan, chainPlanDigest(plan))
+		if (stageId === plan.gates.hardFreeze && !facts.pendingScriptFreezeApproved) {
+			throw new ChainConfirmError('script_freeze_approval_required')
+		}
+		await this.runInTransaction(async (tx) => {
+			await tx.creationChainStage.updateMany({
+				where: { chainId, stageId },
+				data: {
+					status: 'pending',
+					staleFromStage: null,
+					detail: null,
+					confirmed: stageId === plan.gates.hardExecute,
+				},
+			})
+			await tx.creationChain.update({
+				where: { id: chainId },
+				data: { state: 'running', currentStage: stageId },
+			})
+		})
+	}
+
+	/** 单次推进：唯一判定入口 `decideChainStep`，处理全部 7 种决策。 */
+	async tick(chainId: string): Promise<ReturnType<typeof decideChainStep>> {
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		if (!chain) return { kind: 'noop' }
+		let v: ReturnType<typeof validateChainPlan>
+		try {
+			v = validateChainPlan(JSON.parse(chain.planJson))
+		} catch {
+			return this.markRepair(chainId, 'S1', 'invalid_plan_json')
+		}
+		if (!v.ok) return this.markRepair(chainId, 'S1', 'invalid_plan')
+
+		const facts = await this.readFacts(chainId, v.plan, chain.planDigest)
+		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan))
+		switch (decision.kind) {
+			case 'noop':
+				return decision
+			case 'complete':
+				await this.updateChainState(chainId, 'completed')
+				return decision
+			case 'advance':
+				await this.updateChainState(chainId, 'running', decision.stageId)
+				return decision
+			case 'handoff':
+			case 'repair':
+				await this.updateChainState(chainId, decision.kind === 'handoff' ? 'awaiting_user' : 'needs_repair', decision.stageId)
+				await this.updateStageDetail(chainId, decision.stageId, decision.reason)
+				return decision
+			case 'dispatch':
+			case 'autoRerun':
+				return this.executeDirective(chainId, chain.sessionId, v.plan, facts, decision)
+		}
+	}
+
+	private async executeDirective(
+		chainId: string,
+		sessionId: string,
+		plan: ChainPlan,
+		facts: ChainExecutionFacts,
+		decision: Extract<ReturnType<typeof decideChainStep>, { kind: 'dispatch' | 'autoRerun' }>,
+	): Promise<ReturnType<typeof decideChainStep>> {
+		const stageId = decision.stageId
+		const directive = this.stageDirectives.get(chainId)?.[stageId]
+		const targets = this.resolveDirectiveTargets(directive)
+		if (!targets.length) {
+			return this.markRepair(chainId, stageId, 'missing_stage_directive')
+		}
+		// S4 冻结唯一 producer 守卫：未冻结不得写定稿正文（AC-3 / AC-11）。
+		if (stageId === plan.gates.hardFreeze) {
+			const stageFact = facts.stages.find((s) => s.stageId === stageId)
+			if (!facts.pendingScriptFreezeApproved && !stageFact?.confirmed) {
+				await this.updateChainState(chainId, 'awaiting_user', stageId)
+				await this.updateStageDetail(chainId, stageId, 'script_freeze_required')
+				return { kind: 'handoff', stageId, reason: 'script_freeze_required' }
+			}
+		}
+		// 付费隔离：仅 S7 经确认后的 dispatch 可透传付费执行器；autoRerun 与 S5 永不调用 run_*。
+		if (decision.kind === 'dispatch' && stageId === plan.gates.hardExecute && this.paid.runGenerate) {
+			await this.paid.runGenerate({ chainId, stageId })
+		}
+
+		try {
+			await this.runInTransaction(async (tx) => {
+				// 把 transactGovernedCanvasOps 绑定到外层 tx：画布 op 写、S4 冻结投影、
+				// 阶段 upsert 与 autoRerunCount 递增同事务原子落库（无嵌套事务）。
+				const scoped = {
+					$transaction: (fn: (client: Prisma.TransactionClient) => Promise<unknown>) => fn(tx),
+				} as unknown as Pick<PrismaService, '$transaction'>
+				const outcome = await transactGovernedCanvasOps(scoped, sessionId, (canvas) => {
+					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何其他阶段的产物节点（含多节点全集）；
+					// S3 必须存在独立 S2 锚点且全部节点与 S2 不相交（否则先覆盖 S2 正文）。
+					const s2 = facts.stages.find((s) => s.stageId === 'S2')
+					const s2NodeIds = new Set(s2 ? stageArtifactNodeIds(s2) : [])
+					if (stageId === 'S3' && s2NodeIds.size === 0) {
+						throw new ChainDirectiveError('missing_s2_artifact_anchor')
+					}
+					const targetIds = new Set<string>()
+					for (const target of targets) {
+						if (targetIds.has(target.nodeId)) throw new ChainDirectiveError('artifact_node_duplicate')
+						targetIds.add(target.nodeId)
+						if (stageId === 'S3' && s2NodeIds.has(target.nodeId)) {
+							throw new ChainDirectiveError('artifact_node_conflict_S2')
+						}
+						const conflict = facts.stages.find((s) =>
+							s.stageId !== stageId && stageArtifactNodeIds(s).includes(target.nodeId))
+						if (conflict) {
+							throw new ChainDirectiveError(`artifact_node_conflict_${conflict.stageId}`)
+						}
+						if (canvas.nodes.some((n) => n.id === target.nodeId && n.type !== 'text')) {
+							throw new ChainDirectiveError('artifact_node_type_mismatch')
+						}
+					}
+					const ops: CanvasAction[] = targets.map((target) => ({
+						type: canvas.nodes.some((n) => n.id === target.nodeId) ? 'update_node' : 'add_node',
+						payload: { id: target.nodeId, nodeType: 'text', data: { content: target.content } },
+					}))
+					return { ops }
+				}, { onStaged: 'skip' })
+				if (outcome.outcome !== 'applied') throw new ChainCanvasWriteError(outcome.outcome)
+				// hash 只从落库后的真实画布节点正文计算，禁 directive 自报（acceptor 守卫可能拒绝合并）。
+				const contents = targets.map((target) => {
+					const content = this.canvasNodeContent(outcome.canvas, target.nodeId)
+					if (content === undefined || content.trim() !== target.content.trim()) {
+						throw new ChainDirectiveError('canvas_artifact_mismatch')
+					}
+					return { nodeId: target.nodeId, content }
+				})
+				const nodeIds = contents.map((c) => c.nodeId)
+				if (stageId === plan.gates.hardFreeze) {
+					if (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()
+					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, outcome.canvas, nodeIds)
+					// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，
+					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
+					if (!frozen) throw new ChainFreezeProjectionError()
+				}
+				// 单节点保持与既有 Story.contentHash 口径一致；多节点按 id 排序做确定性摘要（spec §6.1）。
+				const artifactHash = contents.length === 1
+					? this.computeArtifactHash(contents[0]!.content)
+					: this.computeArtifactHash(JSON.stringify(
+						[...contents].sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+							.map((c) => [c.nodeId, c.content]),
+					))
+				const singleNodeId = nodeIds.length === 1 ? nodeIds[0]! : null
+				const multiNodeIds = nodeIds.length > 1 ? JSON.stringify(nodeIds) : null
+				await tx.creationChainStage.upsert({
+					where: { chainId_stageId: { chainId, stageId } },
+					create: {
+						chainId,
+						stageId,
+						status: 'done',
+						artifactNodeId: singleNodeId,
+						artifactNodeIds: multiNodeIds,
+						artifactHash,
+						confirmed: true,
+						autoRerunCount: decision.kind === 'autoRerun' ? 1 : 0,
+						staleFromStage: null,
+						detail: null,
+					},
+					update: {
+						status: 'done',
+						artifactNodeId: singleNodeId,
+						artifactNodeIds: multiNodeIds,
+						artifactHash,
+						confirmed: true,
+						...(decision.kind === 'autoRerun' ? { autoRerunCount: { increment: 1 } } : {}),
+						staleFromStage: null,
+						detail: null,
+					},
+				})
+				const idx = CHAIN_STAGE_IDS.indexOf(stageId)
+				await tx.creationChain.update({
+					where: { id: chainId },
+					data: { state: 'running', currentStage: CHAIN_STAGE_IDS[idx + 1] ?? stageId },
+				})
+			})
+		} catch (err) {
+			const reason = err instanceof ChainCanvasWriteError ? `canvas_${err.outcome}`
+				: err instanceof ChainFreezeProjectionError ? 'script_freeze_projection_failed'
+				: err instanceof ChainDirectiveError ? err.reason
+				: 'stage_execution_failed'
+			return this.markRepair(chainId, stageId, reason)
+		}
+		return decision
+	}
+
+	/** 单产物 `nodeId`/`content` 便捷字段与多产物 `nodes` 全集统一归一。 */
+	private resolveDirectiveTargets(directive?: ChainStageDirective): Array<{ nodeId: string; content: string }> {
+		if (!directive) return []
+		if (directive.nodes?.length) {
+			return directive.nodes.filter((n) => n?.nodeId?.trim() && n?.content?.trim())
+		}
+		return directive.nodeId?.trim() && directive.content?.trim()
+			? [{ nodeId: directive.nodeId, content: directive.content }]
+			: []
+	}
+
+	private canvasNodeContent(canvas: CanvasData, nodeId: string): string | undefined {
+		const raw = canvas.nodes.find((n) => n.id === nodeId)?.data?.content
+		return typeof raw === 'string' ? raw : undefined
+	}
+
+	private async runInTransaction<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+		if (typeof this.prisma.$transaction === 'function') {
+			return this.prisma.$transaction(fn)
+		}
+		return fn(this.prisma as unknown as Prisma.TransactionClient)
+	}
+
+	private async updateChainState(chainId: string, state: string, currentStage?: ChainStageId): Promise<void> {
+		await this.prisma.creationChain?.update?.({
+			where: { id: chainId },
+			data: { state, ...(currentStage ? { currentStage } : {}) },
+		})
+	}
+
+	private async updateStageDetail(chainId: string, stageId: ChainStageId, detail: string): Promise<void> {
+		await this.prisma.creationChainStage?.updateMany?.({
+			where: { chainId, stageId },
+			data: { detail },
+		})
+	}
+
+	private async markRepair(chainId: string, stageId: ChainStageId, reason: string) {
+		await this.updateChainState(chainId, 'needs_repair', stageId)
+		await this.updateStageDetail(chainId, stageId, reason)
+		return { kind: 'repair' as const, stageId, reason }
+	}
+}

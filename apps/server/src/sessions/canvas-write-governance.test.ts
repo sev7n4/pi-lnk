@@ -33,6 +33,15 @@ const ALLOWLIST: Record<string, { expected: number; reason: string }> = {
     expected: 1,
     reason: '合规通道本体：transactGovernedCanvasOps（事务内读→op 语义→事务内写回+staged 守卫）',
   },
+  'agent/creation-chain.service.ts': {
+    expected: 0,
+    reason:
+      '七步链编排层（2026-12-28 七步创作链 P0 Task 4）：登记 0 个直接 canvasData 写点——' +
+      '所有阶段正文写入均经 sessions/canvas-op-write.ts 的 transactGovernedCanvasOps，' +
+      '且绑定到外层 $transaction 与阶段 upsert / S4 ScriptFreezeProjection.projectOnTextWrite / ' +
+      'autoRerunCount 递增同事务原子落库（onStaged:skip）；编排层只做 IO 与合规 op 转换，不生成业务正文，' +
+      '故无任何侧道写点（审计登记以固化「0 写点」不变量）',
+  },
   'agent/agent-canvas-tools.service.ts': {
     expected: 5,
     reason: 'persist 家族：事务 + stagedActions 409 + applier（C1 之前的既合规范式）',

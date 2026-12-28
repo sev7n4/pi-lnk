@@ -21,6 +21,7 @@ import { StorageModule } from './storage/storage.module'
 import { ShareModule } from './share/share.module'
 import { SkillsModule } from './skills/skills.module'
 import { ConnectorsModule } from './connectors/connectors.module'
+import { CreationChainController } from './agent/creation-chain.controller'
 
 @Module({
   imports: [
@@ -49,5 +50,7 @@ import { ConnectorsModule } from './connectors/connectors.module'
     SkillsModule,
     ConnectorsModule,
   ],
+  // Task 4 裁决：七步链读/回溯端点注册于 AppModule（CreationChainService 由 AgentModule 导出，单例复用）
+  controllers: [CreationChainController],
 })
 export class AppModule {}

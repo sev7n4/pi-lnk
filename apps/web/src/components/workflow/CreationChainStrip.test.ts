@@ -1,0 +1,210 @@
+/** @vitest-environment node */
+/**
+ * CreationChainStrip 契约守卫（Task 6 / P0 S1–S4 可见）。
+ *
+ * Preflight 裁决：本文件固定跑在 node 环境，采用源码/契约静态断言（不挂载组件、
+ * 不加载 jsdom），规避 web jsdom ESM `ERR_REQUIRE_ESM`（`@exodus/bytes`）问题。
+ *
+ * 锁四件事：
+ *   1. 墨流 Ink Flow 令牌纪律：只消费 design-tokens.css 的 L2/L3（及非色 L1 排版/间距），
+ *      无裸 hex / rgba( / text-white / bg-[# / 旧 --neo-* / L1 色板；
+ *   2. 七阶段结构与诚实性文案：S1「立项确认（可跳过）」、S4「剧本冻结硬门」、
+ *      S7「降级交付：草稿 + 说明单」，绝不暗示已出片；
+ *   3. API 客户端与 Task 4 controller 的真实响应形状对齐（controller 直返裸对象，
+ *      无 `{ code, message, data }` 信封），且不在 web 侧 import `chainPlanDigest`；
+ *   4. 页面接线：CanvasPage 不新增 isMobileLayout 分支 / 767px 补丁，StoriesPage 透出链路状态。
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it, vi } from 'vitest'
+
+const { apiGet, apiPost } = vi.hoisted(() => ({
+  apiGet: vi.fn(),
+  apiPost: vi.fn(),
+}))
+vi.mock('../../services/api', () => ({
+  api: { get: apiGet, post: apiPost },
+}))
+
+import { creationChainApi } from '../../services/creation-chain-api'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const WEB_SRC = join(HERE, '..', '..')
+const read = (...parts: string[]) => readFileSync(join(HERE, ...parts), 'utf8')
+
+/** 剥注释再断言：注释里解释「为什么不用 X」不能把自己判红（项目既有教训）。 */
+const stripComments = (src: string) =>
+  src
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\w])\/\/.*$/gm, '$1')
+
+const COMPONENT = stripComments(read('CreationChainStrip.vue'))
+const API_CLIENT = stripComments(read('..', '..', 'services', 'creation-chain-api.ts'))
+const TOKENS_CSS = readFileSync(join(WEB_SRC, 'styles', 'design-tokens.css'), 'utf8')
+const CONTROLLER = readFileSync(
+  join(WEB_SRC, '..', '..', 'server', 'src', 'agent', 'creation-chain.controller.ts'),
+  'utf8',
+)
+const CANVAS_PAGE = stripComments(readFileSync(join(WEB_SRC, 'pages', 'CanvasPage.vue'), 'utf8'))
+const STORIES_PAGE = stripComments(readFileSync(join(WEB_SRC, 'pages', 'StoriesPage.vue'), 'utf8'))
+
+describe('CreationChainStrip · 墨流令牌纪律', () => {
+  it('源码零裸 hex / rgba( / text-white / bg-[# / 旧 --neo-* / L1 色板', () => {
+    expect(COMPONENT).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+    expect(COMPONENT).not.toContain('rgba(')
+    expect(COMPONENT).not.toContain('text-white')
+    expect(COMPONENT).not.toContain('bg-[#')
+    expect(COMPONENT).not.toContain('bg-white/')
+    expect(COMPONENT).not.toContain('border-white/')
+    expect(COMPONENT).not.toContain('--neo-')
+    // L1 色板（--lnk-ink-500 / --lnk-purple-500 等）禁止直接消费
+    expect(COMPONENT).not.toMatch(/--lnk-(?:ink|purple|cyan|amber|green|red|blue)-\d+/)
+  })
+
+  it('所有 var(--lnk-*) 引用都在 design-tokens.css 中定义，且 L2 深浅同名成对', () => {
+    const refs = [...COMPONENT.matchAll(/var\(\s*(--lnk-[a-z0-9-]+)/g)].map((m) => m[1]!)
+    expect(refs.length, '必须扫到令牌引用（防正则空转假绿）').toBeGreaterThan(6)
+
+    // 注意：design-tokens.css 把 --lnk-text-xs 与 --lnk-lh-xs 写在同一行，必须以行首或分号切分
+    const TOKEN_DECL = /(?:^|;)\s*(--lnk-[a-z0-9-]+)\s*:/gm
+    const defined = new Set<string>()
+    for (const m of TOKENS_CSS.matchAll(TOKEN_DECL)) defined.add(m[1]!)
+    const dangling = refs.filter((r) => !defined.has(r))
+    expect(dangling, `组件引用了未定义令牌：${dangling.join(', ')}`).toEqual([])
+
+    // 引用的语义色（surface / text / border / accent / status / hover 等）必须在深浅块成对
+    const darkBlock = TOKENS_CSS.slice(
+      TOKENS_CSS.indexOf(":root,\n:root[data-theme='dark']"),
+      TOKENS_CSS.indexOf(":root[data-theme='light']"),
+    )
+    const lightBlock = TOKENS_CSS.slice(TOKENS_CSS.indexOf(":root[data-theme='light']"))
+    const darkKeys = new Set([...darkBlock.matchAll(TOKEN_DECL)].map((m) => m[1]!))
+    const lightKeys = new Set([...lightBlock.matchAll(TOKEN_DECL)].map((m) => m[1]!))
+    // 仅语义色；--lnk-text-xs / --lnk-lh-xs 等排版/间距属基础层非色令牌
+    const semanticRefs = refs.filter((r) =>
+      /^--lnk-(?:surface|border|accent|success|warning|error|info|hover|selected|shadow|dim)/.test(r)
+      || /^--lnk-text-(?:primary|secondary|muted|disabled|on-accent)/.test(r),
+    )
+    expect(semanticRefs.length, '必须扫到 L2 语义色引用').toBeGreaterThan(3)
+    for (const r of semanticRefs) {
+      expect(darkKeys.has(r) && lightKeys.has(r), `${r} 必须在深浅两主题同名成对`).toBe(true)
+    }
+  })
+
+  it('不含 isMobileLayout 分支或 767px 媒体查询补丁（移动端归 MobileCanvasShell）', () => {
+    expect(COMPONENT).not.toContain('isMobileLayout')
+    expect(COMPONENT).not.toContain('767px')
+  })
+})
+
+describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
+  it('模板按 v-for 渲染 7 个阶段步骤，STAGE_META 恰含 S1..S7', () => {
+    expect(COMPONENT).toMatch(/v-for="stage in stageRows"/)
+    expect(COMPONENT).toContain('data-testid="creation-chain-step"')
+    const metaBlock = COMPONENT.slice(COMPONENT.indexOf('const STAGE_META'), COMPONENT.indexOf('const STATUS_LABEL'))
+    const stageIds = [...metaBlock.matchAll(/stageId:\s*'(S[1-7])'/g)].map((m) => m[1]!)
+    expect(stageIds).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'])
+  })
+
+  it('S1 软门标「可跳过」、S4 标「剧本冻结硬门」、S7 标「降级交付：草稿 + 说明单」', () => {
+    expect(COMPONENT).toContain('立项确认（可跳过）')
+    expect(COMPONENT).toContain('剧本冻结硬门')
+    expect(COMPONENT).toContain('降级交付：草稿 + 说明单')
+    expect(COMPONENT).toContain("confirmation: 'soft'")
+    expect(COMPONENT).toContain("confirmation: 'hard_freeze'")
+    expect(COMPONENT).toContain("confirmation: 'hard_execute'")
+    // 诚实性：不得暗示已出片
+    expect(COMPONENT).not.toContain('已出片')
+  })
+
+  it('具备当前阶段高亮、产物 nodeId 定位入口与回溯预览/显式确认分离', () => {
+    expect(COMPONENT).toContain('isCurrent')
+    expect(COMPONENT).toContain('artifactNodeId')
+    expect(COMPONENT).toMatch(/defineEmits<\{ 'locate-node': \[nodeId: string\] \}>\(\)/)
+    expect(COMPONENT).toContain("emit('locate-node', nodeId)")
+    expect(COMPONENT).toContain('creationChainApi.previewImpact')
+    expect(COMPONENT).toContain('creationChainApi.confirmImpact')
+    expect(COMPONENT).toContain('确认执行回溯')
+    expect(COMPONENT).toContain('autoRerunStages')
+    expect(COMPONENT).toContain('manualConfirmStages')
+    expect(COMPONENT).toContain("defineProps<{ chainId: string; sessionId: string }>()")
+  })
+})
+
+describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () => {
+  it('不在 web 侧 import @lnkpi/shared 的 chainPlanDigest', () => {
+    expect(API_CLIENT).not.toContain('chainPlanDigest')
+    expect(API_CLIENT).not.toContain('@lnkpi/shared')
+    expect(COMPONENT).not.toContain('chainPlanDigest')
+  })
+
+  it('GET / POST 泛型为 controller 直返的裸对象（非 { data } 信封）', () => {
+    expect(API_CLIENT).toMatch(/api\.get<CreationChainView \| null>\(\s*`\/creation-chains\/\$\{sessionId\}/)
+    expect(API_CLIENT).toMatch(/api\.post<CreationChainImpactView>\(`\/creation-chains\/\$\{chainId\}\/impact\/preview`/)
+    expect(API_CLIENT).toMatch(/api\.post<CreationChainImpactView>\(`\/creation-chains\/\$\{chainId\}\/impact\/confirm`/)
+    expect(API_CLIENT).not.toContain('api.get<{ data:')
+    expect(API_CLIENT).not.toContain('api.post<{ data:')
+    // 与 controller 返回字段对齐（Task 4 实装）
+    expect(CONTROLLER).toContain('stages: facts.stages,')
+    expect(CONTROLLER).toContain('Promise<ChainImpact>')
+    expect(API_CLIENT).toContain('affectedNodeIds: string[]')
+    expect(API_CLIENT).toContain('requireReconfirm: boolean')
+  })
+
+  it('调用路径与 fromStage 请求体正确，preview/confirm 仅允许 S1..S6', () => {
+    apiGet.mockReset()
+    apiPost.mockReset()
+    void creationChainApi.get('sess-1')
+    expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-1')
+    void creationChainApi.previewImpact('chain-1', 'S2')
+    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact/preview', { fromStage: 'S2' })
+    void creationChainApi.confirmImpact('chain-1', 'S2')
+    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact/confirm', { fromStage: 'S2' })
+    expect(API_CLIENT).toContain("Exclude<CreationChainStageId, 'S7'>")
+  })
+
+  it('默认只读 GET 零参数；仅 { create: true } 发 ?create=true；controller 默认零写库', () => {
+    apiGet.mockReset()
+    void creationChainApi.get('sess-1')
+    void creationChainApi.get('sess-2', { create: true })
+    expect(apiGet).toHaveBeenNthCalledWith(1, '/creation-chains/sess-1')
+    expect(apiGet).toHaveBeenNthCalledWith(2, '/creation-chains/sess-2?create=true')
+    expect(CONTROLLER).toContain('createRequested = create === \'true\'')
+    expect(CONTROLLER).toContain('if (!chain && createRequested)')
+    expect(CONTROLLER).toContain('if (!chain) return null')
+    expect(COMPONENT).toContain('启动剧情七步链路')
+    expect(COMPONENT).toContain('{ create: true }')
+  })
+})
+
+describe('页面接线', () => {
+  it('CanvasPage 接入 CreationChainStrip，且不新增 isMobileLayout 分支', () => {
+    expect(CANVAS_PAGE).toContain("import CreationChainStrip from '@/components/workflow/CreationChainStrip.vue'")
+    expect(CANVAS_PAGE).toMatch(/<CreationChainStrip[\s\S]*?:session-id="sessionId"[\s\S]*?@locate-node="focusNodeById"/)
+    // 组件标签自身不带 isMobileLayout 条件
+    const tag = CANVAS_PAGE.slice(CANVAS_PAGE.indexOf('<CreationChainStrip'), CANVAS_PAGE.indexOf('<CreationChainStrip') + 240)
+    expect(tag).not.toContain('isMobileLayout')
+  })
+
+  it('StoriesPage 项目入口透出链路状态，且只读查询绝不静默建链', () => {
+    expect(STORIES_PAGE).toMatch(/creationChainApi[\s\S]*?from '@\/services\/creation-chain-api'/)
+    expect(STORIES_PAGE).toContain('data-testid="story-chain-status"')
+    // Fix round 1：所有 creationChainApi.get 调用必须带 { create: false }
+    const getCalls = [...STORIES_PAGE.matchAll(/creationChainApi\.get\([^)]*\)/g)].map((m) => m[0])
+    expect(getCalls.length, '必须扫到 StoriesPage 的链路查询调用').toBeGreaterThan(0)
+    for (const call of getCalls) {
+      expect(call, '打开故事页不得触发默认建链 GET').toContain('{ create: false }')
+    }
+    expect(STORIES_PAGE).toContain('if (!view) return')
+    expect(STORIES_PAGE).not.toContain('rgba(')
+    expect(STORIES_PAGE).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+  })
+
+  it('Minor：后续阶段态不用裸 opacity 数值，改走 L2 语义令牌', () => {
+    expect(COMPONENT).not.toMatch(/opacity:\s*\d/)
+    expect(COMPONENT).toContain('var(--lnk-text-muted)')
+    expect(COMPONENT).toContain('var(--lnk-surface-sunken)')
+  })
+})

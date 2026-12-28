@@ -2,6 +2,11 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { storiesApi, type Story } from '@/services/stories-api'
+import {
+  creationChainApi,
+  type CreationChainExecutionState,
+  type CreationChainStageId,
+} from '@/services/creation-chain-api'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -13,12 +18,61 @@ const title = ref('')
 const synopsis = ref('')
 const episodes = ref(1)
 
+interface ChainStatusChip {
+  state: CreationChainExecutionState
+  currentStage: CreationChainStageId
+  doneInP0: number
+}
+
+/** 链路终态也不暗示已出片：P0 仅 S1–S4 可见，S7 为降级交付。 */
+const CHAIN_STATE_LABEL: Record<CreationChainExecutionState, string> = {
+  running: '创作链路进行中',
+  awaiting_user: '等待确认',
+  needs_repair: '需修复',
+  completed: '链路已结束（不代表已出片）',
+  cancelled: '链路已取消',
+}
+
+const chainStatusBySession = ref<Record<string, ChainStatusChip>>({})
+
+function chainStatusText(story: Story): string | null {
+  const chip = story.sessionId ? chainStatusBySession.value[story.sessionId] : undefined
+  if (!chip) return null
+  return `链路 ${chip.currentStage} · ${CHAIN_STATE_LABEL[chip.state]} · S1–S4 ${chip.doneInP0}/4`
+}
+
+async function loadChainStatuses(list: Story[]) {
+  const targets = list.filter((s) => s.sessionId)
+  if (!targets.length) return
+  // 只读模式 ?create=false：打开故事页绝不静默建链；单项目失败也不拖垮整页
+  // （Promise.allSettled 逐项降级，无链返回 null 的项目不显示链路状态）
+  const results = await Promise.allSettled(
+    targets.map((s) => creationChainApi.get(s.sessionId!, { create: false })),
+  )
+  const next: Record<string, ChainStatusChip> = {}
+  results.forEach((r) => {
+    if (r.status !== 'fulfilled') return
+    const view = r.value.data
+    if (!view) return
+    next[view.sessionId] = {
+      state: view.state,
+      currentStage: view.currentStage,
+      doneInP0: view.stages.filter(
+        (s) => ['S1', 'S2', 'S3', 'S4'].includes(s.stageId) && s.status === 'done',
+      ).length,
+    }
+  })
+  chainStatusBySession.value = next
+}
+
 async function load() {
   if (!auth.isLoggedIn) return
   loading.value = true
   try {
     const { data } = await storiesApi.list()
     stories.value = data.data
+    // 链路状态是卡片上的渐进增强：只读查询不阻塞列表渲染，也不产生任何建链写库
+    void loadChainStatuses(stories.value)
   } finally {
     loading.value = false
   }
@@ -74,6 +128,12 @@ onMounted(load)
           <h3 class="font-medium">{{ story.title }}</h3>
           <p class="mt-1 line-clamp-2 text-xs text-fg-3">{{ story.synopsis || '暂无简介' }}</p>
           <p class="mt-2 text-[10px] text-fg-3">{{ story.episodeCount }} 集 · {{ story.status }}</p>
+          <p
+            v-if="chainStatusText(story)"
+            class="mt-2 text-[10px]"
+            style="color: var(--lnk-text-secondary)"
+            data-testid="story-chain-status"
+          >{{ chainStatusText(story) }}</p>
         </div>
       </button>
     </div>

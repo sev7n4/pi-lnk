@@ -10,7 +10,8 @@
     "./upstreamReconciliation": "./src/upstreamReconciliation.ts",
     "./modelHealth": "./src/modelHealth.ts",
     "./shareTemplate": "./src/shareTemplate.ts",
-    "./canvas/lineage.server": "./src/canvas/lineage.server.ts"
+    "./canvas/lineage.server": "./src/canvas/lineage.server.ts",
+    "./creationChain.server": "./src/creationChain.server.ts"
   },
   "typesVersions": {
     "*": {
@@ -22,6 +23,9 @@
       ],
       "canvas/lineage.server": [
         "src/canvas/lineage.server.ts"
+      ],
+      "creationChain.server": [
+        "src/creationChain.server.ts"
       ]
     }
   },
