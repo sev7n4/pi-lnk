@@ -5,8 +5,13 @@ import {
 	CHAIN_STAGE_IDS,
 	chainImpact,
 	decideChainStep,
+	deliveryPlanDigest,
+	resolveVideoModelCapabilities,
 	stageArtifactNodeIds,
+	storyboardToClips,
 	validateChainPlan,
+	validateDeliveryPlan,
+	validateStoryboardTable,
 	type CanvasAction,
 	type CanvasData,
 	type ChainExecutionFacts,
@@ -15,6 +20,8 @@ import {
 	type ChainPlan,
 	type ChainStageFact,
 	type ChainStageId,
+	type DeliveryPlan,
+	type TimelineExport,
 } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { PrismaService } from '../prisma/prisma.service'
@@ -29,10 +36,38 @@ export interface ChainPaidActions {
 /** 阶段执行器（drama-* skill）产出注入口；本服务只做 IO 与合规 op 转换，绝不自行生成业务正文。
  *  `nodeId`/`content` 供单产物阶段（S1/S2/S4）便捷使用；
  *  `nodes` 供 S3「一集一节点」等多产物阶段锚定全集（AC-2 / Important 6）。 */
+export interface ChainStoryboardDirective {
+	/** S5 镜头表正文（与 directive.content 逐字一致，服务只做机检不生成正文） */
+	table: string
+	/** 目标模型 key，用于 resolveVideoModelCapabilities(...).maxDuration 真值 */
+	modelKey: string
+	gatewayModelId?: string
+	/** 真实资产/基准卡画布节点 id 全集 */
+	assetNodeIds: string[]
+	/** 分组键（V01）/ 裸镜键（S03）→ 真实资产节点 id */
+	nodeBindings?: Record<string, string>
+}
+
+export interface ChainS6CompileDirective {
+	modelKey: string
+	gatewayModelId?: string
+	/** timeline.export 六字段真值；缺失即拒绝 */
+	timelineExport: TimelineExport
+	goal?: string
+	/** 可选覆盖绑定（默认取 S5 storyboard.nodeBindings） */
+	nodeBindings?: Record<string, string>
+}
+
 export interface ChainStageDirective {
 	nodeId?: string
 	content?: string
 	nodes?: Array<{ nodeId: string; content: string }>
+	/** S5 镜头表机检输入（由 drama-storyboard 执行器注入） */
+	storyboard?: ChainStoryboardDirective
+	/** S6 确定性编译输入（服务按 S5 真实落库镜头表重算，拒绝自报计划） */
+	compilePlan?: ChainS6CompileDirective
+	/** S6 可选自报计划：必须等于确定性重算结果，否则 delivery_plan_drift */
+	deliveryPlan?: unknown
 }
 
 export class ChainStateEvidenceError extends Error {
@@ -317,7 +352,12 @@ export class CreationChainService {
 	): Promise<ReturnType<typeof decideChainStep>> {
 		const stageId = decision.stageId
 		const directive = this.stageDirectives.get(chainId)?.[stageId]
-		const targets = this.resolveDirectiveTargets(directive)
+		// S6 的 deliveryPlan 落 node.data.deliveryPlan，不要求 directive.content 自报正文。
+		const baseTargets = this.resolveDirectiveTargets(directive)
+		const targets = baseTargets.length ? baseTargets
+			: stageId === 'S6' && directive?.nodeId?.trim() && (directive.compilePlan || directive.deliveryPlan)
+				? [{ nodeId: directive.nodeId, content: directive.content ?? '' }]
+				: []
 		if (!targets.length) {
 			return this.markRepair(chainId, stageId, 'missing_stage_directive')
 		}
@@ -342,7 +382,58 @@ export class CreationChainService {
 				const scoped = {
 					$transaction: (fn: (client: Prisma.TransactionClient) => Promise<unknown>) => fn(tx),
 				} as unknown as Pick<PrismaService, '$transaction'>
+				let compiledPlan: DeliveryPlan | undefined
 				const outcome = await transactGovernedCanvasOps(scoped, sessionId, (canvas) => {
+					// S5 镜头表机检（AC-4）：真调 validateStoryboardTable + 真画布资产/基准卡核验。
+					if (stageId === 'S5' && directive?.storyboard) {
+						const sb = directive.storyboard
+						const { maxDuration } = resolveVideoModelCapabilities(sb.modelKey, sb.gatewayModelId)
+						if (!validateStoryboardTable(sb.table, { maxDuration }).ok) {
+							throw new ChainDirectiveError('storyboard_table_invalid')
+						}
+						if (targets.some((t) => t.content.trim() !== sb.table.trim())) {
+							throw new ChainDirectiveError('storyboard_table_drift')
+						}
+						const assetIds = new Set(sb.assetNodeIds)
+						if (!assetIds.size) throw new ChainDirectiveError('storyboard_asset_anchor_missing')
+						for (const id of assetIds) {
+							const node = canvas.nodes.find((n) => n.id === id)
+							if (!node || (node.type !== 'image' && node.type !== 'text')) {
+								throw new ChainDirectiveError('storyboard_asset_anchor_missing')
+							}
+						}
+						for (const bound of Object.values(sb.nodeBindings ?? {})) {
+							if (!assetIds.has(bound)) throw new ChainDirectiveError('storyboard_asset_anchor_missing')
+						}
+					}
+					// S6 确定性编译（AC-5）：只读 S5 真实落库镜头表 + 真实画布资产节点，
+					// 任何 directive 自报 deliveryPlan 必须与重算 digest 相等。
+					if (stageId === 'S6' && (directive?.compilePlan || directive?.deliveryPlan)) {
+						const cp = directive.compilePlan
+						const sb = this.stageDirectives.get(chainId)?.['S5']?.storyboard
+						const s5 = facts.stages.find((s) => s.stageId === 'S5')
+						const s5NodeId = s5?.artifactNodeId ?? s5?.artifactNodeIds?.[0]
+						const s5Table = s5NodeId ? this.canvasNodeContent(canvas, s5NodeId) : undefined
+						if (!cp || !sb || !s5Table) throw new ChainDirectiveError('missing_s5_storyboard_anchor')
+						const assets = canvas.nodes.filter((n) => sb.assetNodeIds.includes(n.id))
+						const compiled = storyboardToClips({
+							storyboardTable: s5Table,
+							assets,
+							nodeBindings: cp.nodeBindings ?? sb.nodeBindings,
+							modelKey: cp.modelKey ?? sb.modelKey,
+							gatewayModelId: cp.gatewayModelId ?? sb.gatewayModelId,
+							timelineExport: cp.timelineExport,
+							goal: cp.goal,
+						})
+						if (!compiled.ok) throw new ChainDirectiveError('storyboard_compile_failed')
+						if (directive.deliveryPlan !== undefined) {
+							const reported = validateDeliveryPlan(directive.deliveryPlan)
+							if (!reported.ok || deliveryPlanDigest(reported.plan) !== deliveryPlanDigest(compiled.plan)) {
+								throw new ChainDirectiveError('delivery_plan_drift')
+							}
+						}
+						compiledPlan = compiled.plan
+					}
 					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何其他阶段的产物节点（含多节点全集）；
 					// S3 必须存在独立 S2 锚点且全部节点与 S2 不相交（否则先覆盖 S2 正文）。
 					const s2 = facts.stages.find((s) => s.stageId === 'S2')
@@ -368,7 +459,14 @@ export class CreationChainService {
 					}
 					const ops: CanvasAction[] = targets.map((target) => ({
 						type: canvas.nodes.some((n) => n.id === target.nodeId) ? 'update_node' : 'add_node',
-						payload: { id: target.nodeId, nodeType: 'text', data: { content: target.content } },
+						payload: {
+							id: target.nodeId,
+							nodeType: 'text',
+							data: {
+								...(target.content ? { content: target.content } : {}),
+								...(compiledPlan ? { deliveryPlan: compiledPlan } : {}),
+							},
+						},
 					}))
 					return { ops }
 				}, { onStaged: 'skip' })
@@ -376,10 +474,10 @@ export class CreationChainService {
 				// hash 只从落库后的真实画布节点正文计算，禁 directive 自报（acceptor 守卫可能拒绝合并）。
 				const contents = targets.map((target) => {
 					const content = this.canvasNodeContent(outcome.canvas, target.nodeId)
-					if (content === undefined || content.trim() !== target.content.trim()) {
+					if (!compiledPlan && (content === undefined || content.trim() !== target.content.trim())) {
 						throw new ChainDirectiveError('canvas_artifact_mismatch')
 					}
-					return { nodeId: target.nodeId, content }
+					return { nodeId: target.nodeId, content: content ?? '' }
 				})
 				const nodeIds = contents.map((c) => c.nodeId)
 				if (stageId === plan.gates.hardFreeze) {
@@ -389,13 +487,24 @@ export class CreationChainService {
 					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
 					if (!frozen) throw new ChainFreezeProjectionError()
 				}
-				// 单节点保持与既有 Story.contentHash 口径一致；多节点按 id 排序做确定性摘要（spec §6.1）。
-				const artifactHash = contents.length === 1
-					? this.computeArtifactHash(contents[0]!.content)
-					: this.computeArtifactHash(JSON.stringify(
-						[...contents].sort((a, b) => a.nodeId.localeCompare(b.nodeId))
-							.map((c) => [c.nodeId, c.content]),
-					))
+				let artifactHash: string
+				if (compiledPlan) {
+					// S6：DeliveryPlan 取 deliveryPlanDigest（spec §6.1），从落库节点回读并比对重算结果。
+					const persisted = outcome.canvas.nodes.find((n) => n.id === nodeIds[0])?.data?.deliveryPlan
+					const checked = validateDeliveryPlan(persisted)
+					if (!checked.ok || deliveryPlanDigest(checked.plan) !== deliveryPlanDigest(compiledPlan)) {
+						throw new ChainDirectiveError('canvas_artifact_mismatch')
+					}
+					artifactHash = deliveryPlanDigest(checked.plan)
+				} else {
+					// 单节点保持与既有 Story.contentHash 口径一致；多节点按 id 排序做确定性摘要（spec §6.1）。
+					artifactHash = contents.length === 1
+						? this.computeArtifactHash(contents[0]!.content)
+						: this.computeArtifactHash(JSON.stringify(
+							[...contents].sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+								.map((c) => [c.nodeId, c.content]),
+						))
+				}
 				const singleNodeId = nodeIds.length === 1 ? nodeIds[0]! : null
 				const multiNodeIds = nodeIds.length > 1 ? JSON.stringify(nodeIds) : null
 				await tx.creationChainStage.upsert({
