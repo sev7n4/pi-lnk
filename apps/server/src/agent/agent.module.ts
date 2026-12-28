@@ -12,6 +12,8 @@ import { AgentCanvasToolsService } from './agent-canvas-tools.service'
 import { DeliveryExecutionService } from './delivery-execution.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
 import { DeliveryRunnerDriver } from './delivery-runner.driver'
+import { CreationChainService } from './creation-chain.service'
+import { CreationChainRunner } from './creation-chain.runner'
 import { VideoTimelineBrowserController, VideoTimelineController } from './video-timeline.controller'
 import { VideoTimelineService } from './video-timeline.service'
 import { CanvasDigestService } from './canvas-digest.service'
@@ -72,6 +74,9 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
     //   合并/部署后不会未经授权就真实发起付费生成与渲染（规格 §6）。
     DeliveryRunnerService,
     DeliveryRunnerDriver,
+    // 七步链服务端 IO + 5s 周期驱动（与 DeliveryRunnerDriver 同款默认关闭纪律，G-3 活跃集合不摘 awaiting_user / needs_repair）
+    CreationChainService,
+    CreationChainRunner,
     ScriptFreezeProjectionService,
     PinVersionProjectionService,
     VideoTimelineService,
@@ -108,6 +113,6 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
       inject: [PrismaService, AgentCanvasToolsService],
     },
   ],
-  exports: [AgentService, AgentCanvasToolsService, AgentMemoryService],
+  exports: [AgentService, AgentCanvasToolsService, AgentMemoryService, CreationChainService],
 })
 export class AgentModule {}
