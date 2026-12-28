@@ -7,6 +7,7 @@ import {
 	chainImpact,
 	checkDegradeDelivery,
 	checkRequiredProducts,
+	compileChainPlan,
 	decideChainStep,
 	deliveryPlanDigest,
 	isVideoTimelineRenderEnabled,
@@ -108,17 +109,6 @@ export function parseArtifactNodeIds(raw: unknown): string[] | undefined {
 	}
 }
 
-/** spec §5.2 每阶段唯一输出产物锚点（与 shared creationChain.ts 校验口径一致）。 */
-const STAGE_OUTPUT_ANCHOR: Record<ChainStageId, ChainPlan['stages'][number]['outputAnchor']> = {
-	S1: 'story_row',
-	S2: 'outline_text',
-	S3: 'episode_synopsis_text',
-	S4: 'script_text_frozen',
-	S5: 'storyboard_table',
-	S6: 'delivery_plan',
-	S7: 'degrade_delivery',
-}
-
 class ChainCanvasWriteError extends Error {
 	constructor(readonly outcome: string) {
 		super(`governed canvas write not applied: ${outcome}`)
@@ -176,18 +166,9 @@ export class CreationChainService {
 	}
 
 	compilePlan(format: ChainFormat): ChainPlan {
-		const plan: ChainPlan = {
-			format,
-			stages: CHAIN_STAGE_IDS.map((stageId, idx) => ({
-				stageId,
-				inputAnchor: idx === 0 ? ['brief'] : [STAGE_OUTPUT_ANCHOR[CHAIN_STAGE_IDS[idx - 1]]],
-				outputAnchor: STAGE_OUTPUT_ANCHOR[stageId],
-				confirmation: stageId === 'S1' ? 'soft' : stageId === 'S4' ? 'hard_freeze' : stageId === 'S7' ? 'hard_execute' : 'none',
-				paid: stageId === 'S7',
-				dependsOn: idx === 0 ? [] : [CHAIN_STAGE_IDS[idx - 1]],
-			})),
-			gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
-		}
+		// 阶段契约与篇幅参数**同源于 shared**（禁两处各写一份）：P3-M2 起计划带 `length`
+		// ⇒ drama_long 不再是死分支（AC-1：两个 format 的 stages/gates 逐字段相同，只差篇幅参数）。
+		const plan = compileChainPlan(format)
 		const v = validateChainPlan(plan)
 		if (!v.ok) throw new Error(`invalid chain plan: ${v.errors.join('; ')}`)
 		return v.plan
