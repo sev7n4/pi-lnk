@@ -732,8 +732,9 @@ watch(
 :deep(.popover-minimap .vue-flow__minimap-node) {
   fill-opacity: 1 !important;
 }
-/* 激活节点：vue-flow 按 node.selected 挂 .selected，高亮成 accent 实心方块 */
+/* 激活节点：vue-flow 按 node.selected 挂 .selected，用主题自适应主文字色高亮
+   （深色≈白、浅色≈墨，既贴合参考图又与视频节点的淡紫区分） */
 :deep(.popover-minimap .vue-flow__minimap-node.selected) {
-  fill: var(--lnk-accent) !important;
+  fill: var(--lnk-text-primary) !important;
 }
 </style>
