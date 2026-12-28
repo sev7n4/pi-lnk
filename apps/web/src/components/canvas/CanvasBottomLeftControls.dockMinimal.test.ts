@@ -108,3 +108,65 @@ describe('三个浮层的 design-tokens 遵从', () => {
     expect(code).toContain("event.key !== 'Escape'")
   })
 })
+
+describe('小地图单框极简 + 激活节点高亮', () => {
+  /** 只取小地图浮层本体，避免「节点列表/设置浮层仍有标题」干扰否定断言。 */
+  const minimapStart = template.indexOf('aria-label="画布小地图"')
+  const minimapEnd = template.indexOf('aria-label="节点列表"')
+  const minimapOpeningTag = template.slice(
+    template.indexOf('class="dock-popover dock-popover--minimap'),
+    minimapStart,
+  )
+  const minimapPopover = template.slice(
+    minimapStart + 'aria-label="画布小地图"'.length,
+    minimapEnd,
+  )
+
+  it('有效性：源码确实取到了小地图浮层', () => {
+    expect(minimapStart).toBeGreaterThan(0)
+    expect(minimapEnd).toBeGreaterThan(minimapStart)
+    expect(minimapPopover).toContain('popover-minimap')
+  })
+
+  it('只留一个矩形框：无标题文案 + 无视口遮罩/描边 + 浮层 padding 归零', () => {
+    expect(minimapPopover).not.toContain('dock-popover__head')
+    expect(minimapPopover).not.toContain('小地图')
+    expect(minimapPopover).not.toContain('点击定位')
+    expect(minimapPopover).toContain('mask-color="transparent"')
+    expect(minimapPopover).toContain('mask-stroke-color="none"')
+    expect(minimapPopover).not.toContain('mask-stroke-width')
+    expect(code).toMatch(/\.dock-popover--minimap\s*\{[^}]*padding:\s*0/)
+    // 有效性：节点列表浮层标题不受影响（删除是局部的）
+    expect(template).toContain('<span class="dock-popover__title">节点列表</span>')
+  })
+
+  it('尺寸 220×140 且零溢出：SVG 撑开外框、静态流内、右对齐画布内', () => {
+    expect(minimapPopover).toContain(':width="220"')
+    expect(minimapPopover).toContain(':height="140"')
+    // 外框由 SVG 内容撑开，永不出现「外框比 SVG 小 → 裁剪」或「SVG 比外框大 → 溢出」
+    expect(code).toMatch(/\.dock-popover--minimap\s*\{[^}]*width:\s*fit-content/)
+    expect(code).toMatch(/\.dock-popover--minimap\s*\{[^}]*height:\s*fit-content/)
+    // vue-flow Panel 默认 absolute + margin 15px 会顶破外框
+    expect(code).toMatch(/:deep\(\.popover-minimap\)\s*\{[^}]*position:\s*static !important/s)
+    expect(code).toMatch(/:deep\(\.popover-minimap\)\s*\{[^}]*margin:\s*0 !important/s)
+    expect(minimapOpeningTag).toContain('bottom-full right-0')
+    expect(code).not.toContain('156px')
+    expect(code).not.toContain('100px')
+  })
+
+  it('激活节点高亮：vue-flow 的 .selected 方块填 accent 实心色', () => {
+    expect(code).toMatch(
+      /:deep\(\.popover-minimap \.vue-flow__minimap-node\.selected\)\s*\{[^}]*fill:\s*var\(--lnk-accent\)/,
+    )
+  })
+
+  it('点击定位消费 MiniMap 自身事件，不再用包围盒自算 viewBox', () => {
+    expect(minimapPopover).toContain('@click="onMinimapBackgroundClick"')
+    expect(minimapPopover).toContain('@node-click="onMinimapNodeClick"')
+    expect(code).toContain('param.event.stopPropagation()')
+    expect(code).toContain('focusNode(param.node.id)')
+    expect(code).toContain('setCenter(position.x, position.y')
+    expect(code).not.toContain('minimapBodyRef')
+    expect(code).not.toContain('function onMinimapClick(')
+  })
+})
