@@ -26,7 +26,9 @@ import { storiesApi } from '@/services/stories-api'
  * ⭐ P3-M1 入口硬分流（spec D3/D4/D8）：**无剧情项目（Story）就不给「启动」入口**。
  *   判据 = 「该 session 归属某个 Story 项目」（结构性归属，不是关键词猜测）；
  *   服务端仍是唯一防线，UI 只是不给无效入口。
- *   ⚠️ 门控的是**「启动」按钮 + 篇幅选择器**，不是整条 strip（已有链是剧情链，进度条照常显示）。
+ *   ⚠️ 复审 F6：门控的**不只是**「启动」按钮 —— 商业画布（无链且非剧情项目）**整条 strip 都不渲染**
+ *   （否则用户会看到「创作链路 + 7 步待开始」的视觉噪音，误以为存在链路）；
+ *   剧情项目（无论是否已有链）⇒ 照常渲染（有链 ⇒ 进度条；无链 ⇒ 启动入口 + 篇幅二选一）。
  *
  * 移动端不自造 isMobileLayout 分支或 767px 补丁，编排归 MobileCanvasShell（AGENTS.md 移动端规则）；
  * 色值只消费 design-tokens.css 的 L2/L3 令牌（无裸色值、透明度字面量或深色专用类）。
@@ -131,6 +133,26 @@ const stageRows = computed(() =>
  */
 const canStart = computed(() => storyProjectState.value === 'ready' && hasStoryProject.value)
 
+/**
+ * strip 是否渲染（P3-M1 复审 F6 / Minor 3：**商业画布不渲染整条 strip**）。
+ *
+ * - 有链 ⇒ 渲染（剧情链的进度条 + 诚实性提示）；
+ * - 无链 + 判定为剧情项目 ⇒ 渲染（启动入口 + 篇幅二选一；**不渲染** 7 个「待开始」阶段）；
+ * - 无链 + **非**剧情项目 ⇒ **整体不渲染**（商业画布不得出现「创作链路 + 7 步待开始」的视觉噪音，
+ *   更不能让用户误以为存在链路）；
+ * - 无链 + 判定失败 / 链路加载失败 ⇒ 渲染「失败 + 重试」（fail-closed 不给启动入口，但保留恢复入口）。
+ *
+ * ⚠️ 时序（加载中 = 判定未知）：初始 `load()` 未回来前既不知道有没有链、也不知道是不是剧情项目
+ *   ⇒ **不渲染 strip**（未知态不假装有链路）；判定完成后按上面的规则渲染。
+ */
+const stripVisible = computed(
+  () =>
+    hasChain.value
+    || canStart.value
+    || loadError.value !== null
+    || storyProjectState.value === 'error',
+)
+
 /** 默认只读：无链时不建链，由用户显式点击「启动剧情七步链路」才传 create=true。 */
 async function load() {
   if (!props.sessionId) {
@@ -161,14 +183,17 @@ async function load() {
 /**
  * 判定当前 session 是否归属某个剧情项目（P3-M1 C4 的机器判据）。
  *
- * ⚠️ 复用既有只读端点 `storiesApi.list()`（= `GET /api/stories`），按 `sessionId` 匹配：
- *   本仓**没有** session→story 的现成映射（`useProjectWorkspace` 管的是画布项目，不是 Story）；
- *   `GET /api/stories/:id` 又要先知道 storyId ⇒ 列表端点是唯一零新增后端接口的读法。
+ * ⚠️ 复用既有只读端点 `storiesApi.listBySession()`（= `GET /api/stories?sessionId=`，P3-M1 复审 F3）：
+ *   - **过滤查询**（不是全量拉取）：每次开画布只取该 session 的 Story，避免拉该用户全部 Story；
+ *   - **判据同源**：服务端过滤条件是 `where = { userId, sessionId }`（只看**本用户的** Story），
+ *     与建链门（服务端 `where = { sessionId, userId }`）口径**完全一致** ⇒ UI 与服务端结论不会打架；
+ *   - 本仓**没有** session→story 的现成映射（`useProjectWorkspace` 管的是画布项目，不是 Story），
+ *     `GET /api/stories/:id` 又要先知道 storyId ⇒ 列表端点是唯一零新增后端接口的读法。
  */
 async function loadStoryProject() {
   storyProjectState.value = 'loading'
   try {
-    const { data } = await storiesApi.list()
+    const { data } = await storiesApi.listBySession(props.sessionId)
     const list = data?.data ?? []
     hasStoryProject.value = list.some((s) => s.sessionId === props.sessionId)
     storyProjectState.value = 'ready'
@@ -273,7 +298,13 @@ watch(() => props.sessionId, () => {
 </script>
 
 <template>
-  <section class="creation-chain-strip" data-testid="creation-chain-strip" aria-label="七步创作链路进度">
+  <!-- ⭐ P3-M1 复审 F6：非剧情项目（且无链）⇒ 整条 strip 不渲染（商业画布无「创作链路」视觉噪音）。 -->
+  <section
+    v-if="stripVisible"
+    class="creation-chain-strip"
+    data-testid="creation-chain-strip"
+    aria-label="七步创作链路进度"
+  >
     <header class="creation-chain-strip__head">
       <span class="creation-chain-strip__brand">创作链路</span>
       <span v-if="chainView" class="creation-chain-strip__state" data-testid="creation-chain-state">
@@ -307,6 +338,7 @@ watch(() => props.sessionId, () => {
           data-testid="creation-chain-start"
           @click="startChain"
         >启动剧情七步链路</button>
+        <!-- ⚠️ 判定失败 ⇒ fail-closed 不给启动入口，但保留恢复入口（重试）。 -->
         <button
           v-else-if="storyProjectState === 'error'"
           type="button"
@@ -314,11 +346,6 @@ watch(() => props.sessionId, () => {
           data-testid="creation-chain-story-retry"
           @click="loadStoryProject"
         >剧情项目状态加载失败，重试</button>
-        <span
-          v-else
-          class="creation-chain-strip__muted"
-          data-testid="creation-chain-no-story"
-        >仅剧情项目可启动七步链路</span>
       </template>
     </header>
 
@@ -332,7 +359,8 @@ watch(() => props.sessionId, () => {
       >确认硬门</button>
     </p>
 
-    <ol class="creation-chain-strip__steps">
+    <!-- ⭐ 阶段列表只在**真的有链**时渲染：无链时 7 个「待开始」阶段是编造的视觉噪音（且会让人误以为存在链路）。 -->
+    <ol v-if="hasChain" class="creation-chain-strip__steps">
       <li
         v-for="stage in stageRows"
         :key="stage.stageId"

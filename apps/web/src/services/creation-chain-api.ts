@@ -41,16 +41,16 @@ export interface CreationChainFactsView {
 
 /** `GET /api/creation-chains/:sessionId` 的直返对象。 */
 export interface CreationChainView {
-	id: string
-	sessionId: string
-	storyId?: string | null
-	format: CreationChainFormat
-	state: CreationChainExecutionState
-	currentStage: CreationChainStageId
-	planDigest: string
-	plan?: unknown
-	stages: CreationChainStageView[]
-	facts: CreationChainFactsView
+  id: string
+  sessionId: string
+  storyId?: string | null
+  format: CreationChainFormat
+  state: CreationChainExecutionState
+  currentStage: CreationChainStageId
+  planDigest: string
+  plan?: unknown
+  stages: CreationChainStageView[]
+  facts: CreationChainFactsView
 }
 
 /** `POST /api/creation-chains/:chainId/impact/preview|confirm` 直返的 `ChainImpact`。 */

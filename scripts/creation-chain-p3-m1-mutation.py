@@ -14,6 +14,10 @@
   M-B：`format` 校验改成「任意值都接受」⇒ 非法 format 用例必红
   M-C：`storyId` 写入删掉 ⇒ storyId 落库用例必红
   M-D（web 附加）：UI 门控改成「不门控」（canStart 恒真）⇒ 商业画布无入口用例必红
+  M-H（复审 F1）：`parseChainFormat` 挪回**链查找之前**（读路径越界）⇒ 只读 + 非法 format 用例必红
+  M-I（复审 F2）：删掉 P2002 兜底分支的 Story 门 ⇒ P2002 无 Story 用例必红
+  M-J（复审 F3）：删掉服务端门的 `userId` 过滤（判据不同源）⇒ Story 属主 ≠ 会话属主用例必红
+  M-K（复审 F6）：web strip 改成「恒渲染」⇒ 商业画布整条 strip 不渲染用例必红
 
 用法：
     python3 scripts/creation-chain-p3-m1-mutation.py            # 跑全部变异点
@@ -48,6 +52,11 @@ T_ENTRY_NO_STORY = "无 Story 的 session + ?create=true ⇒ HTTP 400 且 creati
 T_ENTRY_BAD_FORMAT = "?format=bogus ⇒ HTTP 400 且 creationChain.create 零调用"
 T_ENTRY_STORY_ID = "有 Story 的 session + ?create=true ⇒ 建链成功且落库 storyId === story.id"
 T_WEB_NO_START = "无剧情项目（Story）⇒ 不渲染 creation-chain-start，且零 create 请求"
+# 复审修复波（F1/F2/F3/F6）新增用例
+T_F1_READ_BAD_FORMAT = "只读模式 + 非法 ?format=bogus ⇒ HTTP 200 + null（纯读请求不得 400）"
+T_F2_P2002_GATE = "无 Story + create 抛 P2002 ⇒ HTTP 400 session_not_story_project 且不返回那条链"
+T_F3_USERID_GATE = "Story 属主 ≠ 会话属主 ⇒ 建链被拒（400 session_not_story_project，零建链）"
+T_F6_NO_STRIP = "无剧情项目（Story）且无链 ⇒ 整条 strip 不渲染（零阶段行、零启动入口）"
 
 # 已备份文件：path -> 备份文件路径
 _BACKUPS: dict[Path, Path] = {}
@@ -146,9 +155,9 @@ MUTATIONS: dict[str, dict] = {
         "target": "用例 1：无 Story 的 session 建链被拒",
         "files": [(CONTROLLER, [
             (
-                "\t\t\t\t\tconst story = await tx.story.findFirst({ where: { sessionId } })\n"
+                "\t\t\t\t\tconst story = await tx.story.findFirst({ where: { sessionId, userId: req.user.sub } })\n"
                 "\t\t\t\t\tif (!story) {\n",
-                "\t\t\t\t\tconst story = (await tx.story.findFirst({ where: { sessionId } })) ?? { id: 'mutant-fallback-story' }\n"
+                "\t\t\t\t\tconst story = (await tx.story.findFirst({ where: { sessionId, userId: req.user.sub } })) ?? { id: 'mutant-fallback-story' }\n"
                 "\t\t\t\t\tif (false) {\n",
             ),
         ])],
@@ -211,6 +220,83 @@ MUTATIONS: dict[str, dict] = {
         "must_contain": ["creation-chain-start"],
         "first_fail_test": T_WEB_NO_START,
     },
+    # M-H（复审 F1）：把 format 闭集校验挪回「链查找之前」（恢复读路径越界的缺陷形态）
+    "M-H": {
+        "desc": "`parseChainFormat` 挪回链查找之前（读路径 / 已有链也吃 format 校验）",
+        "target": "F1 用例：只读模式 + 非法 ?format=bogus ⇒ HTTP 200 + null",
+        "files": [(CONTROLLER, [
+            # 编辑 1：删掉建链分支内的校验（挪到外层）
+            (
+                "\t\t\tconst requestedFormat = parseChainFormat(format)\n",
+                "",
+            ),
+            # 编辑 2：在链查找之前无条件校验（= 缺陷形态）
+            (
+                "\t\tlet chain = await this.prisma.creationChain.findFirst({\n",
+                "\t\tconst requestedFormat = parseChainFormat(format)\n"
+                "\t\tlet chain = await this.prisma.creationChain.findFirst({\n",
+            ),
+        ])],
+        "cmd": [VITEST, "run", "src/agent/creation-chain.entry-gate.test.ts"],
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["invalid_chain_format"],
+        "first_fail_test": T_F1_READ_BAD_FORMAT,
+    },
+    # M-I（复审 F2）：删掉 P2002 兜底分支的剧情项目门
+    "M-I": {
+        "desc": "删掉 P2002 兜底分支的剧情项目门校验（纵深防御缺口）",
+        "target": "F2 用例：无 Story + create 抛 P2002 ⇒ 400 且不返回那条链",
+        "files": [(CONTROLLER, [
+            (
+                "\t\t\t\tawait this.assertStoryProjectOwner(sessionId, req.user.sub)\n",
+                "",
+            ),
+        ])],
+        "cmd": [VITEST, "run", "src/agent/creation-chain.entry-gate.test.ts"],
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["必须抛错（不得静默成功）"],
+        "first_fail_test": T_F2_P2002_GATE,
+    },
+    # M-J（复审 F3）：删掉服务端门的 userId 过滤（判据不再与 web 同源）
+    "M-J": {
+        "desc": "服务端建链门删掉 `userId` 过滤（判据不再与 web 的 stories 查询同源）",
+        "target": "F3 用例：Story 属主 ≠ 会话属主 ⇒ 建链被拒",
+        "files": [(CONTROLLER, [
+            (
+                "const story = await tx.story.findFirst({ where: { sessionId, userId: req.user.sub } })",
+                "const story = await tx.story.findFirst({ where: { sessionId } })",
+            ),
+        ])],
+        "cmd": [VITEST, "run", "src/agent/creation-chain.entry-gate.test.ts"],
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["必须抛错（不得静默成功）"],
+        "first_fail_test": T_F3_USERID_GATE,
+    },
+    # M-K（复审 F6）：strip 恒渲染（商业画布又出现「创作链路 + 7 步待开始」视觉噪音）
+    "M-K": {
+        "desc": "web strip 改成「恒渲染」（商业画布不渲染整条 strip 的门失效）",
+        "target": "F6 用例：无剧情项目且无链 ⇒ 整条 strip 不渲染",
+        "files": [(STRIP_VUE, [
+            (
+                "const stripVisible = computed(\n"
+                "  () =>\n"
+                "    hasChain.value\n"
+                "    || canStart.value\n"
+                "    || loadError.value !== null\n"
+                "    || storyProjectState.value === 'error',\n"
+                ")",
+                "const stripVisible = computed(() => true)",
+            ),
+        ])],
+        "cmd": [WEB_VITEST, "run", "src/components/workflow/CreationChainStrip.entry-gate.test.ts"],
+        "cwd": WEB,
+        "expect": "fail",
+        "must_contain": ["商业画布不得渲染整条 strip"],
+        "first_fail_test": T_F6_NO_STRIP,
+    },
 }
 
 
@@ -225,7 +311,9 @@ def run_mutation(key: str) -> bool:
         for path, edits in spec["files"]:
             for old, new in edits:
                 patch(path, old, new)
-            readback(path, edits[0][0], edits[0][1])
+            # ⚠️ 每条编辑都要回读校验（多编辑变异点不能只验第一条）。
+            for old, new in edits:
+                readback(path, old, new)
         code, out = run(list(spec["cmd"]), spec["cwd"])
         markers = spec["must_contain"]
         hit = all(marker in out for marker in markers)
