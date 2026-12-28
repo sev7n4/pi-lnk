@@ -216,19 +216,37 @@
 - Produces: `discoverStageArtifacts(canvas, stageId, opts)` ⇒ 阶段产物节点 id 全集 + 正文。
 
 **Contract:**
-- **C12（发现规则，纯函数放 shared）**：按 skill §输出物分层的既有命名约定发现（`node.data.prompt` = 标题，`node.data.content` = 正文）：
-  | 阶段 | 匹配 |
+- **C12（发现规则，纯函数放 shared）**：按 skill §输出物分层的既有命名约定发现。
+> ⚠️ **标题取值口径（2026-12-28 回代码核实，勿用初稿的「`data.prompt`」）**：
+> 平台规范取法是 `data.title`（`agent-canvas-tools.service.ts:166` 的 `nodeTitle()` = `title ?? label ?? name`，
+> **不含 `prompt`**）；而 `upsert_media_node` **建节点 / 更新节点写入不一致**：
+> 新建（`addNodesBatch`）⇒ `data.title = input.title?.trim() \|\| input.prompt.trim()` 且 `data.prompt = input.prompt`；
+> 更新（`upsertMediaNode`）⇒ `data.prompt` **总是被写**，`data.title` **仅当显式传 `title` 才写**（否则保留旧值）。
+> ⇒ **必须双字段容错**：`title = data.title?.trim() || data.prompt?.trim()`，
+> 且匹配时**两个字段都试**（任一命中即算命中）⇒ 避免「标题被改写后突然发现不到产物」。
+> ⛔ **不得直接复用平台的 `nodeTitle()`**（它不含 `prompt` 兜底 ⇒ 会漏掉「只写了 prompt」的节点）。
+
+  | 阶段 | 匹配（对 `title` 与 `prompt` **两个字段都试**） |
   |---|---|
-  | S2 | 标题前缀 `全剧大纲 · ` |
-  | S3 | 标题 `EP(\d{2}) 梗概 · ` ⇒ 解析集号 |
-  | S4 | 标题 `EP(\d{2}) 剧本 · ` ⇒ 解析集号 |
-  | S5 | 节点 `data.storyboard` 存在（机检输入随 S5 产物落库，见 P1） |
+  | S2 | 标题前缀 `全剧大纲 · ` ✅**生产已验证**（34 个画布命中；真实样例 `全剧大纲 · 《无声反击》`） |
+  | S3 | 标题 `EP(\d{2}) 梗概 · `（skill 当前约定，P0 今天上线 ⇒ 新产出遵守） |
+  | S4 | 标题 `EP(\d{2}) 剧本 · `（skill 当前约定） |
+  | S5 | **数据驱动**：节点 `data.storyboard` 存在（机检输入随 S5 产物落库，见 P1）⛔ **绝不按标题**（生产镜头表节点标题是 `分镜脚本完整版本` / `manifestKey:"storyboard_script"`，不固定） |
   | S1 | `Story` 行（不走画布） |
   | S6 | 由 S5 确定性编译产出（不需发现） |
   | S7 | 由 S6 计划 + 执行器产出（不需发现） |
+
   - ⚠️ **前缀 + 结构化分隔**，不是整串全等 ⇒ 剧名后缀不参与匹配 ⇒ 换剧名不破发现；
   - ⚠️ 只接受 `type === 'text'` **且** `data.content` 非空 ⇒ 空节点不算产物（AC-11）。
   - ⚠️ 集号解析：`EP(\d{2})` ⇒ 序号 1..99；`EP1` / `EP001` **不匹配**（约定是两位）。
+  - ⭐⭐ **旧形态必须 fail-closed 且给可执行原因（spec D14，生产取证得出）**：
+    生产 52 个含分集节点的画布里 **29 个是旧形态**（标题 = `EP01 归来 · 声纹追凶`，**中间是集标题**，
+    不含 `梗概`/`剧本` 字面量）⇒ **按字面量匹配会命中 0 个节点 ⇒ 伪装成「画布上还没产物」，实为规则写错（假绿）**。
+    - ⇒ 发现到 `EP(\d{2}) <集标题> · <剧名>` 这类旧形态节点时，**不得**静默当成 S3 或 S4
+      （旧形态画布**只有一层**分集节点 ⇒ 结构上也分不出 S3/S4 ⇒ 误分类会把「剧本」当「梗概」⇒ **S4 冻结锚到梗概节点**，
+      比「找不到」更糟）；
+    - ⇒ 必须给**可执行**的失败原因（如 `stage_artifact_legacy_ep_title`），提示「按当前 skill 约定重新产出各集节点」；
+    - ⇒ **不得**靠 edges 兜底分类 S3/S4（旧形态 EP→EP 无连线；新约定下两层结构存在 ⇒ 仅在新约定成立时才可用）。
 - **C13（发现优先于 directive）**：`executeStage` 在**没有进程内 directive** 时 ⇒ 用发现器合成等价 directive（`nodes: [{nodeId, content}]`）。
   - ⚠️ **服务端只核验不代写**：发现到的节点**不得**被 `add_node`/`update_node` 覆写 ⇒ 发现路径**零**画布写 op。
     - ⇒ 实现上：发现产物**不进入** `targets`（写路径），而是走**独立的「核验路径」**：比对既有锚点 + 正文哈希 ⇒ 更新阶段事实（`artifactNodeId(s)` / `artifactHash`）+ 标 `done`。
