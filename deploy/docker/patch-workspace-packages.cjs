@@ -38,6 +38,19 @@ for (const rel of packages) {
       types: './dist/canvas/lineage.server.d.ts',
       default: './dist/canvas/lineage.server.js',
     },
+    // 跨端共用 HTML 模板：与 src 侧 package.json 的 exports 一一对应，防止未来
+    // server 侧 import 时 ERR_PACKAGE_PATH_NOT_EXPORTED。
+    './shareTemplate': {
+      types: './dist/shareTemplate.d.ts',
+      default: './dist/shareTemplate.js',
+    },
+    // #1170 七步链路 P0：chainPlanDigest 依赖 node:crypto，从 barrel 下沉到
+    // `@lnkpi/shared/creationChain.server`（web-safe 契约同 lineage.server）。
+    // 漏登记会让生产镜像容器启动即 ERR_PACKAGE_PATH_NOT_EXPORTED 无限重启。
+    './creationChain.server': {
+      types: './dist/creationChain.server.d.ts',
+      default: './dist/creationChain.server.js',
+    },
   }
   fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`)
   console.log(`patched ${rel}`)
