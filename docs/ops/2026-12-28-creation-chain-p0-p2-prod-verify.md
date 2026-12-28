@@ -26,7 +26,27 @@
 | CI（P2 PR） | `52316081701` | `af3a0f915` | success |
 | Deploy（#1174） | `52320535550` | `1946d9ecc` | success |
 | Deploy（#1175 / master HEAD） | `52333579555` | `d245a36b1` | success |
-| Runtime Deploy（pi-runtime） | `52337726063` | `d245a36b1` | 见 §6 |
+| Runtime Deploy（pi-runtime） | `52337726063` | `d245a36b1` | **success**（`production-runtime` 闸门已批准） |
+
+### 2.1 pi-runtime 三重校验（镜像真伪只认 imageID digest == pod imageID）
+
+| 判据 | 取证 | 结果 |
+|---|---|---|
+| `/healthz` 真版本 | `curl http://127.0.0.1:30100/healthz` | `{"status":"ok","service":"pi-runtime","version":"d245a36b1","pi":"0.85.1 (vendored…)","sessions":0}` ✅ |
+| pod imageID | `kubectl -n pi-lnk-runtime get pods -o jsonpath='…imageID'` | `127.0.0.1:5000/pi-runtime@sha256:ba0be7751baa429654e29dd0b5209b23d4211486a72f146e02c54f9eaf105e35` |
+| 本地镜像 Id | `docker inspect 127.0.0.1:5000/pi-runtime:d245a36b1 --format '{{.Id}}'` | `sha256:ba0be7751baa429654e29dd0b5209b23d4211486a72f146e02c54f9eaf105e35` ✅ **完全一致** |
+| 镜像结构 | 层数 / 体积 | 11 层 / 623MB（与前一版 `c6e5fe48` 一致）✅ |
+
+### 2.2 线上 pod 内 skill 版本实证（⛔ 不是查镜像，是查**正在跑的 pod**）
+
+| skill | 线上 pod 内版本 | P2 期望 |
+|---|---|---|
+| `drama-qc-review` | `0.4.0` ✅ | 0.3.0 → 0.4.0（成片口径按渲染开关分档） |
+| `drama-motion-video` | `0.9.1` ✅ | 0.9.0 → 0.9.1（同上） |
+| `drama-storyboard` | `0.7.1` ✅ | 0.7.0 → 0.7.1 |
+| `drama-script-writing` | `0.6.0` ✅ | P0 拆 S3 独立层（门禁 `verify-drama-s3-layer.ts` 锁 `0.6.0`） |
+| 新口径标记 | `grep -c VIDEO_TIMELINE_RENDER_ENABLED /app/skills/drama-qc-review/SKILL.md` = **2** ✅ | 渲染开关分档文案已生效 |
+| runtime 新代码 | `grep -c detectCrossToolMisroute …/dist/tools/write-intent-guard.js` = **1** ✅ | `feature_grep` 判据同串 |
 
 ## 3. 线上代码在场性（不是「镜像 tag 对了」就算数，要看**产物里有没有那段代码**）
 
@@ -128,8 +148,9 @@ PASS  baseline：不调 create-mode（避免污染 + 避免让上线后复测失
 2. **S1→S7 全链路推进未在生产验证** —— runner 未开（F10），且阶段执行器不存在（I-6）。
    ⇒ 这两项正是 **P3-M4** 的目标，需先落 **M3（画布发现器）**再开闸。
 3. **商业画布建链被拒未在生产验证** —— P3-M1 尚未上线；§7 的 baseline 只证明探针本身有效。
-4. **runtime 镜像的 skill 新口径未逐条比对** —— 见 §6 与 runtime 部署结论（镜像内 `/app/skills/**` 为原始文件、
-   不在 `dist/` ⇒ `feature_grep` 不适用；改为上线后在 pod 内直接读 skill 文件比对版本串）。
+4. **runtime 镜像的 skill 新口径未逐条比对** —— ❌ **本项已取证完毕**（见 §2.2）：线上 pod 内
+   四个 drama skill 版本 + 新口径标记 + runtime 新代码**逐条实证通过**。
+   （`feature_grep` 只能查 `dist/` ⇒ skills 以原始文件进镜像（`/app/skills/**`）⇒ 改用 pod 内直读比对。）
 
 ## 10. 复现命令
 
