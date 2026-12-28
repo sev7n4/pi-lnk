@@ -1,0 +1,222 @@
+# 剧情七步链路 P3 规格：篇幅参数分支 · 生产接线与全链路探针 · 入口硬分流
+
+> 状态：草案（待评审） · 日期：2026-12-28 · 前置：P0（#1170）/ P1（#1172）/ P2（#1173）均已合并 master
+> 上位规格：`docs/superpowers/specs/2026-12-27-seven-step-creation-chain-architecture-design.md`（§3 / §5.1 / §5.2 / §5.3 / §7.2 AC-9 / §12 P3 行）
+> 实施计划：`docs/superpowers/plans/2026-12-28-seven-step-chain-p3.md`
+
+## 1. 目标与范围
+
+P3 是七步链路线图的**最后一个包**，目标三条：
+
+| 包 | 交付 | 对应上位规格 |
+|---|---|---|
+| **P3-A 篇幅参数分支** | `drama_long` 不再是死分支：篇幅参数（集数 / 单集时长 / 结构）成为**计划内、被摘要覆盖**的字段 | §12 P3 行 / §3「长片仅调整篇幅参数」 |
+| **P3-B 生产接线与全链路探针** | 阶段产物在**生产**上可被发现与推进（不再依赖进程内 directive）；一条能在生产跑通 S1→S7 的取证链路 | §12 P3 行 / AC-9「剧情类请求可走完 S1–S7」 |
+| **P3-C 入口硬分流** | 商业 / 纯生成请求**不建链、不产生 `CreationChain` 行**；链内 format / 篇幅参数不可中途切换 | §5.1 / §7.2 AC-9 |
+
+⚠️ **P3 同时闭环 P2 遗留的 I-6**：`setStageDirective` 零生产调用方 ⇒ P0–P2 的所有护栏目前**仅单测层可达**；P3-B 是它的最小落地面。
+
+## 2. 现状取证（2026-12-28 逐条回代码核实，非凭印象）
+
+| # | 事实 | 证据 |
+|---|---|---|
+| F1 | `compilePlan(format)` 对 `drama_short` / `drama_long` 产出**完全相同的阶段契约**，只有 `format` 字段不同 ⇒ **`drama_long` 是死分支** | `apps/server/src/agent/creation-chain.service.ts:162-178` |
+| F2 | `ChainPlan` 只有 `{format, stages, gates}`，**无篇幅参数**；`validateChainPlan` 不校验格式以外的篇幅 | `packages/shared/src/creationChain.ts:25-28, 77-119` |
+| F3 | 建链入口**生产可达**：`GET /api/creation-chains/:sessionId?create=true` 在事务内建链 + 7 阶段行；`format` **硬编码 `'drama_short'`** | `apps/server/src/agent/creation-chain.controller.ts:38-70` |
+| F4 | UI 的「启动剧情七步链路」按钮在**所有 PC 画布**无条件渲染（只受 `!canvasChromeHidden && !isMobileLayout` 门控）⇒ **商业画布也会建链** ⇒ 违 AC-9 | `apps/web/src/pages/CanvasPage.vue:6409-6418`、`CreationChainStrip.vue:117-128, 218-219` |
+| F5 | 建链后**没有阶段执行器**：`setStageDirective` 全仓零非测试调用方 ⇒ 第一 tick 即 `missing_stage_directive` ⇒ **用户点了就坏**（链进 `needs_repair`） | `apps/server/src/agent/creation-chain.service.ts`（`stageDirectives` 仅测试注入） |
+| F6 | `CreationChain.storyId` 列存在但建链时**从不写入**；服务端另有 `story.findFirst({ sessionId })` 兜底 | `creation-chain.controller.ts:55-63` / `creation-chain.service.ts:210-211` |
+| F7 | `Story.episodeCount`（Int, default 1）**服务端零消费方**（仅 web 展示 + `stories.service.create` 写入） | `apps/server/src/stories/stories.service.ts:41` |
+| F8 | 篇幅参数的真值在**散文**里：`skills/drama-script-writing/SKILL.md`——短剧单集 60–90 秒 / 150–220 字 / 一卡 8–12 集 / 二卡 26–30 集；长剧集三幕 25%/50%/25%、全剧 ≥9 个可视化 beat；S3/S4 的节点命名约定 `EPnn 梗概 · <剧名>` / `EPnn 剧本 · <剧名>` | `skills/drama-script-writing/SKILL.md:44-69, 88-101` |
+| F9 | pi-runtime 镜像**不含** `packages/`（独立性被 `independence.test.ts` 焊死）⇒ runtime 重发只为送 `skills/**` | `.github/workflows/runtime-deploy.yml:179-186`、`services/pi-runtime/src/independence.test.ts` |
+
+## 3. 设计决策
+
+### D1 篇幅参数：**skill 散文是 SSOT，shared 常量是机读镜像，门禁钉死防漂移
+
+- `packages/shared/src/creationChain.ts` 新增：
+  ```ts
+  export interface ChainLengthProfile {
+    /** 单集时长目标区间（秒）；长片侧不约束单集时长 ⇒ 缺省 */
+    episodeDurationSec?: { min: number; max: number }
+    /** 单集字数目标区间（中文字）；短剧侧约束 */
+    episodeChars?: { min: number; max: number }
+    /** 三幕占比（长片侧）；缺省 = 不约束 */
+    actRatios?: readonly number[]
+    /** 全剧最少可视化 beat（长片侧） */
+    minVisualBeats?: number
+  }
+  export const CHAIN_LENGTH_PROFILES: Record<ChainFormat, ChainLengthProfile>
+  ```
+  数值逐字取自 F8 的 skill 散文（短剧 60–90 / 150–220；长片 0.25,0.5,0.25 / 9）。
+- **漂移防线**：新增门禁 `scripts/verify-drama-length-profile-contract.ts`，断言
+  ① shared 常量与 skill 散文里的**同一批数字**一致（用 markdown 容错正则，正反双向断言：skill 缺数字 ⇒ 红；shared 数字被改 ⇒ 红）；
+  ② `commercial-video-planning` 零改动（沿用既有门禁口径）。
+- ⛔ **禁造数**：不得引入 skill 里没有的数字；不得让模型自报集数/时长当判据。
+
+### D2 篇幅参数进计划 ⇒ 被摘要覆盖 ⇒ 链内不可切换（AC-9 后半句）
+
+- `ChainPlan` 增字段 `length: ChainLengthProfile`；`compilePlan(format)` 按 D1 填入；`validateChainPlan` 校验 `length` 必须是 `CHAIN_LENGTH_PROFILES[format]` 的**等价物**（逐字段相等，不接受自造区间）。
+- ⚠️ **摘要覆盖必须显式补齐**（2026-12-28 回代码核实）：`chainPlanDigest` 当前只归一化
+  `{format, stages, gates}` 三个字段 ⇒ **不加 `length` 就是假判据**；且 `tick()` 用**库里的 `planJson`**
+  重算摘要、与库内 `planDigest` 恒等 ⇒ 摘要检查实际只能检出「库被篡改」。
+  ⇒ 链内不可切换的**真正防线**是三层：①`?format=` 对已有链被忽略（AC-2b）；②摘要覆盖 `length`（AC-2a）；
+  ③库内计划被篡改 ⇒ `plan_digest_mismatch`（AC-2c）。
+- ⚠️ 兼容性：`validateChainPlan` 对**缺 `length`** 的旧计划保持放行（不破坏已落库的 planJson），但服务端**以落库的 `planJson` 为准**（见 D5）。
+
+### D3 入口硬分流的机器判据 = **「该 session 归属某个 Story 项目」**
+
+- 依据上位规格 §5.1「剧情类 = `drama-*` 既有路由描述与 `StoriesPage` 项目入口」⇒ **StoriesPage 项目入口 = `Story` 行**（`stories.service.create` 同时建 Session + Story 并以 `Story.sessionId` 关联）。
+- 建链时：查 `story.findFirst({ sessionId })` ⇒ **查不到 ⇒ 拒绝建链**（`400`，且**不产生任何 `CreationChain` 行**）⇒ 商业 / 纯生成画布拿不到链。
+- 同时把 `storyId` **写入** `CreationChain.storyId`（消掉 F6 的空字段；该列已存在 ⇒ **零迁移**）。
+- UI 同步门控：无 Story 项目时不渲染「启动剧情七步链路」按钮（服务端仍是最终防线，UI 只是不给出无效入口）。
+- ⚠️ 判据是**结构性归属**，不是关键词猜测（不引入题材分类器、不让模型判断「这是不是剧情」）。
+
+### D4 建链请求接受 `format`（闭集，默认 `drama_short`）；零迁移
+
+- `GET /api/creation-chains/:sessionId?create=true&format=drama_long` ⇒ 服务端校验闭集 ⇒ 非法值 400。
+- `CreationChain.format` 列已存在（F3）⇒ 零迁移。
+- UI 在启动入口提供「短剧 / 长剧集」二选一（默认短剧）。
+
+### D5 阶段产物**画布发现**（生产接线的核心）：从「进程内 directive」到「画布真实节点」
+
+**问题**：F5 —— 生产里没有 directive，链建起来即坏。
+
+**解法（最小且不推翻 P0–P2）**：给 `CreationChainService` 增加一个**画布发现器**，在**没有进程内 directive** 时按**阶段产物锚点的既有命名约定**从画布回读该阶段的真实产物，合成等价的 directive：
+
+| 阶段 | 画布发现规则（源自 F8 的 skill 节点命名约定） | 产物 |
+|---|---|---|
+| S1 | Story 项目行（`Story` 表的既有行） | 立项 |
+| S2 | 节点标题 `全剧大纲 · <剧名>` | 1 个 |
+| S3 | 节点标题 `EPnn 梗概 · <剧名>`（`nn` 两位集号） | N 个（一集一节点） |
+| S4 | 节点标题 `EPnn 剧本 · <剧名>` | N 个 |
+| S5 | 镜头表节点（其 `data.storyboard` 落机检输入） | 1 个 |
+| S6 | 由 S5 确定性编译产出（不需发现） | 1 个 |
+| S7 | 说明单 + 审片报告（由 S6 计划 + 执行器产出） | ≥2 个 |
+
+- 发现到的产物 ⇒ 服务端**只核验、不代写**（画布 SSOT 已在画布上 ⇒ 不重复写）；阶段事实（`artifactNodeId(s)` + `artifactHash`）从**画布真实正文**算（沿用 P1/P2 既有口径）。
+- 既有进程内 directive 路径**保留**（测试与未来「服务端代写」模式都还能用）⇒ P0–P2 的 101 个测试**不需要重写**。
+- ⛔ **不引入「生产后门」**：不新增任何「仅探针可用」的注入口令；发现器走的是与生产完全相同的代码路径。
+
+**为什么不做「服务端派发 agent turn」**：那需要把 skill 调起、轮次驱动、产物回收整套接进链路（远超 P3 最小面）；**用户驱动的真实对话里 skill 本来就在写画布**，链路的职责是**核验并推进**，不是代写。
+
+### D6 S5 的机检输入从**画布真实结构**派生（不靠模型自报）
+
+- P1 已把 S5 机检输入落进 `node.data.storyboard`（跨进程可恢复）。生产态下该元数据由**执行器写入画布**时携带；服务端**不信任其自报**，仍按既有口径核验：资产节点存在性与类型、绑定目标在资产清单内、`modelKey` 一致、镜头表与正文一致。
+- ⛔ 若 S5 节点缺少 `data.storyboard` ⇒ `missing_storyboard_anchor` ⇒ `needs_repair`（**不猜、不补**）。
+
+### D7 全链路生产探针（沿用 `prod-*.mjs` 家族形态）
+
+- 探针用**真实浏览器会话**驱动生产 UI：① 在 StoriesPage 建项目（选短剧 / 长剧集 + 集数）⇒ ② 进入画布 ⇒ ③ 让 drama skill 产出各阶段产物 ⇒ ④ 观察链路推进（S1→S7）⇒ ⑤ 取证：
+  - 链路 `state` 逐阶段推进、`format` 与建链请求一致；
+  - S3/S4 节点数 = 计划集数（**从真实画布计数**，非自报）；
+  - S7 降级说明单含三要素 + 「未出片」，且**无**禁词；
+  - **商业路径零回归**：在非剧情画布上**不产生** `CreationChain` 行（直接查生产 sqlite 计数）。
+- ⛔ 探针**不新增生产后门**：走的是真实 UI + 真实对话 + 真实落库。
+
+### D8 商业路径零回归（AC-9 前半句）
+
+- 回归集：商业画布（广告 / 带货 / UGC）**不发起点链请求**；UI 无入口；服务端即使被直接调用也拒绝建链（无 Story ⇒ 400 + 零行）。
+- `commercial-video-planning` skill **零改动**（沿用 P0 起的既有门禁口径）。
+
+### D10 计划集数的真值来源 = **`Story.episodeCount` 既有列**（消掉 F7，零迁移）
+
+- F7：`Story.episodeCount`（Int, default 1）服务端**零消费方** ⇒ 它的值由用户在 StoriesPage 建项目时设定，
+  是**用户显式声明的计划集数**，不是模型自报、也不是服务端造数。
+- D3 已把「该 session 归属某个 Story 项目」定为硬分流判据 ⇒ 建链时**必然**能取到 `Story` 行
+  ⇒ **计划集数直接取 `story.episodeCount`**（零新字段、零迁移）。
+- `ChainLengthProfile` 只承载**约束区间**（来自 skill 散文 SSOT，见 D1）；
+  **实际集数**是 `Story.episodeCount` 的实例值 ⇒ 二者职责分离，互不覆盖：
+  - `length`（计划内，被 digest 覆盖）= 约束（单集时长/字数/三幕占比/最少 beat）；
+  - `episodeCount`（实例值，来自 Story 行）= 本项目实际集数，用于 S3/S4 集数核验。
+- ⛔ 禁造数：**不得**在 `ChainPlan` 里新增 `episodeCount` 字段（那是新造数 + 双真值）；
+  服务端每次核验都从 `Story` 行现读（Story 行是 SSOT）。
+- ⚠️ 边界：`episodeCount` 缺省为 1（Prisma default）⇒ 值为 1 时**不做集数核验**（不判 `needs_repair`），
+  只在 >1 时按「S3/S4 节点数 ≠ 集数 ⇒ repair」核验（避免 default 值造成假红）。
+
+### D11 阶段产物发现 = **画布真实节点**（D5 的判定细节补充）
+
+- 节点标题字段 = `node.data.prompt`（文本节点正文 = `node.data.content`）——
+  这是 `upsert_media_node` 的既有落库口径（skill §输出物分层），**不新造标题字段**。
+- 发现规则用**前缀 + 结构化分隔**（如 `EP(\d{2}) 梗概 · `），不是整串全等
+  ⇒ 剧名后缀（`· <剧名>`）不参与匹配 ⇒ 换剧名不破发现。
+- 发现只接受 `type === 'text'` 且 `data.content` 非空的节点 ⇒ 空节点不算产物。
+
+### D12 生产实况两条硬发现（2026-12-28 生产取证得出，**改变 P3 的落地顺序与取证口径**）
+
+> 取证方式：生产 sqlite（容器内 `/app/apps/server/data/lnkpi.db`，`node --experimental-sqlite`）
+> + 容器 env（`docker exec lnkpi-api env`）+ `/opt/lnkpi/.env` + 容器内 dist 内容 grep。
+
+| # | 实况 | 证据 | 对 P3 的影响 |
+|---|---|---|---|
+| **F10** | **`CREATION_CHAIN_RUNNER_ENABLED` 在生产未设置** ⇒ `CreationChainRunner.onModuleInit` 的 `if (env !== 'true') return` 命中 ⇒ **timer 从不起 ⇒ 链永远不 tick** | 容器 env 无该键；`/opt/lnkpi/.env` 无该键（对比 `DELIVERY_RUNNER_ENABLED=true` 在 line 84） | ①生产上链建起来后**停在 `state='running'` / `currentStage='S1'` / S1 `pending`，既不推进也不报错**（不是 `needs_repair` —— 因为 runner 压根没跑）；②**开闸顺序约束（红线）**：**在 P3-B（画布发现器）落地之前绝不可开该闸**，否则每个新建链会在第一个 tick 撞 `missing_stage_directive` ⇒ 全部落 `needs_repair` |
+| **F11** | **`VIDEO_TIMELINE_RENDER_ENABLED=true` 在生产已开**（`/opt/lnkpi/.env` line 78；Dockerfile 默认 `false` 被覆盖；`lnkpi-vt-worker` 容器在跑） | `/opt/lnkpi/.env:78`；`isVideoTimelineRenderEnabled()` 只认 `process.env` 字面量 `'true'` | ①P2 的 **S7 降级口径（`checkDegradeDelivery`：三要素 + 未出片 + 无禁词）不是生产路径** —— 生产走 `checkRequiredProducts`（渲染开：≥2 产物 + 审片报告）；②⇒ **M4 探针的取证断言必须按渲染态分支**，不能只断言降级口径；③⚠️ 「裁决 3 = 渲染开关保持 false」与生产实况**不一致** —— 那是「本路线图不改开关」的纪律，**不等于**生产当前是关的；翻转开关是运维决策，需用户单独授权 |
+
+**D12 派生结论（写进 P3 顺序约束）**：
+1. **M3（画布发现器）必须先于「开 `CREATION_CHAIN_RUNNER_ENABLED`」** —— 否则开了就是批量 `needs_repair`。
+2. **M4 探针按渲染态分支断言**（渲染开 ⇒ 审片报告 + ≥2 产物；渲染关 ⇒ 三要素 + 未出片 + 无禁词），
+   断言复用 shared 的**同一口径函数**（`checkRequiredProducts` / `checkDegradeDelivery`），不另造判定。
+3. **开闸本身需要用户单独授权**（生产 `.env` 变更 + 重启 api 容器）⇒ 不在本路线图的默认动作里。
+4. **AC-8「生产 `CreationChain` 行数不增长」当前是「恒真」** —— 生产 `CreationChain` 行数 = **0**（取证时），
+   说明**至今无人建过链**；该判据在 P3-M1 上线**且**有人点过启动之前，**不能证明门在起作用**。
+   ⇒ M4 必须补「**主动在商业画布上触发建链 ⇒ 被拒 ⇒ 行数仍为 0**」的**主动探针**，而不是被动数行数。
+
+### D13 生产取证基线（2026-12-28 16:34 快照，供 M4 对照）
+
+| 项 | 值 |
+|---|---|
+| api 容器镜像 | `lnkpi-api:608a179deb24f65634f8a7b809ce38d4471888f3`（= P2 sha；#1174/#1175 只改 `apps/web/**` ⇒ paths-filter 跳过 api 重建，**属正确行为**） |
+| web dist | `/opt/lnkpi/web/dist`（含 `CanvasPage-*.js` ⇒ 链路 UI 已在生产） |
+| 入口 | `http://119.29.173.89:8888/` HTTP 200；`/api/health` = `{"ok":true,"service":"lnkpi-api"}` |
+| 容器内 P2 证据 | `creation-chain.service.js` 含 `delivery_execution_unavailable` / `delivery_plan_anchor_drift`；`packages/shared/dist/degradeDeliveryContract.js` 含 `DEGRADE_DELIVERABLE_ELEMENTS` + `checkDegradeDelivery` + `checkRequiredProducts` |
+| 生产库计数 | `CreationChain` = **0** 行；`Story` = 11 行（10 行有 `sessionId`）；`Session` = 1043 行 |
+
+### D9 不动的部分
+
+- S7 渲染开关仍保持 `false`（裁决 3）；S7 降级口径与 P2 修复波完全一致，不在 P3 改动范围。
+- 不改 `needs_repair` 重入语义、不改自动重跑上界（3 次）。
+- 不做跨项目资产库、不做多用户协作（§3 范围外）。
+
+## 4. 验收判据（AC）
+
+| # | 判据 | 验证方式 |
+|---|---|---|
+| P3-AC-1 | `compilePlan('drama_short')` 与 `compilePlan('drama_long')` 的**阶段契约完全相同**、**篇幅参数不同** ⇒ 长片只调篇幅参数 | shared 单测 + 变异自检（改 `length` ⇒ 必红） |
+| P3-AC-2 | 摘要覆盖 `length`（AC-2a 纯函数：改 `length` ⇒ digest 变化）+ 已有链 `?format=` 被忽略（AC-2b）+ **库内 `planJson` 的 `length` 被篡改** ⇒ `plan_digest_mismatch` ⇒ `needs_repair`（AC-2c，须真构造篡改） | shared 单测 + server 集成单测 + 变异自检 |
+| P3-AC-3 | 篇幅参数常量与 skill 散文**双向钉死**（skill 缺数字 ⇒ 门禁红；shared 改数字 ⇒ 门禁红） | 新门禁 + 插入型/替换型变异自检 |
+| P3-AC-4 | 无 Story 的 session 建链 ⇒ **拒绝且零 `CreationChain` 行** | controller 单测（断言 `creationChain.create` 零调用）+ 生产探针计数 |
+| P3-AC-5 | 有 Story 的 session 建链 ⇒ 建链成功且 **`storyId` 被写入** | 单测（断言落库字段） |
+| P3-AC-6 | 建链 `format` 非法值 ⇒ 400；合法值 ⇒ 计划 `length` 随之变化 | 单测 |
+| P3-AC-7 | 画布发现器：按命名约定回读 S2/S3/S4 产物；发现数 ≠ 计划集数 ⇒ `needs_repair` | 单测（真实画布夹具）+ 变异自检 |
+| P3-AC-8 | 商业画布零回归：UI 无入口 + 服务端拒绝 + 生产 `CreationChain` 行数不增长 | 回归集 + 生产探针 |
+| P3-AC-9 | **全链路生产探针**：生产上 S1→S7 走通，S7 降级口径成立 | 生产探针（真实 UI 驱动） |
+| P3-AC-10 | 计划集数取 `Story.episodeCount`（既有列）⇒ **零新字段**；`ChainPlan` 内**不存在** `episodeCount` 字段 | shared 单测（断言 plan 结构无该键）+ schema 零迁移 |
+| P3-AC-11 | 画布发现只认 `type==='text'` 且正文非空 ⇒ 空节点不计数；发现数 ≠ `Story.episodeCount`（>1 时）⇒ `needs_repair` | 单测（真实画布夹具）+ 变异自检 |
+
+## 5. 里程碑（每个里程碑独立可合并、独立取证）
+
+| 里程碑 | 内容 | 依赖 |
+|---|---|---|
+| **M1** | D3/D4/D8：入口硬分流（服务端拒绝 + `storyId` 写入 + `format` 参数 + UI 门控） | — |
+| **M2** | D1/D2：篇幅参数分支（shared 常量 + 计划字段 + 门禁 + 摘要覆盖） | M1 |
+| **M3** | D5/D6：画布发现器 + S3/S4 集数核验 | M2 |
+| **M4** | D7：全链路生产探针 + 生产取证 | M3 |
+
+⚠️ M4 依赖生产上「真实对话产出各阶段产物」⇒ 若用户的生产账号不具备该能力（skill 未装 / 额度不足），M4 降级为「服务端契约取证 + 探针脚本交付」，并在报告中如实声明未取证的部分。
+
+⛔ **顺序红线（D12 派生）**：生产 `CREATION_CHAIN_RUNNER_ENABLED` **未设置** ⇒ 链永不 tick。
+**开闸必须在 M3 落地之后**，否则每个新建链第一个 tick 就撞 `missing_stage_directive` ⇒ 批量 `needs_repair`。
+⇒ 「开闸」是一次**独立的、需要用户单独授权**的生产变更（改 `/opt/lnkpi/.env` + 重启 api 容器），
+**不属于 M4 的默认动作**；M4 未获授权时按上面的降级口径交付。
+
+## 6. 范围外
+
+- 渲染开关开启与成片交付（裁决 3，本路线图保持 false）。
+- 题材策略注册表（裁决 1：硬分流不并入七步链）。
+- 链内**新增**确认门或改变三处硬门语义。
+- 跨项目资产库、多用户协作、电影长片独立制片流程。
+
+## 7. 待裁决
+
+1. **P3-B 的执行器来源**：本规格取「画布发现」路线（用户驱动的真实对话产出产物，链路只核验推进）。若用户期望「链路自动派发 agent turn 产出各阶段产物」，那是另一条更大的设计（需接 skill 调起 + 轮次回收），应另立规格。
+2. **M4 的生产取证账号**：全链路探针需要真实 drama 对话产出 S1–S4 产物。若暂无该账号，M4 降级交付（见 §5 注）。
