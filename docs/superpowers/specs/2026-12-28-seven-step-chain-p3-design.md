@@ -143,6 +143,23 @@ P3 是七步链路线图的**最后一个包**，目标三条：
 
 **为什么不做「服务端派发 agent turn」**：那需要把 skill 调起、轮次驱动、产物回收整套接进链路（远超 P3 最小面）；**用户驱动的真实对话里 skill 本来就在写画布**，链路的职责是**核验并推进**，不是代写。
 
+### D5b 发现路径的落地形态（M3 已实现 ⇒ 回填，2026-12-28）
+
+| 条款 | 内容 | 为什么 |
+|---|---|---|
+| **只读快照走治理通道** | 发现路径复用 `transactGovernedCanvasOps`，`build` 回调取快照后**返回 `null`** ⇒ outcome = `skipped_no_ops` ⇒ `session.canvasData` **完全不写** | ⛔ 不新造绕过治理通道的画布读取函数（改服务端画布面 ⇒ 必须走合规通道）；且「零画布写」是**通道语义保证**（`build` 返回 null ⇒ 直接 return，不进 `applyCanvasActions`） |
+| **发现结果三态** | `discovered` / `not_discoverable`（S1·S6·S7）/ `not_found` | 必须区分「**不需发现**」与「**发现不到**」⇒ 否则 S6/S7 会被误报成「画布上没产物」 |
+| **S4 冻结投影逐字一致** | 发现路径的 S4 与写路径**同位置、同判定、同错误类型**地调 `ScriptFreezeProjectionService.projectOnTextWrite`；失败 ⇒ `ChainFreezeProjectionError` ⇒ reason 精确 `script_freeze_projection_failed` | 写路径既定不变量：「**S4 标 done ⇒ `Story.contentHash` 非 null**」。发现路径不投影 ⇒ 链说「已冻结」而 `Story` 实际未锁 ⇒ **硬门语义失效**；且投影内部 `if (story.lockedVersion !== null) return false`（只投影一次）⇒ 不投影会把冻结时点漂移到「用户事后改稿时」。⚠️ 投影与阶段事实 upsert **同事务** ⇒ 失败一起回滚 ⇒ 零半成品 |
+| **快照不可用的 reason 要可区分** | 治理通道退让（`skipped_staged`，**可恢复**：staged 应用后即可发现）/ 会话不存在 ⇒ `canvas_snapshot_unavailable`；「画布上确实没有产物」仍用 `missing_stage_directive` | 「staged 退让」不是「没产物」⇒ 混报会让用户以为画布缺东西 |
+| **旧形态判定只在 S3/S4 生效** | `legacyEpisodeTitles` 仅在 S3/S4 判定 ⇒ S2 不被旧形态分集节点误卡 | 旧形态画布的大纲节点是**合规**的 S2 产物 |
+| **`artifactHash` 口径逐字一致** | 单节点 = `computeArtifactHash(content)`；多节点 = `computeArtifactHash(JSON.stringify(按 nodeId 排序的 [nodeId, content]))`（与写路径**同一函数**） | 否则 S3/S4 多节点阶段的 hash 与写路径不一致 ⇒ `anchorViolation` 误判 |
+| **发现不是重跑** | 发现路径**不**推进 `autoRerunCount` | 发现 ≠ 自动重跑 ⇒ 不得消耗有界重跑预算 |
+
+⚠️ **已知差异（如实登记，不假装一致）**：发现路径是「**读快照**（事务 A）→ **写阶段事实**（事务 B）」，写路径是「读+写**同事务**」⇒ 两者之间存在一个窗口，期间画布被并发改动会让记录的 hash 陈旧。
+当前**无功能影响**（`anchorViolation` 只校验锚点与 hash 的**存在性**，不比对 hash 与当前正文；用户事后改稿同样不被通知 —— 属既有设计局限，非 M3 引入）。
+⇒ **不为消除此窗口而重构事务边界**（成本高、收益为 0）；若将来引入「hash 与正文一致性」校验，须**同时**覆盖两条路径。
+
+
 ### D6 S5 的机检输入从**画布真实结构**派生（不靠模型自报）
 
 - P1 已把 S5 机检输入落进 `node.data.storyboard`（跨进程可恢复）。生产态下该元数据由**执行器写入画布**时携带；服务端**不信任其自报**，仍按既有口径核验：资产节点存在性与类型、绑定目标在资产清单内、`modelKey` 一致、镜头表与正文一致。

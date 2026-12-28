@@ -49,19 +49,19 @@
 
 **Files:** 无（只读）
 
-- [ ] **Step 0.1: 记录 web `tsc` 基线错误数**
+- [x] **Step 0.1: 记录 web `tsc` 基线错误数**
   ```bash
   cd apps/web && ./node_modules/.bin/tsc --noEmit 2>&1 | grep -c "error TS"
   ```
   存下数字（基线），Task 1 结束时必须与改动后**逐条 diff 为空**。
-- [ ] **Step 0.2: 记录三包 vitest 基线**
+- [x] **Step 0.2: 记录三包 vitest 基线**
   ```bash
   cd packages/shared && NODE_OPTIONS= ./node_modules/.bin/vitest run 2>&1 | tail -5
   cd ../../apps/server && NODE_OPTIONS= ./node_modules/.bin/vitest run 2>&1 | tail -5
   cd ../../apps/web && NODE_OPTIONS= ./node_modules/.bin/vitest run 2>&1 | tail -5
   ```
   ⚠️ web 侧存在既有 jsdom `ERR_REQUIRE_ESM` 环境问题（主仓基线同样报错）⇒ **非回归的最强证据 = 独立基线 worktree 对照**，不要把「全量只跑 N 个断言」当回归。
-- [ ] **Step 0.3: 记录现有门禁基线**
+- [x] **Step 0.3: 记录现有门禁基线**
   ```bash
   cd /Users/4seven/workspace/pi-lnk
   npx tsx scripts/verify-drama-s3-layer.ts && echo S3_OK
@@ -103,7 +103,7 @@
 - **C5（UI format 二选一）**：启动入口提供「短剧 / 长剧集」二选一（默认短剧）⇒ 选中值进 `?format=`。
   - 只在**有 Story 项目**时出现（跟随 C4）。
 
-- [ ] **Step 1: 写失败测试（AC-4 / AC-5 / AC-6 / AC-8）**
+- [x] **Step 1: 写失败测试（AC-4 / AC-5 / AC-6 / AC-8）**
   - 无 Story 的 session + `?create=true` ⇒ HTTP 400 **且** `prisma.creationChain.create` **零调用**（spy 断言，不是只看状态码）；
   - 无 Story + 无 `?create` ⇒ HTTP 200 + `null` + 零写库（读路径不回归）；
   - 有 Story 的 session + `?create=true` ⇒ 建链成功 **且** 落库 `storyId === story.id`；
@@ -111,18 +111,40 @@
   - `?format=drama_long` ⇒ 建链成功且 `plan.format === 'drama_long'`；
   - 已存在的链 + 请求带 `?format=drama_long` ⇒ 返回的 `plan.format` 仍等于**库里的** `format`（链内不可切换）；
   - UI：商业画布（无 Story 项目）⇒ 不渲染启动按钮；剧情画布 ⇒ 渲染且带 format 选择。
-- [ ] **Step 2: 运行测试确认失败**（记录每个用例的失败原因，确认是「未实现」而非「写错」）
-- [ ] **Step 3: 写最小实现**
+- [x] **Step 2: 运行测试确认失败**（记录每个用例的失败原因，确认是「未实现」而非「写错」）
+- [x] **Step 3: 写最小实现**
   - controller：加 `assertStoryProject(sessionId)` + `format` 解析 + `storyId` 写入；拒绝路径**零写库**。
   - web：等价物检索 → 复用既有 Story 上下文；无则最小只读查询；按钮按「有 Story 项目」门控。
-- [ ] **Step 4: 单文件 vitest + `tsc --noEmit`（shared/server/web 各一次）+ web `tsc` 与 Task 0 基线逐条 diff**
-- [ ] **Step 5: 变异自检**（AC-4 / AC-6）
+- [x] **Step 4: 单文件 vitest + `tsc --noEmit`（shared/server/web 各一次）+ web `tsc` 与 Task 0 基线逐条 diff**
+- [x] **Step 5: 变异自检**（AC-4 / AC-6）
   - M-A：把服务端 Story 门改成「放行」（不查 Story）⇒ 「无 Story 建链被拒」用例必红；
   - M-B：把 `format` 校验改成「任意值都接受」⇒ 非法 format 用例必红；
   - M-C：把 `storyId` 写入删掉 ⇒ 「storyId 被写入」用例必红；
   - **判据口径**：首个 FAIL 用例名 == 目标用例名（用 `scripts/creation-chain-p2-fix-wave1-mutation.py` 的台架模式：
     备份 → 精确替换 → 回读校验 → 跑目标用例 → sha256 逐字节还原 + SIGTERM 处理器）。
-- [ ] **Step 6: 独立 review**（对抗性复审：找「入口硬分流有洞」的形态）
+- [x] **Step 6: 独立 review**（对抗性复审：找「入口硬分流有洞」的形态）
+
+#### Task 1 实现回填（2026-12-28，规格与实现对齐）
+
+**独立复审发现 3 Important + 4 Minor，已全部修复并经第二轮复核**（变异台架 **8/8** 精确命中）：
+
+| 编号 | 级别 | 问题 | 修法 |
+|---|---|---|---|
+| F1 | Important | 读路径被 `format` 闭集校验越界（纯读请求带非法 `?format=` ⇒ 400） | `parseChainFormat` **收进** `if (!chain && createRequested)` 分支内（事务之前）⇒ 读路径/已有链完全不看 `format` |
+| F2 | Important | P2002 兜底分支**绕过剧情项目门** | catch 分支取回链后事务外补 `assertStoryProjectOwner(sessionId, userId)` ⇒ 查不到 ⇒ 400 且**不返回那条链**；拒绝原因抽成单一来源 `storyProjectGateError()` |
+| F3 | Important | 服务端门与 web 判据**不同源**（服务端只按 `sessionId`、web 拉全量） | 服务端门加 `userId` 过滤；`GET /api/stories` 加**可选** `?sessionId=` 过滤（**不新增端点**，缺省行为逐字段不变 ⇒ StoriesPage 零回归）；web 改用 `storiesApi.listBySession()` |
+| F4 | Minor | tab 缩进噪音 | 恢复 2 空格 |
+| F5 | Minor | 弱断言（`not.toContain(精确 URL)` 恒真） | 改为断言**所有** GET URL 均不含 `create=true` |
+| F6 | Minor | 商业画布渲染 7 个「待开始」阶段 | `stripVisible` + 根 `v-if` ⇒ 商业画布**整条 strip 不渲染**；`<ol v-if="hasChain">` ⇒ 无链时不编造阶段；加载失败保留「失败+重试」但**不漏启动入口**（`canStart` 依赖 `storyProjectState==='ready'`） |
+| F7 | Minor | 源码文本断言冒充判据 | 保留但标注为「源码形状守卫（防回归漂移）」，行为判据由 entry-gate 用例承担 |
+
+**实际变异点**（`scripts/creation-chain-p3-m1-mutation.py`）：M-A/M-B/M-C/M-D + M-H（读路径越界）/M-I（P2002 绕门）/M-J（判据同源）/M-K（strip 恒渲染）⇒ **8/8 首个 FAIL 精确命中 + 源码逐字节还原**。
+
+⚠️ **如实登记的两处「既有断言被改写/删除」**：
+- entry-gate 的 `storyLookup` 形状断言由 `toHaveBeenCalledWith({where:{sessionId}})` **放宽**为 `objectContaining`（否则 M-J 变异会先红在它身上）⇒ userId 过滤改由 F3 行为级用例锁定；
+- entry-gate 原「商业画布 ⇒ `creation-chain-no-story` 存在」被**删除**（该元素随 F6 不再可达）⇒ 改为断言整条 strip 不存在。
+- ⛔ **无 `StoriesPage` 测试文件**（`src/pages/StoriesPage*.test.ts` 不存在）⇒ 用服务层 `where` 断言 + web 行为级断言替代，**不得声称「跑过 StoriesPage 测试」**。
+
 
 ---
 
@@ -196,21 +218,21 @@
   - **类型层负向判据**：`@ts-expect-error` 挂在 `tsc --noEmit` 上（⛔ vitest 不做类型检查 ⇒ 挂 vitest 上是假判据）；
     **咬住方向**：改回必填 ⇒ `@ts-expect-error` 未使用 ⇒ `tsc` 报 **TS2578** ⇒ CI 红（变异点 M-I）。
 
-- [ ] **Step 1: 写失败测试（AC-1 / AC-2 / AC-11）**
+- [x] **Step 1: 写失败测试（AC-1 / AC-2 / AC-11）**
   - `compilePlan('drama_short').stages` 与 `compilePlan('drama_long').stages` **逐字段相等**（`toEqual`）；`gates` 相等；`length` **不相等**；
   - `compilePlan(format).length` 与 `CHAIN_LENGTH_PROFILES[format]` 相等；
   - `validateChainPlan`：`length` 值被改 ⇒ `ok:false`；`length` 缺省 ⇒ `ok:true`（兼容性）；`length` 含自造区间 ⇒ `ok:false`；
   - `chainPlanDigest(plan)`：改 `length` ⇒ digest 变化（AC-2 前半）；改 `format` ⇒ digest 变化；
   - `plan` 内无 `episodeCount` 键（AC-11）。
-- [ ] **Step 2: 运行测试确认失败**
-- [ ] **Step 3: 写最小实现**（shared 常量 + 计划字段 + 校验 + 摘要核对）
-- [ ] **Step 4: 写门禁脚本 + 挂 `package.json` script；跑通（改 shared 数字 ⇒ 门禁红 / 改 skill 数字 ⇒ 门禁红，双向各验一次）**
-- [ ] **Step 5: 单文件 vitest + `tsc --noEmit`（shared/server/web 各一次，shared 的类型面会波到 server/web）**
-- [ ] **Step 6: 变异自检**（AC-1 / AC-2 / AC-3）
+- [x] **Step 2: 运行测试确认失败**
+- [x] **Step 3: 写最小实现**（shared 常量 + 计划字段 + 校验 + 摘要核对）
+- [x] **Step 4: 写门禁脚本 + 挂 `package.json` script；跑通（改 shared 数字 ⇒ 门禁红 / 改 skill 数字 ⇒ 门禁红，双向各验一次）**
+- [x] **Step 5: 单文件 vitest + `tsc --noEmit`（shared/server/web 各一次，shared 的类型面会波到 server/web）**
+- [x] **Step 6: 变异自检**（AC-1 / AC-2 / AC-3）
   - M-D：把 `CHAIN_LENGTH_PROFILES.drama_long` 的 `minVisualBeats` 改 9→8 ⇒ 「与 skill 一致」判据必红；
   - M-E：把 `compilePlan` 里 `length` 填成 `CHAIN_LENGTH_PROFILES.drama_short`（两个 format 都填短剧）⇒ AC-1 用例必红；
   - M-F：让 `chainPlanDigest` 只覆盖 `format`（不覆盖 `length`）⇒ AC-2 用例必红。
-- [ ] **Step 7: 独立 review**
+- [x] **Step 7: 独立 review**
 
 ---
 
@@ -270,7 +292,7 @@
   - ⛔ S5 节点缺 `data.storyboard` ⇒ `missing_storyboard_anchor` ⇒ `needs_repair`（**不猜、不补**）。
 - **C16（零写点治理）**：发现路径**零** `transactGovernedCanvasOps` 写 ⇒ `apps/server/src/sessions/canvas-write-governance.test.ts` 的白名单**不新增条目**（若新增 ⇒ 门禁红 ⇒ 说明实现写错了）。
 
-- [ ] **Step 1: 写失败测试（AC-7 / AC-11）**
+- [x] **Step 1: 写失败测试（AC-7 / AC-11）**
   - 发现器纯函数：真实画布夹具（节点标题 `全剧大纲 · 某剧` / `EP01 梗概 · 某剧` / `EP02 梗概 · 某剧` / `EP01 剧本 · 某剧`）⇒ 各阶段发现集正确；
   - 空正文节点 / 非 text 节点 ⇒ **不计入**（AC-11）；
   - `EP1` / `EP001` ⇒ **不匹配**（约定两位集号）；
@@ -279,15 +301,34 @@
   - 集成：`episodeCount=1`（default）+ 画布 1 个梗概节点 ⇒ **不** repair（边界，AC-11/AC-7）；
   - 集成：发现路径 ⇒ 画布**零写 op**（spy `transactGovernedCanvasOps` 的 op 数组为空 / 或断言画布 JSON 未变）；
   - 回归：既有 101 个链路测试**仍全绿**（尤其 `creation-chain.p1/p2/rerun/service` 测试数不减）。
-- [ ] **Step 2: 运行测试确认失败**
-- [ ] **Step 3: 写最小实现**（shared 纯函数 + service 发现/核验分支）
-- [ ] **Step 4: 单文件 vitest（shared + server）+ `tsc --noEmit`（三包各一次）+ canvas-write-governance 门禁绿**
-- [ ] **Step 5: 变异自检**（AC-7 / AC-11）
-  - M-G：把「空正文不计入」改成「空正文也计入」⇒ AC-11 用例必红；
-  - M-H：把 `episodeCount ≤ 1` 的边界删掉 ⇒ 边界用例必红；
-  - M-I：把集数核验的「≠」改成「≥」（放行）⇒ 不匹配用例必红；
-  - M-J：把发现结果送进写路径（`targets`）⇒ 「零画布写」用例必红。
-- [ ] **Step 6: 独立 review**
+- [x] **Step 2: 运行测试确认失败**
+- [x] **Step 3: 写最小实现**（shared 纯函数 + service 发现/核验分支）
+- [x] **Step 4: 单文件 vitest（shared + server）+ `tsc --noEmit`（三包各一次）+ canvas-write-governance 门禁绿**
+- [x] **Step 5: 变异自检**（AC-7 / AC-11）—— **实际编号见下方「实现回填」**（计划初稿的 M-G…M-J 与实现编号不一致，已按实现回填）
+- [x] **Step 6: 独立 review**
+
+#### Task 3 实现回填（2026-12-28，规格与实现对齐）
+
+**实际变异点编号**（`scripts/creation-chain-p3-m3-mutation.py`，6 点全部「首个 FAIL 精确命中目标用例」+ 源码逐字节还原）：
+
+| 编号 | 变异内容 | 红点用例 |
+|---|---|---|
+| M-J | 标题匹配改成「只看 `data.title`、不看 `data.prompt`」 | D11 双字段容错：只有 prompt 没有 title 时也能发现 |
+| M-K | S3 前缀放宽（`EP(\d{2}) ` 即算 S3） | AC-12：旧形态分集标题 ⇒ `stage_artifact_legacy_ep_title` |
+| M-L | 集数核验被去掉 | AC-7 / AC-11：发现数 ≠ `Story.episodeCount` ⇒ `episode_count_mismatch` |
+| M-M | 多节点 `artifactHash` 的 nodeId 排序被去掉 | AC-7：多节点 hash 按 nodeId 排序（与写路径逐字一致） |
+| M-N（修复波） | 发现路径的 S4 冻结投影被删掉 | F-1：发现路径 S4 标 done ⇒ `Story.contentHash` 非 null |
+| M-O（修复波） | 发现路径 catch 的 `ChainFreezeProjectionError` 映射被去掉 | F-2/F-3：reason 精确 `script_freeze_projection_failed` |
+
+**实现与计划初稿的偏差（已按实现回填，均为**收紧或补齐**，无放宽）**：
+1. **S2 分隔符**：规格写 `全剧大纲 · `（含空格），生产老画布实为 `全剧大纲·声纹追凶`（无空格）⇒ 实现为「`全剧大纲` + **可选**空白 + `·`」⇒ 两形态都命中（不放宽匹配语义，只放宽空白）。
+2. **旧形态判定取 fail-closed 超集**：生产存在 `EP01 屋檐下一把伞 · 伞下老友（定稿剧本）`、`EP01 最后一盏暖灯 · 剧本`（含「剧本」但不符合新约定）⇒ 规则为「凡 `EP(\d{2}) ` 且**不符合** S3/S4 新约定 ⇒ 一律判旧形态」⇒ 绝不误分类。
+3. **S5 数据标记兜底**：除 `data.storyboard` 外，`data.manifestKey` 含 `storyboard`（生产 F19 的 `storyboard_script`）也算镜头表节点 ⇒ 但**缺机检输入时必报 `missing_storyboard_anchor`**（不猜、不补）。
+4. **修复波补齐的三条**（超出计划初稿，均为与写路径对齐）：
+   - **F-1** 发现路径 S4 补冻结投影（`projectOnTextWrite`），与写路径**同位置/同判定/同错误类型**，同事务 ⇒ 写路径既定不变量「S4 标 done ⇒ `Story.contentHash` 非 null」在发现路径同样成立；
+   - **F-2** 发现路径 catch 补 `ChainFreezeProjectionError ⇒ script_freeze_projection_failed` 映射（否则被误报成 `stage_execution_failed`）；
+   - **F-3** 快照不可用（治理通道退让 / 会话不存在）⇒ 独立 reason `canvas_snapshot_unavailable`，与「画布上确实没有产物」（`missing_stage_directive`）**可区分**。
+
 
 ---
 
