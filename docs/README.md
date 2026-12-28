@@ -103,6 +103,13 @@
 | [`superpowers/specs/2026-11-22-turn-phase-progress-design.md`](./superpowers/specs/2026-11-22-turn-phase-progress-design.md) | **一轮 Turn 内阶段性状态 + 阶段小结**——用户拍板「临时进度 + 完成时收口」（WorkBuddy 规则、历史干净）；含三家行业一手取证、代码逐行现状、渲染期派生数据契约、双通道不回退裁决与验收判据 | 活资产 —— 实施依据（待评审） |
 | [`superpowers/plans/2026-11-22-turn-phase-progress.md`](./superpowers/plans/2026-11-22-turn-phase-progress.md) | **Turn 阶段视图实施计划**——R0 分支基线 → R1 阶段分类单源 → R2 纯派生视图 → R3 内联阶段条 → R4 接线与守卫 → R5 PR/CI/web-only 部署/生产 CDP；逐 task 带 TDD 片段、Review Focus 与回滚顺序 | 活资产 —— 实施依据（待执行） |
 
+## 七步全链路创作工作流（2026-12-27 起）
+
+| 文件 | 内容 | 性质 |
+|---|---|---|
+| [`superpowers/specs/2026-12-27-seven-step-creation-chain-architecture-design.md`](./superpowers/specs/2026-12-27-seven-step-creation-chain-architecture-design.md) | **七步创作链路统筹架构规格（已定稿）**——剧情类专属阶段骨架（维持商业题材硬分流）+ 服务端链式事务执行器（复用 DeliveryExecution 范式）；S1 软门 / S4 冻结 / S7 执行三处硬门、其余自动接力；S3 独立分集梗概、S6 `storyboardToClips` 确定性编译、S7 降级交付；回溯影响面与非付费阶段（S2–S6）有界自动重跑、付费 S7 禁自动重跑；P0–P3 拆分与 2026-12-28 四项用户裁决记录 | 活资产 —— 设计依据（已定稿） |
+| [`superpowers/plans/2026-12-28-seven-step-chain-p0.md`](./superpowers/plans/2026-12-28-seven-step-chain-p0.md) | **七步链路 P0 实施计划**——阶段契约纯函数与有界自动重跑、两张项目级状态表、服务端 service/runner 与画布治理接线、`drama-script-writing` 拆出独立 S3 层、链路进度条 UI 骨架；含 Global Constraints、Review Focus 与逐 task TDD 步骤 | 活资产 —— 实施依据（待执行） |
+
 ## Coding agent 编码能力基础设施决策（2026-11-23 起）
 
 | 文件 | 内容 | 性质 |
