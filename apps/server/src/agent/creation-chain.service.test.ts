@@ -400,7 +400,17 @@ describe('CreationChainService (S1-S4)', () => {
 		s.stages.find((x) => x.stageId === 'S5')!.staleFromStage = 'S4'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never, { runGenerate: runSpy })
-		svc.setStageDirective('chain-1', 'S5', { nodeId: 'node-S5-rerun', content: 'S5 镜头表文本重跑' })
+		// P1：S5 无条件机检 ⇒ 必须给合法镜头表 + 真实资产锚点，否则 fail-closed。
+		const table = [
+			'| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |',
+			'|---|---|---|---|---|---|---|---|---|---|---|',
+			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
+		].join('\n')
+		s.canvas.nodes.push({ id: 'asset-s01', type: 'image', position: { x: 0, y: 0 }, data: { shotId: 'S01' } })
+		svc.setStageDirective('chain-1', 'S5', {
+			nodeId: 'node-S5-rerun', content: table,
+			storyboard: { table, modelKey: 'seedance-2.0', assetNodeIds: ['asset-s01'], nodeBindings: { S01: 'asset-s01' } },
+		})
 		svc.setStageDirective('chain-1', 'S7', { nodeId: 'node-S7', content: '不得自动派发的正文' })
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'autoRerun', stageId: 'S5' })
@@ -410,7 +420,7 @@ describe('CreationChainService (S1-S4)', () => {
 		const s5 = s.stages.find((x) => x.stageId === 'S5')!
 		s5.status = 'done'
 		s5.artifactNodeId = 'node-S5-rerun'
-		s5.artifactHash = svc.computeArtifactHash('S5 镜头表文本重跑')
+		s5.artifactHash = svc.computeArtifactHash(table)
 		const s6 = s.stages.find((x) => x.stageId === 'S6')!
 		s6.status = 'done'
 		s6.artifactNodeId = 'node-S6'

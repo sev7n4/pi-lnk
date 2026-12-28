@@ -390,17 +390,21 @@ export class CreationChainService {
 				} as unknown as Pick<PrismaService, '$transaction'>
 				let compiledPlan: DeliveryPlan | undefined
 				const outcome = await transactGovernedCanvasOps(scoped, sessionId, (canvas) => {
-					// S5 镜头表机检（AC-4）：真调 validateStoryboardTable + 真画布资产/基准卡核验。
-					if (stageId === 'S5' && directive?.storyboard) {
-						const sb = directive.storyboard
+					// S5 镜头表机检（AC-4）：**无条件**执行——机检输入缺失即 repair，
+					// 绝不允许「只给正文就标 done」绕过 validateStoryboardTable。
+					if (stageId === 'S5') {
+						const sb = directive?.storyboard
+						if (!sb?.modelKey) throw new ChainDirectiveError('storyboard_input_missing')
+						const table = targets[0]?.content ?? ''
+						if (!table.trim()) throw new ChainDirectiveError('storyboard_table_missing')
 						const { maxDuration } = resolveVideoModelCapabilities(sb.modelKey, sb.gatewayModelId)
-						if (!validateStoryboardTable(sb.table, { maxDuration }).ok) {
+						if (!validateStoryboardTable(table, { maxDuration }).ok) {
 							throw new ChainDirectiveError('storyboard_table_invalid')
 						}
-						if (targets.some((t) => t.content.trim() !== sb.table.trim())) {
+						if (sb.table && sb.table.trim() !== table.trim()) {
 							throw new ChainDirectiveError('storyboard_table_drift')
 						}
-						const assetIds = new Set(sb.assetNodeIds)
+						const assetIds = new Set(sb.assetNodeIds ?? [])
 						if (!assetIds.size) throw new ChainDirectiveError('storyboard_asset_anchor_missing')
 						for (const id of assetIds) {
 							const node = canvas.nodes.find((n) => n.id === id)
@@ -416,18 +420,30 @@ export class CreationChainService {
 					// 任何 directive 自报 deliveryPlan 必须与重算 digest 相等。
 					if (stageId === 'S6' && (directive?.compilePlan || directive?.deliveryPlan)) {
 						const cp = directive.compilePlan
-						const sb = this.stageDirectives.get(chainId)?.['S5']?.storyboard
 						const s5 = facts.stages.find((s) => s.stageId === 'S5')
 						const s5NodeId = s5?.artifactNodeId ?? s5?.artifactNodeIds?.[0]
 						const s5Table = s5NodeId ? this.canvasNodeContent(canvas, s5NodeId) : undefined
-						if (!cp || !sb || !s5Table) throw new ChainDirectiveError('missing_s5_storyboard_anchor')
-						const assets = canvas.nodes.filter((n) => sb.assetNodeIds.includes(n.id))
+						// 机检输入随 S5 产物落库（data.storyboard）⇒ 跨进程重启后仍可恢复，
+						// 绝不依赖内存里的 directive（进程重启即失 ⇒ 必 repair）。
+						const s5Meta = s5NodeId
+							? canvas.nodes.find((n) => n.id === s5NodeId)?.data?.storyboard as
+								| { table?: string; modelKey?: string; gatewayModelId?: string; assetNodeIds?: string[]; nodeBindings?: Record<string, string> }
+								| undefined
+							: undefined
+						if (!cp || !s5Meta?.modelKey || !s5Table) {
+							throw new ChainDirectiveError('missing_s5_storyboard_anchor')
+						}
+						if ((s5Meta.table ?? '').trim() !== s5Table.trim()) {
+							throw new ChainDirectiveError('storyboard_table_drift')
+						}
+						if (cp.modelKey !== s5Meta.modelKey) throw new ChainDirectiveError('model_key_mismatch')
+						const assets = canvas.nodes.filter((n) => (s5Meta.assetNodeIds ?? []).includes(n.id))
 						const compiled = storyboardToClips({
 							storyboardTable: s5Table,
 							assets,
-							nodeBindings: cp.nodeBindings ?? sb.nodeBindings,
-							modelKey: cp.modelKey ?? sb.modelKey,
-							gatewayModelId: cp.gatewayModelId ?? sb.gatewayModelId,
+							nodeBindings: cp.nodeBindings ?? s5Meta.nodeBindings,
+							modelKey: s5Meta.modelKey,
+							gatewayModelId: s5Meta.gatewayModelId,
 							timelineExport: cp.timelineExport,
 							goal: cp.goal,
 						})
@@ -437,6 +453,9 @@ export class CreationChainService {
 							if (!reported.ok || deliveryPlanDigest(reported.plan) !== deliveryPlanDigest(compiled.plan)) {
 								throw new ChainDirectiveError('delivery_plan_drift')
 							}
+						}
+						if (directive.content && directive.content.trim() !== compiled.plan.goal) {
+							throw new ChainDirectiveError('delivery_plan_content_conflict')
 						}
 						compiledPlan = compiled.plan
 					}
@@ -490,6 +509,18 @@ export class CreationChainService {
 							data: {
 								...(target.content ? { content: target.content } : {}),
 								...(compiledPlan || (s7Plan && idx === 0) ? { deliveryPlan: compiledPlan ?? s7Plan } : {}),
+								// S5 机检输入随产物落库 ⇒ S6 与跨进程恢复都能从画布 SSOT 回读。
+								...(stageId === 'S5' && directive?.storyboard
+									? {
+										storyboard: {
+											table: targets[0]?.content ?? '',
+											modelKey: directive.storyboard.modelKey,
+											gatewayModelId: directive.storyboard.gatewayModelId,
+											assetNodeIds: directive.storyboard.assetNodeIds ?? [],
+											nodeBindings: directive.storyboard.nodeBindings ?? {},
+										},
+									}
+									: {}),
 							},
 						},
 					}))
