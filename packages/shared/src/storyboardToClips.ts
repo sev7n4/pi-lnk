@@ -76,19 +76,19 @@ function resolveNodeId(
  * - 裸 `Sxx` 一行一个 clip。
  */
 function buildUnits(verdict: StoryboardTableVerdict): Array<{ key: string; durationSec: number; beats: string[] }> {
-	const groupByFirstRow = new Map<number, (typeof verdict.groups)[number]>()
-	for (const g of verdict.groups) {
-		const first = verdict.rows.find((r) => r.shotId === g.shotIds[0])
-		if (first) groupByFirstRow.set(first.lineNumber, g)
-	}
 	const units: Array<{ key: string; durationSec: number; beats: string[] }> = []
+	const emittedGroups = new Set<string>()
 	for (const row of verdict.rows) {
-		const group = groupByFirstRow.get(row.lineNumber)
-		if (group) {
-			units.push({ key: group.videoNodeId, durationSec: group.duration, beats: formatBeats(group.beats) })
-		} else if (!row.videoNodeId) {
+		if (!row.videoNodeId) {
 			units.push({ key: row.shotId, durationSec: row.duration, beats: formatBeats(row.beats) })
+			continue
 		}
+		// 分组视作一个可执行单元（组内连续镜合并成一段视频）：只在组首次出现处产出。
+		if (emittedGroups.has(row.videoNodeId)) continue
+		const group = verdict.groups.find((g) => g.videoNodeId === row.videoNodeId)
+		if (!group) continue
+		emittedGroups.add(row.videoNodeId)
+		units.push({ key: group.videoNodeId, durationSec: group.duration, beats: formatBeats(group.beats) })
 	}
 	return units
 }

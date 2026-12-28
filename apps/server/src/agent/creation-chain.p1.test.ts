@@ -4,6 +4,7 @@ import {
 	decideChainStep,
 	deliveryPlanDigest,
 	validateChainPlan,
+	validateDeliveryPlan,
 	type ChainPlan,
 	type ChainStageId,
 } from '@lnkpi/shared'
@@ -124,7 +125,10 @@ function makePrisma(s: FakeState) {
 	return { ...tx, $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)) }
 }
 
-function injectS5(svc: CreationChainService, overrides: Partial<{ table: string; assetNodeIds: string[] }> = {}) {
+function injectS5(
+	svc: CreationChainService,
+	overrides: Partial<{ table: string; assetNodeIds: string[]; nodeBindings: Record<string, string> }> = {},
+) {
 	svc.setStageDirective('chain-1', 'S5', {
 		nodeId: 'node-S5',
 		content: overrides.table ?? TABLE,
@@ -132,7 +136,7 @@ function injectS5(svc: CreationChainService, overrides: Partial<{ table: string;
 			table: overrides.table ?? TABLE,
 			modelKey: 'seedance-2.0',
 			assetNodeIds: overrides.assetNodeIds ?? ['asset-v01', 'asset-s03'],
-			nodeBindings: { V01: 'asset-v01', S03: 'asset-s03' },
+			nodeBindings: overrides.nodeBindings ?? { V01: 'asset-v01', S03: 'asset-s03' },
 		},
 	})
 }
@@ -145,6 +149,17 @@ function withAssets(s: FakeState) {
 }
 
 describe('CreationChainService P1 (S5 机检 + S6 确定性编译)', () => {
+	it('S5 缺机检输入（无 storyboard）⇒ repair「storyboard_input_missing」，不得只凭正文标 done（AC-4）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		svc.setStageDirective('chain-1', 'S5', { nodeId: 'node-S5', content: TABLE })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_input_missing' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
 	it('S5 镜头表 Σbeat ≠ 时长 ⇒ needs_repair 且零画布写入（AC-4）', async () => {
 		const s = makeState('S5')
 		withAssets(s)
@@ -157,24 +172,59 @@ describe('CreationChainService P1 (S5 机检 + S6 确定性编译)', () => {
 		expect(s.chain.state).toBe('needs_repair')
 	})
 
-	it('S5 资产/基准卡锚点缺失 ⇒ needs_repair（AC-4 / 裁决 4 禁自动付费补图）', async () => {
+	it('S5 绑定目标不在资产清单内 ⇒ needs_repair（AC-4 / 裁决 4 禁自动付费补图）', async () => {
 		const s = makeState('S5')
+		withAssets(s)
 		const prisma = makePrisma(s)
 		const svc = new CreationChainService(prisma as never)
-		injectS5(svc, { assetNodeIds: ['missing-asset'] })
+		injectS5(svc, { assetNodeIds: ['asset-v01'] })
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_asset_anchor_missing' })
 		expect(s.sessionUpdates).toBe(0)
 	})
 
-	it('S5 合法镜头表落库，S6 自报漂移 deliveryPlan ⇒ needs_repair 且零 deliveryPlan 落库（AC-5）', async () => {
+	it('S6 自报「结构合法但内容漂移」的 deliveryPlan ⇒ needs_repair 且零 deliveryPlan 落库（AC-5 变异可证伪）', async () => {
 		const s = makeState('S5')
 		withAssets(s)
 		const prisma = makePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		injectS5(svc)
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
-		expect(s.canvas.nodes.find((n) => n.id === 'node-S5')?.data.content).toBe(TABLE)
+
+		// 结构合法（validateDeliveryPlan PASS）但时长被改 ⇒ digest 与确定性重算不同
+		const drifted = {
+			version: 1,
+			kind: 'simple',
+			goal: '剧情七步链路交付计划',
+			confirmKind: 'execution',
+			preflight: { checks: [] },
+			clips: [{ role: 'V01', durationSec: 99, beats: ['[0-3s] 甲'], modelKey: 'seedance-2.0', nodeId: 'asset-v01', audio: 'none' }],
+			timeline: {
+				title: '剧情七步链路交付计划',
+				sourceNodeIds: ['asset-v01'],
+				export: TIMELINE_EXPORT,
+			},
+			budget: { estimatedSeconds: 99 },
+			repairPolicy: 'auto_then_ask',
+		}
+		expect(validateDeliveryPlan(drifted).ok).toBe(true)
+		svc.setStageDirective('chain-1', 'S6', {
+			nodeId: 'node-S6',
+			deliveryPlan: drifted,
+			compilePlan: { modelKey: 'seedance-2.0', timelineExport: TIMELINE_EXPORT },
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S6', reason: 'delivery_plan_drift' })
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S6')).toBeUndefined()
+	})
+
+	it('S6 自报结构非法的 deliveryPlan ⇒ needs_repair（AC-5）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		injectS5(svc)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
 
 		svc.setStageDirective('chain-1', 'S6', {
 			nodeId: 'node-S6',
@@ -184,6 +234,56 @@ describe('CreationChainService P1 (S5 机检 + S6 确定性编译)', () => {
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S6', reason: 'delivery_plan_drift' })
 		expect(s.canvas.nodes.find((n) => n.id === 'node-S6')).toBeUndefined()
+	})
+
+	it('S6 modelKey 与 S5 不一致 ⇒ repair「model_key_mismatch」（duration.max 口径不得漂移）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		injectS5(svc)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
+
+		svc.setStageDirective('chain-1', 'S6', {
+			nodeId: 'node-S6',
+			compilePlan: { modelKey: 'seedance-1.5', timelineExport: TIMELINE_EXPORT },
+		})
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S6', reason: 'model_key_mismatch' })
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S6')).toBeUndefined()
+	})
+
+	it('S5 资产清单为空且无绑定 ⇒ repair「storyboard_asset_anchor_missing」（空清单不得放行）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		injectS5(svc, { assetNodeIds: [], nodeBindings: {} })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_asset_anchor_missing' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('S5 资产节点不存在且无绑定 ⇒ repair「storyboard_asset_anchor_missing」（存在性独立生效）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		injectS5(svc, { assetNodeIds: ['missing-asset'], nodeBindings: {} })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_asset_anchor_missing' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('S5 资产节点类型非 image/text ⇒ repair「storyboard_asset_anchor_missing」（类型独立生效）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		s.canvas.nodes.push({ id: 'asset-bad', type: 'video', position: { x: 0, y: 0 }, data: {} })
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		injectS5(svc, { assetNodeIds: ['asset-bad'], nodeBindings: {} })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_asset_anchor_missing' })
+		expect(s.sessionUpdates).toBe(0)
 	})
 
 	it('S6 确定性编译：DeliveryPlan 落库、hash=deliveryPlanDigest、下一 tick advance（AC-5 / §6.1）', async () => {
@@ -203,6 +303,13 @@ describe('CreationChainService P1 (S5 机检 + S6 确定性编译)', () => {
 		const planNode = s.canvas.nodes.find((n) => n.id === 'node-S6')!
 		expect(planNode.data.deliveryPlan).toBeDefined()
 		expect(s6.artifactHash).toBe(deliveryPlanDigest(planNode.data.deliveryPlan as never))
+		// ⭐ clips[] 与镜头表逐行对齐（硬编码期望，不与桩编译器自比）：分组 V01 合并为一段 7s，裸镜 S03 一镜一节点
+		const clips = (planNode.data.deliveryPlan as { clips: Array<{ role: string; durationSec: number; nodeId?: string }> }).clips
+		expect(clips.map((c) => c.role)).toEqual(['V01', 'S03'])
+		expect(clips.map((c) => c.durationSec)).toEqual([7, 5])
+		expect(clips.map((c) => c.nodeId)).toEqual(['asset-v01', 'asset-s03'])
+		expect((planNode.data.deliveryPlan as { timeline: { sourceNodeIds: string[] } }).timeline.sourceNodeIds)
+			.toEqual(['asset-v01', 'asset-s03'])
 		expect(validateChainPlan(plan).ok).toBe(true)
 		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
 		expect(facts.stages.find((s) => s.stageId === 'S6')?.artifactHash)
