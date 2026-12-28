@@ -14,6 +14,9 @@
   M-E：`compileChainPlan` 让两个 format 都填 `CHAIN_LENGTH_PROFILES.drama_short` ⇒ AC-1 用例必红
   M-F：`chainPlanDigest` 的归一化去掉 `length` ⇒ AC-2a 用例必红
   M-G：`validateChainPlan` 对 `length` 改成「只要是对象就放过」⇒ C8 用例必红
+  M-H：`resolveChainLength` 的回落改成「无条件返回 `CHAIN_LENGTH_PROFILES.drama_short`」⇒ F-6c 用例必红
+  M-I：`ChainPlan.length` 改回**必填**（去掉 `?`）⇒ 类型层负向判据的 `@ts-expect-error` 变未使用
+        ⇒ `tsc --noEmit` 必红（TS2578：Unused '@ts-expect-error' directive）
 
 用法：
     python3 scripts/creation-chain-p3-m2-mutation.py            # 跑全部变异点
@@ -24,6 +27,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -40,12 +44,21 @@ CREATION_CHAIN = SHARED / "src/creationChain.ts"
 CREATION_CHAIN_SERVER = SHARED / "src/creationChain.server.ts"
 
 VITEST = str(SHARED / "node_modules/.bin/vitest")
+TSC = str(SHARED / "node_modules/.bin/tsc")
 GATE_CMD = ["npx", "tsx", "scripts/verify-drama-length-profile-contract.ts"]
 
 # 目标用例名（首个 FAIL 必须 == 它）
 T_AC1 = "AC-1：两个 format 的阶段契约逐字段相同，只有篇幅参数不同（长片仅调篇幅参数）"
 T_AC2A = "AC-2a：改 length ⇒ 摘要变化；改 format ⇒ 摘要变化"
 T_C8 = "C8：length 被改（自造区间 / 改边界 / 混入别的 format 的字段）⇒ 拒绝"
+T_F6C = "F-6c：旧计划（无 length）⇒ 回落到同 format 的 skill SSOT 篇幅参数（drama_long）"
+
+
+def vitest_cmd(test_file: str) -> list[str]:
+    """vitest 目标命令：**直接执行** `./node_modules/.bin/vitest`（不经 `node` 包装器：
+    包装器可能零测试执行 ⇒ 误判判据成立）；用 **JSON reporter** 精确取失败用例名。"""
+    return [VITEST, "run", test_file, "--reporter=json"]
+
 
 # 已备份文件：path -> 备份文件路径
 _BACKUPS: dict[Path, Path] = {}
@@ -137,6 +150,55 @@ def parse_first_failed_test(output: str) -> str | None:
     return None
 
 
+def _loads_json(output: str):
+    """尽力把 vitest JSON reporter 的 stdout 解析成 dict（解析不出返回 None）。"""
+    try:
+        return json.loads(output)
+    except Exception:
+        pass
+    start = output.find("{")
+    end = output.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        return json.loads(output[start : end + 1])
+    except Exception:
+        return None
+
+
+def parse_failed_titles(output: str) -> list[str]:
+    """JSON reporter ⇒ **按执行顺序**的失败用例标题列表（精确取名，不靠正则猜）。"""
+    data = _loads_json(output)
+    if not isinstance(data, dict):
+        return []
+    titles: list[str] = []
+    for suite in data.get("testResults") or []:
+        for assertion in (suite or {}).get("assertionResults") or []:
+            if (assertion or {}).get("status") == "failed":
+                title = str((assertion or {}).get("title") or "").strip()
+                if title:
+                    titles.append(title)
+    return titles
+
+
+def parse_failure_blob(output: str) -> str:
+    """失败用例的「标题 + 失败信息」拼接串：判据 marker 必须命中**失败用例**，
+    否则 marker 可能被「同名但通过」的用例误命中（假判据）。"""
+    data = _loads_json(output)
+    if not isinstance(data, dict):
+        return output
+    blob: list[str] = []
+    for suite in data.get("testResults") or []:
+        for assertion in (suite or {}).get("assertionResults") or []:
+            if (assertion or {}).get("status") != "failed":
+                continue
+            blob.append(str((assertion or {}).get("title") or ""))
+            blob.append(str((assertion or {}).get("fullName") or ""))
+            for message in (assertion or {}).get("failureMessages") or []:
+                blob.append(str(message))
+    return "\n".join(blob)
+
+
 MUTATIONS: dict[str, dict] = {
     # M-D：shared 常量与 skill 散文漂移（beat 数 9→8）⇒ 门禁必红
     "M-D": {
@@ -164,7 +226,7 @@ MUTATIONS: dict[str, dict] = {
                 "\tconst length = CHAIN_LENGTH_PROFILES.drama_short\n",
             ),
         ])],
-        "cmd": [VITEST, "run", "src/creationChain.length.test.ts"],
+        "cmd": vitest_cmd("src/creationChain.length.test.ts"),
         "cwd": SHARED,
         "expect": "fail",
         "must_contain": ["篇幅参数不同"],
@@ -180,7 +242,7 @@ MUTATIONS: dict[str, dict] = {
                 "\t\tgates: plan.gates,\n",
             ),
         ])],
-        "cmd": [VITEST, "run", "src/creationChain.length.test.ts"],
+        "cmd": vitest_cmd("src/creationChain.length.test.ts"),
         "cwd": SHARED,
         "expect": "fail",
         "must_contain": ["摘要变化"],
@@ -200,11 +262,43 @@ MUTATIONS: dict[str, dict] = {
                 "\t}\n",
             ),
         ])],
-        "cmd": [VITEST, "run", "src/creationChain.length.test.ts"],
+        "cmd": vitest_cmd("src/creationChain.length.test.ts"),
         "cwd": SHARED,
         "expect": "fail",
         "must_contain": ["length 被改"],
         "first_fail_test": T_C8,
+    },
+    # M-H：回落改成「无条件返回短剧 profile」⇒ 长剧旧链的回落必错 ⇒ F-6c 必红
+    "M-H": {
+        "desc": "`resolveChainLength` 的回落改成「无条件返回 `CHAIN_LENGTH_PROFILES.drama_short`」",
+        "target": "F-6c：旧计划（无 length）⇒ 回落到同 format 的 skill SSOT 篇幅参数（drama_long）",
+        "files": [(CREATION_CHAIN, [
+            (
+                "\treturn plan.length ?? fallback\n",
+                "\treturn plan.length ?? CHAIN_LENGTH_PROFILES.drama_short\n",
+            ),
+        ])],
+        "cmd": vitest_cmd("src/creationChain.length.test.ts"),
+        "cwd": SHARED,
+        "expect": "fail",
+        "must_contain": ["drama_long"],
+        "first_fail_test": T_F6C,
+    },
+    # M-I：`length` 改回必填 ⇒ 类型层负向判据的 `@ts-expect-error` 变未使用 ⇒ tsc 报 TS2578
+    "M-I": {
+        "desc": "`ChainPlan.length` 改回必填（去掉 `?`）⇒ `@ts-expect-error` 变未使用 ⇒ TS2578",
+        "target": "类型层负向判据：`tsc --noEmit` 必须红（TS2578：Unused '@ts-expect-error' directive）",
+        "files": [(CREATION_CHAIN, [
+            (
+                "\tlength?: ChainLengthProfile\n",
+                "\tlength: ChainLengthProfile\n",
+            ),
+        ])],
+        "cmd": [TSC, "--noEmit"],
+        "cwd": SHARED,
+        "expect": "fail",
+        "must_contain": ["TS2578", "creationChain.length.test.ts"],
+        "first_fail_test": None,
     },
 }
 
@@ -226,11 +320,15 @@ def run_mutation(key: str) -> bool:
             readback(path, edits[0][0], edits[0][1])
         code, out = run(list(spec["cmd"]), spec["cwd"])
         markers = spec["must_contain"]
-        hit = all(marker in out for marker in markers)
+        # 判据 marker 必须命中**失败用例**（vitest 走 JSON reporter 的失败 blob），
+        # 否则 marker 可能被「同名但通过」的用例误命中 ⇒ 假判据。
+        blob = parse_failure_blob(out) if spec.get("first_fail_test") else out
+        hit = all(marker in blob for marker in markers)
         print(f"[mutation] {key} 目标命令退出码 {code}；失败信息命中 {markers}：{hit}")
         expected_first = spec.get("first_fail_test")
         if expected_first:
-            first = parse_first_failed_test(out)
+            titles = parse_failed_titles(out)
+            first = titles[0] if titles else parse_first_failed_test(out)
             if first is None:
                 precision_ok = False
                 print(f"[mutation] {key} ⚠️ 未能解析出首个 FAIL 用例名 ⇒ 本点**未**自动验证「首个红点」")
@@ -239,6 +337,13 @@ def run_mutation(key: str) -> bool:
                 print(f"[mutation] {key} ❌ 首个 FAIL 用例名 != 目标：\n    实际: {first}\n    目标: {expected_first}")
             else:
                 print(f"[mutation] {key} ✅ 首个 FAIL 精确命中目标用例：{first}")
+            if len(titles) > 1:
+                print(f"[mutation] {key} 其余失败用例：{titles[1:]}")
+        else:
+            # 非 vitest 目标命令（如 tsc）：错误信息必须命中指定错误码与文件
+            for line in out.splitlines():
+                if "error TS" in line:
+                    print("    " + line.strip())
     finally:
         for path, digest in digests.items():
             restore(path, digest)
@@ -248,7 +353,7 @@ def run_mutation(key: str) -> bool:
         return False
     if not hit:
         print(out[-3000:])
-    tail = [line for line in out.splitlines() if "FAIL" in line or "×" in line]
+    tail = [line for line in out.splitlines() if "FAIL" in line or "×" in line or "error TS" in line]
     for line in tail[:12]:
         print("    " + line)
     return hit and precision_ok

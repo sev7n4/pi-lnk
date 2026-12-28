@@ -52,8 +52,12 @@ export interface ChainPlan {
 	format: ChainFormat
 	stages: ChainStageContract[]
 	gates: { soft: 'S1'; hardFreeze: 'S4'; hardExecute: 'S7' }
-	/** 篇幅参数（约束区间，来自 skill 散文 SSOT）：进计划 ⇒ 进摘要 ⇒ 链内不可切换（AC-2a）。 */
-	length: ChainLengthProfile
+	/** 篇幅参数（约束区间，来自 skill 散文 SSOT）：进计划 ⇒ 进摘要 ⇒ 链内不可切换（AC-2a）。
+	 *  ⚠️ **类型面可选**（可选 ⇒ 诚实）：既有链（落库 `planJson` 无 `length`）在运行时**确实缺** length，
+	 *  若这里写成必填就是「类型谎报」⇒ 将来消费方写 `plan.length.episodeDurationSec.min` 会在旧链上拿到
+	 *  `undefined` 而 TS 不拦 ⇒ 运行时崩。
+	 *  ⛔ 消费方**不得**直接读 `plan.length` ⇒ 一律走 `resolveChainLength(plan)`（唯一安全读入口，见下）。 */
+	length?: ChainLengthProfile
 }
 
 export interface ChainStageFact {
@@ -117,11 +121,14 @@ const CHAIN_STAGE_INDEX = new Map<string, number>(CHAIN_STAGE_IDS.map((id, i) =>
 
 /** 编译链计划（spec P3 D2 / C7）：**两个 format 的阶段契约逐字段完全相同**，只差 `length`
  *  ⇒ 长片仅调篇幅参数（AC-1）。服务端 `CreationChainService.compilePlan` 委托本函数，
- *  避免阶段契约在两处各写一份（双真值）。 */
-export function compileChainPlan(format: ChainFormat): ChainPlan {
+ *  避免阶段契约在两处各写一份（双真值）。
+ *  ⚠️ 返回类型收窄为 `ChainPlan & { length: ChainLengthProfile }` ⇒ **新编译出来的计划在类型面
+ *  必须带 length**（生产侧唯一构造器 ⇒ 新链不会缺）；而 `ChainPlan` 本身仍把 length 标成可选
+ *  （既有链落库无 length ⇒ 类型面诚实）。 */
+export function compileChainPlan(format: ChainFormat): ChainPlan & { length: ChainLengthProfile } {
 	const length = CHAIN_LENGTH_PROFILES[format]
 	if (!length) throw new Error(`invalid chain format: ${String(format)}`)
-	const plan: ChainPlan = {
+	const plan: ChainPlan & { length: ChainLengthProfile } = {
 		format,
 		stages: CHAIN_STAGE_IDS.map((stageId, idx) => ({
 			stageId,
@@ -135,6 +142,20 @@ export function compileChainPlan(format: ChainFormat): ChainPlan {
 		length,
 	}
 	return plan
+}
+
+/** 篇幅参数（`length`）的**唯一安全读入口**：消费方**不得**直接读 `plan.length`
+ *  （`ChainPlan.length` 类型面可选 ⇒ 直接解引用会拿到 `undefined`）。
+ *  - **有** `length`（新链）⇒ 原样返回（计划自带的约束优先）；
+ *  - **无** `length`（既有链：落库 `planJson` 无该字段）⇒ 回落到 `CHAIN_LENGTH_PROFILES[plan.format]`
+ *    （同 format 的 skill 散文 SSOT ⇒ 旧链也能拿到正确篇幅约束；**禁造数**：不新造常量、不硬编码单一值）；
+ *  - `plan.format` 非法（不是 `drama_short` / `drama_long`）⇒ **抛错**（不返回 undefined、不瞎猜默认）。
+ *  ⛔ 本函数**只读不写**：绝不把回落值写回 plan —— 写入会改摘要 ⇒ 既有链全部变 `needs_repair`
+ *  （`validateChainPlan` 同理：不得补齐 length）。 */
+export function resolveChainLength(plan: ChainPlan): ChainLengthProfile {
+	const fallback = CHAIN_LENGTH_PROFILES[plan.format]
+	if (!fallback) throw new Error(`resolveChainLength: invalid chain format: ${String(plan.format)}`)
+	return plan.length ?? fallback
 }
 
 /** 结构化等值（不依赖键序）：用于 `length` 的逐字段等价判定。 */
@@ -191,6 +212,8 @@ export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } |
 		errors.push('gates must be S1 soft + S4 hardFreeze + S7 hardExecute')
 	}
 	// 篇幅参数校验：**只在 length 存在时比对** ⇒ 既有链（落库 planJson 无 length）保持放行（兼容）。
+	// ⛔ **不得**在这里补齐/填充 `length`（哪怕回落值）⇒ 补齐会改掉摘要 ⇒ 既有链全部变 `needs_repair`。
+	//    需要篇幅参数的消费方走 `resolveChainLength(plan)`（读取侧回落，零写入）。
 	if (p.length !== undefined && (p.format === 'drama_short' || p.format === 'drama_long')) {
 		errors.push(...lengthProfileErrors(p.length, CHAIN_LENGTH_PROFILES[p.format]))
 	}
