@@ -134,6 +134,19 @@ describe('validateStoryboardTable', () => {
     expect(verdict.errors.join('\n')).toContain('分组 V01 的行不连续')
   })
 
+  it('裸镜行打断同组 ⇒ 转红（分组必须连续，S6 编译器按组产 clip）', () => {
+    const verdict = validateStoryboardTable(
+      table([
+        row('V01·S01', '[0-3s] 甲', '3s'),
+        row('S02', '[0-3s] 乙', '3s'),
+        row('V01·S03', '[0-3s] 丙', '3s'),
+      ]),
+      { maxDuration: 12 },
+    )
+    expect(verdict.ok).toBe(false)
+    expect(verdict.errors.join('\n')).toContain('分组 V01 的行不连续')
+  })
+
   it('Beat 列缺时间轴 / 时长非数值 / 找不到表头 ⇒ 转红', () => {
     expect(validateStoryboardTable(table([row('S01', '缓慢推近', '3s')])).errors.join('\n')).toContain('缺少 [t0-t1s] 时间轴')
     expect(validateStoryboardTable(table([row('S01', '[0-3s] 甲', '约三秒')])).errors.join('\n')).toContain('时长列不是数值')

@@ -120,6 +120,8 @@ export function validateStoryboardTable(
   const seenShots = new Set<string>()
   const groupRows = new Map<string, StoryboardShotRow[]>()
   const groupOrder: string[] = []
+  /** 每组最后一次出现的行号（分组连续性判定用）。 */
+  const groupLastLine = new Map<string, number>()
   let openGroup: string | null = null
 
   for (let i = headerIndex + 1; i < lines.length; i++) {
@@ -165,6 +167,14 @@ export function validateStoryboardTable(
     const row: StoryboardShotRow = { ...id, beats, duration, lineNumber: lineNo }
     rows.push(row)
     if (id.videoNodeId) {
+      // ⭐ 分组连续性：同组行必须相邻（裸镜行也会打断分组）。
+      // 此前只比对「上一个分组」，裸镜行会把 openGroup 置空 ⇒ 裸镜→同组 的断裂漏检，
+      // 而 S6 编译器按组产 clip ⇒ 漏检会让编译结果与镜头表行序错位。
+      const lastLine = groupLastLine.get(id.videoNodeId)
+      if (lastLine !== undefined && lastLine !== lineNo - 1) {
+        errors.push(`第 ${lineNo} 行分组 ${id.videoNodeId} 的行不连续`)
+      }
+      groupLastLine.set(id.videoNodeId, lineNo)
       if (openGroup && openGroup !== id.videoNodeId) {
         if (openGroup !== undefined && groupRows.has(id.videoNodeId)) {
           errors.push(`第 ${lineNo} 行分组 ${id.videoNodeId} 的行不连续`)
