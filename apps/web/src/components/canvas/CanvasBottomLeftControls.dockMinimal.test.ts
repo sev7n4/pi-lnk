@@ -140,16 +140,22 @@ describe('小地图单框极简 + 激活节点高亮', () => {
     expect(template).toContain('<span class="dock-popover__title">节点列表</span>')
   })
 
-  it('尺寸 220×140 且零溢出：SVG 撑开外框、静态流内、右对齐画布内', () => {
-    expect(minimapPopover).toContain(':width="220"')
-    expect(minimapPopover).toContain(':height="140"')
-    // 外框由 SVG 内容撑开，永不出现「外框比 SVG 小 → 裁剪」或「SVG 比外框大 → 溢出」
-    expect(code).toMatch(/\.dock-popover--minimap\s*\{[^}]*width:\s*fit-content/)
+  it('与底栏胶囊等宽 188px（SVG 186×118）且零溢出', () => {
+    expect(minimapPopover).toContain(':width="186"')
+    expect(minimapPopover).toContain(':height="118"')
+    // 底栏与小地图共用 --dock-width，左右边界严格对齐
+    expect(code).toMatch(/\.canvas-bottom-toolbar\s*\{[^}]*--dock-width:\s*188px/)
+    expect(code).toMatch(/\.toolbar-row\s*\{[^}]*width:\s*var\(--dock-width\)/)
+    expect(code).toMatch(/\.dock-popover--minimap\s*\{[^}]*width:\s*var\(--dock-width\)/)
     expect(code).toMatch(/\.dock-popover--minimap\s*\{[^}]*height:\s*fit-content/)
+    // SVG 铺满外框内容区（188 - 2px 边框 = 186），与 MiniMap 的 viewBox 尺寸一致
+    expect(code).toMatch(/:deep\(\.popover-minimap\)\s*\{[^}]*width:\s*100% !important/s)
+    expect(code).toMatch(/:deep\(\.popover-minimap\)\s*\{[^}]*height:\s*118px !important/s)
     // vue-flow Panel 默认 absolute + margin 15px 会顶破外框
     expect(code).toMatch(/:deep\(\.popover-minimap\)\s*\{[^}]*position:\s*static !important/s)
     expect(code).toMatch(/:deep\(\.popover-minimap\)\s*\{[^}]*margin:\s*0 !important/s)
     expect(minimapOpeningTag).toContain('bottom-full right-0')
+    expect(code).not.toContain(':width="220"')
     expect(code).not.toContain('156px')
     expect(code).not.toContain('100px')
   })

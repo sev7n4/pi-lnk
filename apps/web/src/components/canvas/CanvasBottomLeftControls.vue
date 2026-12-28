@@ -161,8 +161,8 @@ watch(
       @click.stop
     >
       <MiniMap
-        :width="220"
-        :height="140"
+        :width="186"
+        :height="118"
         :pannable="true"
         :zoomable="true"
         :node-color="miniMapNodeColor"
@@ -450,9 +450,15 @@ watch(
 </template>
 
 <style scoped>
+/* 底栏与小地图共用同一宽度，左右边界严格对齐 */
+.canvas-bottom-toolbar {
+  --dock-width: 188px;
+}
 /* 底栏本体：墨流表面四层里的 overlay（浮在画布上）+ 锚链阴影 */
 .toolbar-row {
+  width: var(--dock-width);
   height: var(--lnk-control-sm);
+  justify-content: space-between;
   border: 1px solid var(--lnk-border-default);
   background: var(--lnk-surface-overlay);
   box-shadow: var(--lnk-shadow-sm);
@@ -472,9 +478,9 @@ watch(
   -webkit-backdrop-filter: blur(var(--lnk-glass-blur));
   color: var(--lnk-text-primary);
 }
-/* 小地图只留外层一个圆角框：尺寸由 SVG 撑开（无绝对定位/无 padding），边框紧贴地图零溢出 */
+/* 小地图只留外层一个圆角框：与底栏同宽，尺寸由 SVG 撑高（无绝对定位/无 padding） */
 .dock-popover--minimap {
-  width: fit-content;
+  width: var(--dock-width);
   height: fit-content;
   padding: 0;
 }
@@ -712,10 +718,12 @@ watch(
   outline-offset: 2px;
 }
 
-/* vue-flow Panel 默认 absolute+margin:15px；改静态流内，让外框随 SVG 精确包合 */
+/* vue-flow Panel 默认 absolute+margin:15px；改静态流内，宽度铺满外框内容区零溢出 */
 :deep(.popover-minimap) {
   position: static !important;
   display: block;
+  width: 100% !important;
+  height: 118px !important;
   margin: 0 !important;
   background: var(--lnk-surface-sunken) !important;
   border: none !important;
