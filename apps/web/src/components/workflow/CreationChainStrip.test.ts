@@ -119,12 +119,14 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(COMPONENT).not.toContain('已出片')
   })
 
-  it('具备当前阶段高亮、产物 nodeId 定位入口与回溯影响面预览按钮', () => {
+  it('具备当前阶段高亮、产物 nodeId 定位入口与回溯预览/显式确认分离', () => {
     expect(COMPONENT).toContain('isCurrent')
     expect(COMPONENT).toContain('artifactNodeId')
     expect(COMPONENT).toMatch(/defineEmits<\{ 'locate-node': \[nodeId: string\] \}>\(\)/)
     expect(COMPONENT).toContain("emit('locate-node', nodeId)")
-    expect(COMPONENT).toContain('creationChainApi.impact')
+    expect(COMPONENT).toContain('creationChainApi.previewImpact')
+    expect(COMPONENT).toContain('creationChainApi.confirmImpact')
+    expect(COMPONENT).toContain('确认执行回溯')
     expect(COMPONENT).toContain('autoRerunStages')
     expect(COMPONENT).toContain('manualConfirmStages')
     expect(COMPONENT).toContain("defineProps<{ chainId: string; sessionId: string }>()")
@@ -140,7 +142,8 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
 
   it('GET / POST 泛型为 controller 直返的裸对象（非 { data } 信封）', () => {
     expect(API_CLIENT).toMatch(/api\.get<CreationChainView \| null>\(\s*`\/creation-chains\/\$\{sessionId\}/)
-    expect(API_CLIENT).toMatch(/api\.post<CreationChainImpactView>\(`\/creation-chains\/\$\{chainId\}\/impact`/)
+    expect(API_CLIENT).toMatch(/api\.post<CreationChainImpactView>\(`\/creation-chains\/\$\{chainId\}\/impact\/preview`/)
+    expect(API_CLIENT).toMatch(/api\.post<CreationChainImpactView>\(`\/creation-chains\/\$\{chainId\}\/impact\/confirm`/)
     expect(API_CLIENT).not.toContain('api.get<{ data:')
     expect(API_CLIENT).not.toContain('api.post<{ data:')
     // 与 controller 返回字段对齐（Task 4 实装）
@@ -150,26 +153,29 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
     expect(API_CLIENT).toContain('requireReconfirm: boolean')
   })
 
-  it('调用路径与 fromStage 请求体正确，impact 仅允许 S1..S6', () => {
+  it('调用路径与 fromStage 请求体正确，preview/confirm 仅允许 S1..S6', () => {
     apiGet.mockReset()
     apiPost.mockReset()
     void creationChainApi.get('sess-1')
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-1')
-    void creationChainApi.impact('chain-1', 'S2')
-    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact', { fromStage: 'S2' })
+    void creationChainApi.previewImpact('chain-1', 'S2')
+    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact/preview', { fromStage: 'S2' })
+    void creationChainApi.confirmImpact('chain-1', 'S2')
+    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact/confirm', { fromStage: 'S2' })
     expect(API_CLIENT).toContain("Exclude<CreationChainStageId, 'S7'>")
   })
 
-  it('只读模式 get(sessionId, { create: false }) 发 ?create=false；controller 对应零写库', () => {
+  it('默认只读 GET 零参数；仅 { create: true } 发 ?create=true；controller 默认零写库', () => {
     apiGet.mockReset()
-    void creationChainApi.get('sess-2', { create: false })
-    expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-2?create=false')
-    // controller 侧：?create=false 无链返回 null 且零写
-    expect(CONTROLLER).toContain("@Query('create') create?:")
-    expect(CONTROLLER).toContain("if (readOnly) return null")
-    expect(CONTROLLER).toContain("create === 'false'")
-    // 画布组件仍走默认按需建链，不传 create=false
-    expect(COMPONENT).not.toContain('create=false')
+    void creationChainApi.get('sess-1')
+    void creationChainApi.get('sess-2', { create: true })
+    expect(apiGet).toHaveBeenNthCalledWith(1, '/creation-chains/sess-1')
+    expect(apiGet).toHaveBeenNthCalledWith(2, '/creation-chains/sess-2?create=true')
+    expect(CONTROLLER).toContain('createRequested = create === \'true\'')
+    expect(CONTROLLER).toContain('if (!chain && createRequested)')
+    expect(CONTROLLER).toContain('if (!chain) return null')
+    expect(COMPONENT).toContain('启动剧情七步链路')
+    expect(COMPONENT).toContain('{ create: true }')
   })
 })
 

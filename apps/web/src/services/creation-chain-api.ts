@@ -4,7 +4,7 @@ import { api } from './api'
  * 七步链 UI 视图契约（本地字面量类型，不 import @lnkpi/shared 的 chainPlanDigest——
  * 它依赖 node:crypto，见 Task 1 deferred minor）。
  *
- * ⚠️ 响应形状对齐 Task 4 `apps/server/src/agent/creation-chain.controller.ts`：
+ * ⚠️ 响应形状对齐 `apps/server/src/agent/creation-chain.controller.ts`：
  * 该控制器直接返回裸对象（无 `{ code, message, data }` 信封），与 sessions/stories
  * 控制器的 `{ data }` 约定不同；前端类型按 controller 实装对齐，不做猜测性二次解包。
  */
@@ -13,11 +13,12 @@ export type CreationChainStageStatus = 'pending' | 'running' | 'done' | 'stale' 
 export type CreationChainConfirmation = 'soft' | 'hard_freeze' | 'hard_execute' | 'none'
 export type CreationChainExecutionState = 'running' | 'awaiting_user' | 'needs_repair' | 'completed' | 'cancelled'
 
-/** 与 shared `ChainStageFact` 同形；P0 只消费 status / artifactNodeId。 */
+/** 与 shared `ChainStageFact` 同形；P0 消费 status / artifactNodeId(s)。 */
 export interface CreationChainStageView {
   stageId: CreationChainStageId
   status: CreationChainStageStatus
   artifactNodeId?: string
+  artifactNodeIds?: string[]
   artifactHash?: string
   autoRerunCount: number
   confirmed?: boolean
@@ -46,7 +47,7 @@ export interface CreationChainView {
   facts: CreationChainFactsView
 }
 
-/** `POST /api/creation-chains/:chainId/impact` 直返的 `ChainImpact`。 */
+/** `POST /api/creation-chains/:chainId/impact/preview|confirm` 直返的 `ChainImpact`。 */
 export interface CreationChainImpactView {
   affectedStages: CreationChainStageId[]
   affectedNodeIds: string[]
@@ -57,16 +58,24 @@ export interface CreationChainImpactView {
 
 export const creationChainApi = {
   /**
-   * 默认无链时服务端按 compilePlan('drama_short') 建链（画布按需使用）；
-   * 传 `{ create: false }` 走只读模式 `?create=false`：无链返回 `null` 且零写库
-   * （故事列表等批量展示入口必须使用，浏览不得静默建链）。
+   * 默认只读：无链返回 `null` 且零写库（商业/纯生成画布不会静默建链，AC-9）；
+   * 仅显式传 `{ create: true }` 才发 `?create=true` 由服务端事务建链。
    * 两种模式均需鉴权 + 会话属主校验（404/403）。
    */
   get: (sessionId: string, opts?: { create?: boolean }) =>
     api.get<CreationChainView | null>(
-      `/creation-chains/${sessionId}${opts?.create === false ? '?create=false' : ''}`,
+      `/creation-chains/${sessionId}${opts?.create === true ? '?create=true' : ''}`,
     ),
-  /** 仅允许从 S1..S6 回溯（S7 为终态，传 S7 会被服务端 400 拒绝）。 */
-  impact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>) =>
-    api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact`, { fromStage }),
+  /** 纯只读影响面预览（零写库）；仅允许从 S1..S6 回溯。 */
+  previewImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>) =>
+    api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact/preview`, { fromStage }),
+  /** 用户显式确认后执行回溯标 stale；`evidence` 仅在非 running 态恢复时携带。 */
+  confirmImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>, evidence?: string) =>
+    api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact/confirm`, {
+      fromStage,
+      ...(evidence ? { evidence } : {}),
+    }),
+  /** S4/S7 硬门显式确认恢复（S4 需冻结批准，S7 需执行确认）。 */
+  confirmStage: (chainId: string, stageId: 'S4' | 'S7') =>
+    api.post<{ stageId: 'S4' | 'S7'; state: 'running' }>(`/creation-chains/${chainId}/confirm`, { stageId }),
 }

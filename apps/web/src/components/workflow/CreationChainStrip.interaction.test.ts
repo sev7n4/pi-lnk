@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+/**
+ * CreationChainStrip 真实组件挂载与点击行为测试（Important 5）。
+ *
+ * 用已安装的 `@vue/test-utils` + jsdom 直接挂载 SFC，锁死 Critical 2/3 的破坏性回归：
+ * - 7 个阶段真实渲染；
+ * - 点击「回溯影响面」只触发 previewImpact（零写库），不触发 confirmImpact；
+ * - 只有显式点击「确认执行回溯」才触发 confirmImpact；
+ * - 无链时默认只读 GET，不建链；显式点击「启动剧情七步链路」才传 { create: true }。
+ */
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import CreationChainStrip from './CreationChainStrip.vue'
+
+const { apiGet, apiPost } = vi.hoisted(() => ({ apiGet: vi.fn(), apiPost: vi.fn() }))
+vi.mock('../../services/api', () => ({ api: { get: apiGet, post: apiPost } }))
+
+const IMPACT = {
+  affectedStages: ['S3', 'S4', 'S5', 'S6', 'S7'],
+  affectedNodeIds: ['node-S3-ep1', 'node-S3-ep2', 'node-S4'],
+  autoRerunStages: ['S3', 'S5', 'S6'],
+  manualConfirmStages: ['S4', 'S7'],
+  requireReconfirm: true,
+}
+
+const CHAIN = {
+  id: 'chain-1',
+  sessionId: 'session-1',
+  format: 'drama_short',
+  state: 'running',
+  currentStage: 'S2',
+  planDigest: 'digest-1',
+  stages: ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'].map((stageId) => ({
+    stageId,
+    status: stageId === 'S1' ? 'done' : 'pending',
+    artifactNodeId: stageId === 'S1' ? 'node-S1' : undefined,
+    artifactNodeIds: stageId === 'S3' ? ['node-S3-ep1', 'node-S3-ep2'] : undefined,
+    autoRerunCount: 0,
+  })),
+  facts: { planDigest: 'digest-1', state: 'running', stages: [], pendingScriptFreezeApproved: false },
+}
+
+function mountStrip() {
+  return mount(CreationChainStrip, { props: { chainId: '', sessionId: 'session-1' } })
+}
+
+beforeEach(() => {
+  apiGet.mockReset()
+  apiPost.mockReset()
+  apiGet.mockResolvedValue({ data: CHAIN })
+  apiPost.mockResolvedValue({ data: IMPACT })
+})
+
+describe('CreationChainStrip · 真实 DOM 渲染与交互', () => {
+  it('渲染 7 个阶段步骤、S1 软门 / S4 硬门 / S7 降级文案', async () => {
+    const wrapper = mountStrip()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(7)
+    expect(wrapper.findAll('[data-testid="creation-chain-step"]').map((n) => n.attributes('data-stage-id')))
+      .toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'])
+    expect(wrapper.text()).toContain('立项确认（可跳过）')
+    expect(wrapper.text()).toContain('剧本冻结硬门')
+    expect(wrapper.text()).toContain('降级交付：草稿 + 说明单')
+    expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1')
+  })
+
+  it('点击「回溯影响面」只触发只读 previewImpact，绝不触发 confirmImpact（Critical 2）', async () => {
+    const wrapper = mountStrip()
+    await flushPromises()
+    const button = wrapper.find('[data-impact-from="S2"]')
+    expect(button.exists()).toBe(true)
+    await button.trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/impact/preview', { fromStage: 'S2' })
+    expect(apiPost).not.toHaveBeenCalledWith('/creation-chains/chain-1/impact/confirm', expect.anything())
+    expect(apiPost).not.toHaveBeenCalledWith('/creation-chains/chain-1/impact', expect.anything())
+    expect(wrapper.find('[data-testid="creation-chain-impact-preview"]').text()).toContain('自动重跑 S3、S5、S6')
+    expect(wrapper.find('[data-testid="creation-chain-impact-preview"]').text()).toContain('需人工确认 S4、S7')
+  })
+
+  it('显式点击「确认执行回溯」才触发 confirmImpact 并刷新视图', async () => {
+    const wrapper = mountStrip()
+    await flushPromises()
+    await wrapper.find('[data-impact-from="S2"]').trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const confirmButton = wrapper.find('[data-testid="creation-chain-impact-confirm"]')
+    expect(confirmButton.exists()).toBe(true)
+    await confirmButton.trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(2)
+    expect(apiPost).toHaveBeenLastCalledWith('/creation-chains/chain-1/impact/confirm', { fromStage: 'S2' })
+    expect(wrapper.find('[data-testid="creation-chain-impact-preview"]').exists()).toBe(false)
+  })
+
+  it('无链时默认只读 GET 返回 null，零建链；显式点击「启动剧情七步链路」才传 create=true（Important 3）', async () => {
+    apiGet.mockResolvedValueOnce({ data: null })
+    const wrapper = mountStrip()
+    await flushPromises()
+    expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1')
+    expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(true)
+    expect(apiGet).toHaveBeenCalledTimes(1)
+    apiGet.mockResolvedValueOnce({ data: CHAIN })
+    await wrapper.find('[data-testid="creation-chain-start"]').trigger('click')
+    await flushPromises()
+    expect(apiGet).toHaveBeenLastCalledWith('/creation-chains/session-1?create=true')
+    expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(7)
+  })
+
+  it('awaiting_user 且当前 S4/S7 时展示硬门确认提示并可触发 confirmStage', async () => {
+    apiGet.mockResolvedValueOnce({ data: { ...CHAIN, state: 'awaiting_user', currentStage: 'S4' } })
+    apiPost.mockResolvedValueOnce({ data: { stageId: 'S4', state: 'running' } })
+    const wrapper = mountStrip()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="creation-chain-gate-confirm"]').text()).toContain('剧本冻结硬门需确认')
+    await wrapper.find('[data-testid="creation-chain-gate-confirm"] button').trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/confirm', { stageId: 'S4' })
+  })
+})

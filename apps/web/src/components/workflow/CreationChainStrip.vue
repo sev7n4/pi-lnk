@@ -64,15 +64,21 @@ const loadError = ref<string | null>(null)
 const impactBusy = ref(false)
 const impactError = ref<string | null>(null)
 const impactPreview = ref<CreationChainImpactView | null>(null)
+const impactFromStage = ref<Exclude<CreationChainStageId, 'S7'> | null>(null)
 
 /** chainId 为空时由 GET 响应给出权威 id；非空时优先用服务端 id。 */
 const resolvedChainId = computed(() => chainView.value?.id || props.chainId)
 const isTerminal = computed(
   () => chainView.value?.state === 'completed' || chainView.value?.state === 'cancelled',
 )
-const stateLabel = computed(() => (chainView.value ? STATE_LABEL[chainView.value.state] : '未加载'))
+const hasChain = computed(() => chainView.value !== null)
+const stateLabel = computed(() => (chainView.value ? STATE_LABEL[chainView.value.state] : '未启动'))
 const doneInP0Count = computed(
   () => chainView.value?.stages.filter((s) => STAGE_META.slice(0, 4).some((m) => m.stageId === s.stageId) && s.status === 'done').length ?? 0,
+)
+const needsGateConfirm = computed(
+  () => chainView.value?.state === 'awaiting_user'
+    && (chainView.value.currentStage === 'S4' || chainView.value.currentStage === 'S7'),
 )
 
 const stageRows = computed(() =>
@@ -82,12 +88,14 @@ const stageRows = computed(() =>
       ...meta,
       status: fact?.status ?? 'pending',
       artifactNodeId: fact?.artifactNodeId,
+      artifactNodeIds: fact?.artifactNodeIds ?? [],
       isCurrent: chainView.value?.currentStage === meta.stageId,
       canPreviewImpact: meta.p0Visible && meta.stageId !== 'S7',
     }
   }),
 )
 
+/** 默认只读：无链时不建链，由用户显式点击「启动剧情七步链路」才传 create=true。 */
 async function load() {
   if (!props.sessionId) return
   loading.value = true
@@ -96,6 +104,7 @@ async function load() {
     const { data } = await creationChainApi.get(props.sessionId)
     chainView.value = data
     impactPreview.value = null
+    impactFromStage.value = null
     impactError.value = null
   } catch {
     chainView.value = null
@@ -105,16 +114,69 @@ async function load() {
   }
 }
 
-async function previewImpact(stageId: CreationChainStageId) {
-  if (stageId === 'S7' || isTerminal.value || !resolvedChainId.value) return
+async function startChain() {
+  if (!props.sessionId || loading.value) return
+  loading.value = true
+  loadError.value = null
+  try {
+    const { data } = await creationChainApi.get(props.sessionId, { create: true })
+    chainView.value = data
+    impactPreview.value = null
+    impactError.value = null
+  } catch {
+    chainView.value = null
+    loadError.value = '启动剧情七步链路失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 仅调用只读 preview，绝不写库；用户再显式点击「确认执行回溯」才调 confirmImpact。 */
+async function previewImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
+  if (isTerminal.value || !resolvedChainId.value) return
   impactBusy.value = true
   impactError.value = null
   try {
-    const { data } = await creationChainApi.impact(resolvedChainId.value, stageId)
+    const { data } = await creationChainApi.previewImpact(resolvedChainId.value, stageId)
+    impactFromStage.value = stageId
     impactPreview.value = data
   } catch {
     impactPreview.value = null
+    impactFromStage.value = null
     impactError.value = '回溯影响面预览失败'
+  } finally {
+    impactBusy.value = false
+  }
+}
+
+async function confirmImpact() {
+  if (!impactFromStage.value || !resolvedChainId.value || impactBusy.value) return
+  impactBusy.value = true
+  impactError.value = null
+  try {
+    const evidence = chainView.value?.state === 'awaiting_user' ? 'impact_confirm' : undefined
+    await creationChainApi.confirmImpact(resolvedChainId.value, impactFromStage.value, evidence)
+    impactPreview.value = null
+    impactFromStage.value = null
+    await load()
+  } catch {
+    impactError.value = '确认执行回溯失败'
+  } finally {
+    impactBusy.value = false
+  }
+}
+
+async function confirmHardGate() {
+  if (!resolvedChainId.value || !chainView.value) return
+  const stageId = chainView.value.currentStage
+  if (stageId !== 'S4' && stageId !== 'S7') return
+  impactBusy.value = true
+  impactError.value = null
+  try {
+    await creationChainApi.confirmStage(resolvedChainId.value, stageId)
+    await load()
+  } catch {
+    impactError.value = stageId === 'S4' ? '剧本冻结尚未批准，无法确认' : '执行确认失败'
   } finally {
     impactBusy.value = false
   }
@@ -148,7 +210,24 @@ watch(() => props.sessionId, () => {
         @click="load"
       >{{ loadError }}，重试</button>
       <span v-else-if="loading" class="creation-chain-strip__muted">加载中…</span>
+      <button
+        v-else-if="!hasChain"
+        type="button"
+        class="creation-chain-strip__link"
+        data-testid="creation-chain-start"
+        @click="startChain"
+      >启动剧情七步链路</button>
     </header>
+
+    <p v-if="needsGateConfirm" class="creation-chain-strip__preview" data-testid="creation-chain-gate-confirm">
+      {{ chainView?.currentStage === 'S4' ? '剧本冻结硬门需确认（S4）' : '执行/渲染硬门需确认（S7）' }}
+      <button
+        type="button"
+        class="creation-chain-strip__link"
+        :disabled="impactBusy"
+        @click="confirmHardGate"
+      >确认硬门</button>
+    </p>
 
     <ol class="creation-chain-strip__steps">
       <li
@@ -185,17 +264,30 @@ watch(() => props.sessionId, () => {
           class="creation-chain-strip__link"
           :disabled="impactBusy || isTerminal"
           :data-impact-from="stage.stageId"
-          @click="previewImpact(stage.stageId)"
+          @click="previewImpact(stage.stageId as Exclude<CreationChainStageId, 'S7'>)"
         >回溯影响面</button>
       </li>
     </ol>
 
     <p v-if="impactError" class="creation-chain-strip__error" role="alert">{{ impactError }}</p>
-    <p v-if="impactPreview" class="creation-chain-strip__preview" data-testid="creation-chain-impact-preview">
-      回溯影响面：自动重跑 {{ impactPreview.autoRerunStages.join('、') || '无' }}
-      ｜ 需人工确认 {{ impactPreview.manualConfirmStages.join('、') || '无' }}
-      ｜ {{ impactPreview.requireReconfirm ? '需重新确认冻结/交付' : '无需重新确认' }}
-    </p>
+    <div v-if="impactPreview" class="creation-chain-strip__preview" data-testid="creation-chain-impact-preview">
+      <p>
+        回溯影响面：受影响阶段 {{ impactPreview.affectedStages.join('、') || '无' }}
+        ｜ 自动重跑 {{ impactPreview.autoRerunStages.join('、') || '无' }}
+        ｜ 需人工确认 {{ impactPreview.manualConfirmStages.join('、') || '无' }}
+        ｜ {{ impactPreview.requireReconfirm ? '需重新确认冻结/交付' : '无需重新确认' }}
+      </p>
+      <p v-if="impactPreview.affectedNodeIds.length">
+        受影响产物节点：{{ impactPreview.affectedNodeIds.join('、') }}
+      </p>
+      <button
+        type="button"
+        class="creation-chain-strip__link"
+        data-testid="creation-chain-impact-confirm"
+        :disabled="impactBusy"
+        @click="confirmImpact"
+      >确认执行回溯</button>
+    </div>
   </section>
 </template>
 
@@ -339,5 +431,9 @@ watch(() => props.sessionId, () => {
 .creation-chain-strip__preview {
   margin: var(--lnk-space-2) 0 0;
   color: var(--lnk-text-secondary);
+}
+
+.creation-chain-strip__preview p {
+  margin: 0 0 var(--lnk-space-1);
 }
 </style>

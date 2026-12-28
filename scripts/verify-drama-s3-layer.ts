@@ -9,12 +9,13 @@
  *   ② 存在「一集一节点」与节点名 `EPnn 梗概`（一集一节点，一句话反转钩子 + 情绪目标 / 时长目标）；
  *   ③ 存在「S4 剧本消费 S3 节点 id 全集」交接句，剧本冻结前不得写定稿；
  *   ④ description 与反例划界原文保持不变（广告 / 带货 / UGC 口播 / 企业宣传不走本 skill，硬分流）；
- *   ⑤ 变异自检：把关键句改坏一处，本脚本必须 exit 1（脚本内自测后恢复原文）。
+ *   ⑤ 变异自检：把关键句改坏一处，本脚本必须 exit 1（Minor 16：经环境变量注入变异文本，
+ *      绝不改写被跟踪的 SKILL.md，无信号中断残留风险）。
  *
  * 判据用 markdown 容错正则（允许 `**` / 反引号 / 空白夹断字面串），避免格式微调误报。
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,6 +23,12 @@ const scriptPath = fileURLToPath(import.meta.url)
 const root = resolve(dirname(scriptPath), '..')
 const skillPath = resolve(root, 'skills/drama-script-writing/SKILL.md')
 const SELFTEST_ENV = 'DRAMA_S3_LAYER_MUTATION_SELFTEST'
+const SELFTEST_TEXT_ENV = 'DRAMA_S3_LAYER_MUTATION_TEXT'
+
+// 无磁盘写入 ⇒ 无残留；仍挂信号处理器保证中断时明确退出（spec §7.1.3）
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(sig, () => process.exit(130))
+}
 
 // description 与反例划界原文冻结（0.5.0 起保持不变，硬分流不可退化）
 const DESCRIPTION_CONTRACT =
@@ -86,9 +93,14 @@ function checkContract(text: string): string[] {
   return missing
 }
 
-// 变异自检（env 子调用）：改坏磁盘上的关键句后，本脚本必须 exit 1
+// 变异自检（env 子调用）：从环境变量读取变异文本，本脚本必须 exit 1，零磁盘改写
 if (process.env[SELFTEST_ENV] === '1') {
-  const selftestErrors = checkContract(readFileSync(skillPath, 'utf8'))
+  const mutatedText = process.env[SELFTEST_TEXT_ENV]
+  if (mutatedText === undefined) {
+    console.error(`[mutation-selftest] 缺少 ${SELFTEST_TEXT_ENV}`)
+    process.exit(2)
+  }
+  const selftestErrors = checkContract(mutatedText)
   if (selftestErrors.length) {
     console.error(`[mutation-selftest] 预期转红：\n${selftestErrors.join('\n')}`)
     process.exit(1)
@@ -124,32 +136,28 @@ for (const [needle, broken] of mutationTargets) {
   }
 }
 
-// 真·子进程变异自检：改坏磁盘关键句 ⇒ 子调用 exit 1，finally 恢复原文
+// 真·子进程变异自检：经环境变量注入变异文本 ⇒ 子调用 exit 1，绝不改写磁盘 SKILL.md
 const diskNeedle = 'S4 剧本消费 S3 节点 id 全集'
 const diskBroken = 'S4 剧本消费 S2 大纲节点'
 if (!original.includes(diskNeedle)) {
-  console.error('变异自检失败：磁盘变异找不到关键句')
+  console.error('变异自检失败：子进程变异找不到关键句')
   process.exit(1)
 }
-try {
-  writeFileSync(skillPath, original.replaceAll(diskNeedle, diskBroken), 'utf8')
-  const res = spawnSync('npx', ['tsx', scriptPath], {
-    cwd: root,
-    env: { ...process.env, [SELFTEST_ENV]: '1' },
-    encoding: 'utf8',
-  })
-  if (res.status !== 1) {
-    console.error(`变异自检失败：改坏关键句后子调用退出码为 ${res.status ?? 'null'}（期望 1）`)
-    console.error(res.stdout ?? '')
-    console.error(res.stderr ?? '')
-    process.exit(1)
-  }
-} finally {
-  writeFileSync(skillPath, original, 'utf8')
+const mutatedDiskText = original.replaceAll(diskNeedle, diskBroken)
+const res = spawnSync('npx', ['tsx', scriptPath], {
+  cwd: root,
+  env: { ...process.env, [SELFTEST_ENV]: '1', [SELFTEST_TEXT_ENV]: mutatedDiskText },
+  encoding: 'utf8',
+})
+if (res.status !== 1 || !(res.stderr ?? '').includes('S4 剧本消费 S3 节点 id 全集')) {
+  console.error(`变异自检失败：改坏关键句后子调用退出码为 ${res.status ?? 'null'}（期望 1 且含精确失败名）`)
+  console.error(res.stdout ?? '')
+  console.error(res.stderr ?? '')
+  process.exit(1)
 }
 
 if (readFileSync(skillPath, 'utf8') !== original) {
-  console.error('变异自检失败：原文恢复不一致')
+  console.error('变异自检失败：SKILL.md 不应被改写')
   process.exit(1)
 }
-console.log('drama S3 episode synopsis layer contract OK (mutation self-check passed)')
+console.log('drama S3 episode synopsis layer contract OK (mutation self-check passed, no disk writes)')
