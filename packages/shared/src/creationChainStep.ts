@@ -16,15 +16,31 @@ export type ChainDecision =
 	| { kind: 'advance'; stageId: ChainStageId; status: 'done' }
 	| { kind: 'complete' }
 
-/** `done` 阶段的产物锚点核验：缺节点/hash 或 S3 与 S2 同节点 ⇒ 返回失败原因。 */
+/** 收集阶段产物节点 id 全集（单 `artifactNodeId` + 多节点 `artifactNodeIds`）。 */
+export function stageArtifactNodeIds(stage: ChainStageFact): string[] {
+	const ids = new Set<string>()
+	if (stage.artifactNodeId) ids.add(stage.artifactNodeId)
+	for (const id of stage.artifactNodeIds ?? []) {
+		if (typeof id === 'string' && id.trim()) ids.add(id)
+	}
+	return [...ids]
+}
+
+/** `done` 阶段的产物锚点核验：缺节点/hash 或 S3 与 S2 节点集相交 ⇒ 返回失败原因。 */
 function anchorViolation(facts: ChainExecutionFacts, stage: ChainStageFact): string | undefined {
 	if (stage.status !== 'done') return undefined
-	if (!stage.artifactNodeId || !stage.artifactHash) return 'missing_artifact_anchor'
+	const ids = stageArtifactNodeIds(stage)
+	if (ids.length === 0 || !stage.artifactHash) return 'missing_artifact_anchor'
 	if (stage.stageId === 'S3') {
 		const s2 = facts.stages.find((s) => s.stageId === 'S2')
-		if (s2 && s2.artifactNodeId === stage.artifactNodeId) {
-			return 's3_not_independent_from_s2'
+		if (s2) {
+			const s2Ids = new Set(stageArtifactNodeIds(s2))
+			if (ids.some((id) => s2Ids.has(id))) return 's3_not_independent_from_s2'
 		}
+		// S3 节点全集不得与任何别的阶段产物节点相交（AC-2 / Important 6）
+		const conflict = facts.stages.find((other) =>
+			other.stageId !== 'S3' && stageArtifactNodeIds(other).some((id) => ids.includes(id)))
+		if (conflict) return `artifact_node_conflict_${conflict.stageId}`
 	}
 	return undefined
 }
@@ -57,11 +73,18 @@ export function decideChainStep(
 		return { kind: 'repair', stageId: stage.stageId, reason: 'stage_failed' }
 	}
 
-	// ① 有界自动重跑只作用于非付费阶段；S7 与受影响 S4 一律走硬门确认。
+	// ① 有界自动重跑只作用于非付费阶段；S4/S7 硬门阶段的 stale 保持 handoff，
+	// 由 POST /confirm 清 stale 后下一 tick 才进入硬门检查（spec §6.2.3 / §6.2.4）。
 	if (stage.status === 'stale') {
-		const eligible = CHAIN_AUTO_RERUN_ELIGIBLE.includes(stage.stageId) && !contract.paid
+		const isGateStage = contract.confirmation === 'hard_freeze' || contract.confirmation === 'hard_execute'
+		const eligible = !isGateStage && CHAIN_AUTO_RERUN_ELIGIBLE.includes(stage.stageId) && !contract.paid
 		if (!eligible) {
-			return { kind: 'handoff', stageId: stage.stageId, reason: 'paid_or_gate_stage_needs_confirm' }
+			const reason = contract.confirmation === 'hard_freeze'
+				? 'script_freeze_reconfirm_required'
+				: contract.confirmation === 'hard_execute'
+					? 'execution_confirm_required'
+					: 'paid_or_gate_stage_needs_confirm'
+			return { kind: 'handoff', stageId: stage.stageId, reason }
 		}
 		if (stage.autoRerunCount >= CHAIN_AUTO_RERUN_MAX) {
 			return { kind: 'repair', stageId: stage.stageId, reason: 'auto_rerun_limit_reached' }

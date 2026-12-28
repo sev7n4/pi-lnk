@@ -6,6 +6,7 @@ import {
 	chainImpact,
 	chainPlanDigest,
 	decideChainStep,
+	stageArtifactNodeIds,
 	validateChainPlan,
 	type CanvasAction,
 	type CanvasData,
@@ -25,10 +26,38 @@ export interface ChainPaidActions {
 	runGenerate?: (...args: unknown[]) => Promise<unknown>
 }
 
-/** 阶段执行器（drama-* skill）产出注入口；本服务只做 IO 与合规 op 转换，绝不自行生成业务正文。 */
+/** 阶段执行器（drama-* skill）产出注入口；本服务只做 IO 与合规 op 转换，绝不自行生成业务正文。
+ *  `nodeId`/`content` 供单产物阶段（S1/S2/S4）便捷使用；
+ *  `nodes` 供 S3「一集一节点」等多产物阶段锚定全集（AC-2 / Important 6）。 */
 export interface ChainStageDirective {
-	nodeId: string
-	content: string
+	nodeId?: string
+	content?: string
+	nodes?: Array<{ nodeId: string; content: string }>
+}
+
+export class ChainStateEvidenceError extends Error {
+	constructor(readonly state: string) {
+		super(`chain_state_${state}_requires_evidence`)
+	}
+}
+
+export class ChainConfirmError extends Error {
+	constructor(readonly reason: string) {
+		super(reason)
+	}
+}
+
+/** 读取 `CreationChainStage.artifactNodeIds` 的 JSON 数组（SQLite 标量列表以 JSON 字符串存储）。 */
+export function parseArtifactNodeIds(raw: unknown): string[] | undefined {
+	if (typeof raw !== 'string' || !raw.trim()) return undefined
+	try {
+		const parsed = JSON.parse(raw)
+		if (!Array.isArray(parsed)) return undefined
+		const ids = parsed.filter((x): x is string => typeof x === 'string' && !!x.trim())
+		return ids.length ? ids : undefined
+	} catch {
+		return undefined
+	}
 }
 
 /** spec §5.2 每阶段唯一输出产物锚点（与 shared creationChain.ts 校验口径一致）。 */
@@ -127,9 +156,11 @@ export class CreationChainService {
 				stageId,
 				status: (r?.status ?? 'pending') as ChainStageFact['status'],
 				artifactNodeId: r?.artifactNodeId ?? undefined,
+				artifactNodeIds: parseArtifactNodeIds(r?.artifactNodeIds),
+				staleFromStage: r?.staleFromStage ?? undefined,
 				artifactHash: r?.artifactHash ?? undefined,
 				autoRerunCount: r?.autoRerunCount ?? 0,
-				confirmed: r?.status === 'done',
+				confirmed: r?.confirmed ?? r?.status === 'done',
 			}
 		})
 		const gate = await this.prisma.pendingInterruption?.findFirst?.({
@@ -155,30 +186,92 @@ export class CreationChainService {
 		}
 	}
 
+	/** 纯只读影响面预览：零写库，映射所有受影响阶段的 artifactNodeId + artifactNodeIds。 */
+	async previewImpact(chainId: string, plan: ChainPlan, fromStage: ChainStageId): Promise<ChainImpact> {
+		const impact = chainImpact(plan, fromStage)
+		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
+		const affectedNodeIds: string[] = []
+		const seen = new Set<string>()
+		for (const stageId of impact.affectedStages) {
+			const row = rows.find((x) => x.stageId === stageId)
+			if (!row) continue
+			for (const id of stageArtifactNodeIds({
+				stageId,
+				status: 'done',
+				artifactNodeId: row.artifactNodeId ?? undefined,
+				artifactNodeIds: parseArtifactNodeIds(row.artifactNodeIds),
+				autoRerunCount: 0,
+			})) {
+				if (seen.has(id)) continue
+				seen.add(id)
+				affectedNodeIds.push(id)
+			}
+		}
+		return { ...impact, affectedNodeIds }
+	}
+
 	/**
 	 * 用户确认影响面后把受影响阶段标 stale（含真实受影响节点清单）。
 	 * ⚠️ 计数裁决：本方法**不**递增 `autoRerunCount`；仅在 tick 实际派发 autoRerun 时事务级递增。
+	 * ⚠️ 状态纪律（Minor 15）：非 `running` 态拒绝无证据重置；仅 `awaiting_user` 可凭显式证据键恢复。
 	 */
-	async applyImpact(chainId: string, plan: ChainPlan, fromStage: ChainStageId): Promise<ChainImpact> {
-		const impact = chainImpact(plan, fromStage)
-		const affectedNodeIds: string[] = []
+	async applyImpact(
+		chainId: string,
+		plan: ChainPlan,
+		fromStage: ChainStageId,
+		opts?: { evidence?: string },
+	): Promise<ChainImpact> {
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		if (chain?.state && chain.state !== 'running') {
+			if (chain.state !== 'awaiting_user' || !opts?.evidence?.trim()) {
+				throw new ChainStateEvidenceError(chain.state)
+			}
+		}
+		const preview = await this.previewImpact(chainId, plan, fromStage)
 		await this.runInTransaction(async (tx) => {
 			const rows = await tx.creationChainStage.findMany({ where: { chainId } })
-			for (const stageId of impact.affectedStages) {
+			for (const stageId of preview.affectedStages) {
 				const row = rows.find((x) => x.stageId === stageId)
 				if (!row) continue
-				if (row.artifactNodeId) affectedNodeIds.push(row.artifactNodeId)
 				await tx.creationChainStage.update({
 					where: { id: row.id },
-					data: { status: 'stale', staleFromStage: fromStage, detail: null },
+					data: { status: 'stale', staleFromStage: fromStage, confirmed: false, detail: null },
 				})
 			}
 			await tx.creationChain.update({
 				where: { id: chainId },
-				data: { state: 'running', currentStage: impact.affectedStages[0] ?? 'S1' },
+				data: { state: 'running', currentStage: preview.affectedStages[0] ?? 'S1' },
 			})
 		})
-		return { ...impact, affectedNodeIds }
+		return preview
+	}
+
+	/**
+	 * 硬门阶段显式确认恢复（Critical 1）：
+	 * - S4 必须已由 `isScriptFreezeApproved` 批准（经 readFacts().pendingScriptFreezeApproved 核验）；
+	 * - S7 设 `confirmed=true`（付费阶段永不自动重跑，只有确认后才可 dispatch）；
+	 * - 两者均清 `staleFromStage` 并把 status 复位为 pending，使下一 tick 进入硬门检查而非再落 stale handoff。
+	 */
+	async confirmHardStage(chainId: string, plan: ChainPlan, stageId: 'S4' | 'S7'): Promise<void> {
+		const facts = await this.readFacts(chainId, plan, chainPlanDigest(plan))
+		if (stageId === plan.gates.hardFreeze && !facts.pendingScriptFreezeApproved) {
+			throw new ChainConfirmError('script_freeze_approval_required')
+		}
+		await this.runInTransaction(async (tx) => {
+			await tx.creationChainStage.updateMany({
+				where: { chainId, stageId },
+				data: {
+					status: 'pending',
+					staleFromStage: null,
+					detail: null,
+					confirmed: stageId === plan.gates.hardExecute,
+				},
+			})
+			await tx.creationChain.update({
+				where: { id: chainId },
+				data: { state: 'running', currentStage: stageId },
+			})
+		})
 	}
 
 	/** 单次推进：唯一判定入口 `decideChainStep`，处理全部 7 种决策。 */
@@ -224,7 +317,8 @@ export class CreationChainService {
 	): Promise<ReturnType<typeof decideChainStep>> {
 		const stageId = decision.stageId
 		const directive = this.stageDirectives.get(chainId)?.[stageId]
-		if (!directive || !directive.nodeId?.trim() || !directive.content.trim()) {
+		const targets = this.resolveDirectiveTargets(directive)
+		if (!targets.length) {
 			return this.markRepair(chainId, stageId, 'missing_stage_directive')
 		}
 		// S4 冻结唯一 producer 守卫：未冻结不得写定稿正文（AC-3 / AC-11）。
@@ -249,57 +343,81 @@ export class CreationChainService {
 					$transaction: (fn: (client: Prisma.TransactionClient) => Promise<unknown>) => fn(tx),
 				} as unknown as Pick<PrismaService, '$transaction'>
 				const outcome = await transactGovernedCanvasOps(scoped, sessionId, (canvas) => {
-					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何已完成阶段的产物节点；
-					// S3 必须存在独立 S2 锚点且绝不与 S2 同节点（否则先覆盖 S2 正文）。
+					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何其他阶段的产物节点（含多节点全集）；
+					// S3 必须存在独立 S2 锚点且全部节点与 S2 不相交（否则先覆盖 S2 正文）。
 					const s2 = facts.stages.find((s) => s.stageId === 'S2')
-					if (stageId === 'S3' && !s2?.artifactNodeId) {
+					const s2NodeIds = new Set(s2 ? stageArtifactNodeIds(s2) : [])
+					if (stageId === 'S3' && s2NodeIds.size === 0) {
 						throw new ChainDirectiveError('missing_s2_artifact_anchor')
 					}
-					const conflict = facts.stages.find((s) =>
-						s.stageId !== stageId && s.artifactNodeId === directive.nodeId)
-					if (conflict) {
-						throw new ChainDirectiveError(`artifact_node_conflict_${conflict.stageId}`)
+					const targetIds = new Set<string>()
+					for (const target of targets) {
+						if (targetIds.has(target.nodeId)) throw new ChainDirectiveError('artifact_node_duplicate')
+						targetIds.add(target.nodeId)
+						if (stageId === 'S3' && s2NodeIds.has(target.nodeId)) {
+							throw new ChainDirectiveError('artifact_node_conflict_S2')
+						}
+						const conflict = facts.stages.find((s) =>
+							s.stageId !== stageId && stageArtifactNodeIds(s).includes(target.nodeId))
+						if (conflict) {
+							throw new ChainDirectiveError(`artifact_node_conflict_${conflict.stageId}`)
+						}
+						if (canvas.nodes.some((n) => n.id === target.nodeId && n.type !== 'text')) {
+							throw new ChainDirectiveError('artifact_node_type_mismatch')
+						}
 					}
-					if (canvas.nodes.some((n) => n.id === directive.nodeId && n.type !== 'text')) {
-						throw new ChainDirectiveError('artifact_node_type_mismatch')
-					}
-					const exists = canvas.nodes.some((n) => n.id === directive.nodeId)
-					const ops: CanvasAction[] = [{
-						type: exists ? 'update_node' : 'add_node',
-						payload: { id: directive.nodeId, nodeType: 'text', data: { content: directive.content } },
-					}]
+					const ops: CanvasAction[] = targets.map((target) => ({
+						type: canvas.nodes.some((n) => n.id === target.nodeId) ? 'update_node' : 'add_node',
+						payload: { id: target.nodeId, nodeType: 'text', data: { content: target.content } },
+					}))
 					return { ops }
 				}, { onStaged: 'skip' })
 				if (outcome.outcome !== 'applied') throw new ChainCanvasWriteError(outcome.outcome)
 				// hash 只从落库后的真实画布节点正文计算，禁 directive 自报（acceptor 守卫可能拒绝合并）。
-				const content = this.canvasNodeContent(outcome.canvas, directive.nodeId)
-				if (content === undefined || content.trim() !== directive.content.trim()) {
-					throw new ChainDirectiveError('canvas_artifact_mismatch')
-				}
+				const contents = targets.map((target) => {
+					const content = this.canvasNodeContent(outcome.canvas, target.nodeId)
+					if (content === undefined || content.trim() !== target.content.trim()) {
+						throw new ChainDirectiveError('canvas_artifact_mismatch')
+					}
+					return { nodeId: target.nodeId, content }
+				})
+				const nodeIds = contents.map((c) => c.nodeId)
 				if (stageId === plan.gates.hardFreeze) {
 					if (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()
-					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, outcome.canvas, [directive.nodeId])
+					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, outcome.canvas, nodeIds)
 					// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，
 					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
 					if (!frozen) throw new ChainFreezeProjectionError()
 				}
-				const artifactHash = this.computeArtifactHash(content)
+				// 单节点保持与既有 Story.contentHash 口径一致；多节点按 id 排序做确定性摘要（spec §6.1）。
+				const artifactHash = contents.length === 1
+					? this.computeArtifactHash(contents[0]!.content)
+					: this.computeArtifactHash(JSON.stringify(
+						[...contents].sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+							.map((c) => [c.nodeId, c.content]),
+					))
+				const singleNodeId = nodeIds.length === 1 ? nodeIds[0]! : null
+				const multiNodeIds = nodeIds.length > 1 ? JSON.stringify(nodeIds) : null
 				await tx.creationChainStage.upsert({
 					where: { chainId_stageId: { chainId, stageId } },
 					create: {
 						chainId,
 						stageId,
 						status: 'done',
-						artifactNodeId: directive.nodeId,
+						artifactNodeId: singleNodeId,
+						artifactNodeIds: multiNodeIds,
 						artifactHash,
+						confirmed: true,
 						autoRerunCount: decision.kind === 'autoRerun' ? 1 : 0,
 						staleFromStage: null,
 						detail: null,
 					},
 					update: {
 						status: 'done',
-						artifactNodeId: directive.nodeId,
+						artifactNodeId: singleNodeId,
+						artifactNodeIds: multiNodeIds,
 						artifactHash,
+						confirmed: true,
 						...(decision.kind === 'autoRerun' ? { autoRerunCount: { increment: 1 } } : {}),
 						staleFromStage: null,
 						detail: null,
@@ -319,6 +437,17 @@ export class CreationChainService {
 			return this.markRepair(chainId, stageId, reason)
 		}
 		return decision
+	}
+
+	/** 单产物 `nodeId`/`content` 便捷字段与多产物 `nodes` 全集统一归一。 */
+	private resolveDirectiveTargets(directive?: ChainStageDirective): Array<{ nodeId: string; content: string }> {
+		if (!directive) return []
+		if (directive.nodes?.length) {
+			return directive.nodes.filter((n) => n?.nodeId?.trim() && n?.content?.trim())
+		}
+		return directive.nodeId?.trim() && directive.content?.trim()
+			? [{ nodeId: directive.nodeId, content: directive.content }]
+			: []
 	}
 
 	private canvasNodeContent(canvas: CanvasData, nodeId: string): string | undefined {

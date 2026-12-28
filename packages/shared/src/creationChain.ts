@@ -29,6 +29,9 @@ export interface ChainStageFact {
 	stageId: ChainStageId
 	status: ChainStageStatus
 	artifactNodeId?: string
+	/** S3「一集一节点」等多产物阶段的锚点节点全集（spec §5.2 / AC-2）。 */
+	artifactNodeIds?: string[]
+	staleFromStage?: string
 	artifactHash?: string
 	autoRerunCount: number
 	confirmed?: boolean
@@ -64,6 +67,16 @@ const CHAIN_STAGE_OUTPUT_ANCHOR: Record<ChainStageId, ChainArtifactKind> = {
 	S6: 'delivery_plan',
 	S7: 'degrade_delivery',
 }
+/** §5.2 每阶段输入产物锚点类型（spec §8.1 校验依据）。 */
+const CHAIN_STAGE_INPUT_ANCHOR: Record<ChainStageId, readonly ChainArtifactKind[]> = {
+	S1: ['brief'],
+	S2: ['story_row'],
+	S3: ['outline_text'],
+	S4: ['episode_synopsis_text'],
+	S5: ['script_text_frozen'],
+	S6: ['storyboard_table'],
+	S7: ['delivery_plan'],
+}
 const CHAIN_STAGE_INDEX = new Map<string, number>(CHAIN_STAGE_IDS.map((id, i) => [id, i]))
 
 export function chainPlanDigest(plan: ChainPlan): string {
@@ -94,6 +107,11 @@ export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } |
 		if (expectedOutput !== undefined && s.outputAnchor !== expectedOutput) {
 			errors.push(`${s.stageId}: outputAnchor must be ${expectedOutput}`)
 		}
+		const expectedInput = stageIndex !== undefined ? CHAIN_STAGE_INPUT_ANCHOR[s.stageId] : undefined
+		if (expectedInput !== undefined && (!Array.isArray(s?.inputAnchor)
+			|| s.inputAnchor.join(',') !== expectedInput.join(','))) {
+			errors.push(`${s?.stageId}: inputAnchor must be [${expectedInput.join(', ')}]`)
+		}
 		if (!Array.isArray(s?.dependsOn)) {
 			errors.push(`${s?.stageId}: dependsOn must be array`)
 		} else if (stageIndex !== undefined) {
@@ -108,9 +126,26 @@ export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } |
 	return errors.length ? { ok: false, errors } : { ok: true, plan: p as ChainPlan }
 }
 
+/** spec §6.2 / §8.4：沿 ChainPlan.dependsOn 反向边做传递闭包 BFS（不假设阶段线性）。 */
 export function chainImpact(plan: ChainPlan, fromStage: ChainStageId): ChainImpact {
-	const idx = CHAIN_STAGE_IDS.indexOf(fromStage)
-	const affectedStages = CHAIN_STAGE_IDS.slice(idx + 1)
+	const dependents = new Map<ChainStageId, ChainStageId[]>()
+	for (const contract of plan.stages) {
+		for (const dep of contract.dependsOn) {
+			const list = dependents.get(dep) ?? []
+			list.push(contract.stageId)
+			dependents.set(dep, list)
+		}
+	}
+	const reachable = new Set<ChainStageId>()
+	const queue: ChainStageId[] = [fromStage]
+	for (let head = 0; head < queue.length; head++) {
+		for (const next of dependents.get(queue[head]!) ?? []) {
+			if (reachable.has(next)) continue
+			reachable.add(next)
+			queue.push(next)
+		}
+	}
+	const affectedStages = CHAIN_STAGE_IDS.filter((s) => reachable.has(s))
 	const eligible = new Set<string>(CHAIN_AUTO_RERUN_ELIGIBLE)
 	// 若闭包含 S4，S4 本身不进入自动重跑集合；下游 S5/S6 仍可自动重跑。
 	const autoRerunStages = affectedStages.filter((s) =>

@@ -124,4 +124,50 @@ describe('decideChainStep', () => {
 		})
 		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'stage_failed' })
 	})
+
+	it('AC-2 / Important 6：S3 artifactNodeIds 全集与 S2 相交 ⇒ repair', () => {
+		const f = facts({
+			stages: [
+				{ stageId: 'S1', status: 'done', artifactNodeId: 'nS1', artifactHash: 'hS1', autoRerunCount: 0 },
+				{ stageId: 'S2', status: 'done', artifactNodeId: 'nOutline', artifactHash: 'hS2', autoRerunCount: 0 },
+				{ stageId: 'S3', status: 'done', artifactNodeIds: ['nEp1', 'nOutline'], artifactHash: 'hS3', autoRerunCount: 0 },
+				...CHAIN_STAGE_IDS.slice(3).map((stageId) => ({ stageId, status: 'pending' as const, autoRerunCount: 0 })),
+			],
+		})
+		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 's3_not_independent_from_s2' })
+	})
+
+	it('AC-2 / Important 6：S3 artifactNodeIds 与别的阶段产物节点相交 ⇒ repair', () => {
+		const f = facts({
+			stages: [
+				{ stageId: 'S1', status: 'done', artifactNodeId: 'nS1', artifactHash: 'hS1', autoRerunCount: 0 },
+				{ stageId: 'S2', status: 'done', artifactNodeId: 'nS2', artifactHash: 'hS2', autoRerunCount: 0 },
+				{ stageId: 'S3', status: 'done', artifactNodeIds: ['nEp1', 'nEp2'], artifactHash: 'hS3', autoRerunCount: 0 },
+				{ stageId: 'S4', status: 'done', artifactNodeId: 'nEp2', artifactHash: 'hS4', autoRerunCount: 0 },
+				...CHAIN_STAGE_IDS.slice(4).map((stageId) => ({ stageId, status: 'pending' as const, autoRerunCount: 0 })),
+			],
+		})
+		expect(decideChainStep(plan, f, digest))
+			.toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'artifact_node_conflict_S4' })
+	})
+
+	it('Critical 1：S4 / S7 硬门阶段 stale 恒 handoff（不自动重跑，需 confirm 端点清 stale）', () => {
+		for (const stageId of ['S4', 'S7'] as const) {
+			const f = facts({
+				stages: CHAIN_STAGE_IDS.map((id) => ({
+					stageId: id,
+					status: id === stageId ? 'stale' as const : 'done' as const,
+					artifactNodeId: `n${id}`,
+					artifactHash: `h${id}`,
+					autoRerunCount: 0,
+					staleFromStage: 'S2',
+				})),
+			})
+			expect(decideChainStep(plan, f, digest)).toMatchObject({
+				kind: 'handoff',
+				stageId,
+				reason: stageId === 'S4' ? 'script_freeze_reconfirm_required' : 'execution_confirm_required',
+			})
+		}
+	})
 })

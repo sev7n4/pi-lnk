@@ -113,6 +113,6 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
       inject: [PrismaService, AgentCanvasToolsService],
     },
   ],
-  exports: [AgentService, AgentCanvasToolsService, AgentMemoryService, CreationChainService],
+  exports: [AgentService, AgentCanvasToolsService, AgentMemoryService, CreationChainService, CreationChainRunner],
 })
 export class AgentModule {}

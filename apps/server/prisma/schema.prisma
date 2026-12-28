@@ -346,7 +346,7 @@ model Story {
 model CreationChain {
   id            String   @id @default(cuid())
   storyId       String?
-  sessionId     String
+  sessionId     String   @unique
   format        String   @default("drama_short")
   planJson      String
   planDigest    String
@@ -366,6 +366,10 @@ model CreationChainStage {
   stageId         String
   status          String   @default("pending")
   artifactNodeId  String?
+  /// S3「一集一节点」多产物阶段的节点 id JSON 数组（SQLite 不支持标量列表）。
+  artifactNodeIds String?
+  /// 显式确认门确认标记（S4 重冻结 / S7 执行确认，confirm 端点写入）。
+  confirmed       Boolean  @default(false)
   artifactHash    String?
   staleFromStage  String?
   autoRerunCount  Int      @default(0)

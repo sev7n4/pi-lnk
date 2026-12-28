@@ -53,9 +53,11 @@ interface FakeStage {
 	stageId: string
 	status: string
 	artifactNodeId: string | null
+	artifactNodeIds: string | null
 	artifactHash: string | null
 	staleFromStage: string | null
 	autoRerunCount: number
+	confirmed: boolean
 	detail: string | null
 }
 
@@ -127,9 +129,11 @@ function makeFakePrisma(s: FakeState) {
 					stageId: where.chainId_stageId.stageId,
 					status: 'pending',
 					artifactNodeId: null,
+					artifactNodeIds: null,
 					artifactHash: null,
 					staleFromStage: null,
 					autoRerunCount: 0,
+					confirmed: false,
 					detail: null,
 					...create,
 				} as FakeStage
@@ -143,9 +147,11 @@ function makeFakePrisma(s: FakeState) {
 					stageId: 'S1',
 					status: 'pending',
 					artifactNodeId: null,
+					artifactNodeIds: null,
 					artifactHash: null,
 					staleFromStage: null,
 					autoRerunCount: 0,
+					confirmed: false,
 					detail: null,
 					...data,
 				} as FakeStage
@@ -160,9 +166,11 @@ function makeFakePrisma(s: FakeState) {
 						stageId: 'S1',
 						status: 'pending',
 						artifactNodeId: null,
+						artifactNodeIds: null,
 						artifactHash: null,
 						staleFromStage: null,
 						autoRerunCount: 0,
+						confirmed: false,
 						detail: null,
 						...d,
 					} as FakeStage)
@@ -222,15 +230,17 @@ function makeState(opts: {
 			state: opts.state ?? 'running',
 			currentStage: 'S1',
 		},
-		stages: CHAIN_STAGE_IDS.map((stageId, i) => ({
+		stages: CHAIN_STAGE_IDS.map((stageId) => ({
 			id: `stage-${stageId}`,
 			chainId: 'chain-1',
 			stageId,
 			status: opts.stageStatus?.[stageId] ?? 'pending',
 			artifactNodeId: opts.stageStatus?.[stageId] === 'done' ? `node-${stageId}` : null,
+			artifactNodeIds: null,
 			artifactHash: opts.stageStatus?.[stageId] === 'done' ? `hash-${stageId}` : null,
 			staleFromStage: null,
 			autoRerunCount: 0,
+			confirmed: opts.stageStatus?.[stageId] === 'done',
 			detail: null,
 		})),
 		gate: opts.gate ?? null,
@@ -590,42 +600,49 @@ describe('CreationChainController', () => {
 	const owner = { user: { sub: 'owner-1' } }
 	const intruder = { user: { sub: 'intruder-2' } }
 
-	it('GET 无链时按 compilePlan(drama_short) 建链，重复 GET 幂等复用', async () => {
+	it('GET 默认只读；?create=true 才按 compilePlan(drama_short) 建链并 register，重复幂等', async () => {
 		const s = makeState()
 		s.stages = []
 		const chainCreated = { ...s.chain }
 		Object.assign(s.chain, { id: undefined })
-		// 模拟「尚无链」：findFirst 返回 null，create 填回 s.chain
 		const { prisma } = makeFakePrisma(s)
+		const runner = { register: vi.fn() }
 		prisma.creationChain.findFirst = vi.fn(async () => null)
 		prisma.creationChain.create = vi.fn(async ({ data }: { data: Partial<FakeChain> }) => {
 			Object.assign(s.chain, chainCreated, data)
 			return { ...s.chain }
 		})
 		const svc = new CreationChainService(prisma as never)
-		const ctrl = new CreationChainController(prisma as never, svc)
-		const first = await ctrl.getBySession('session-1', owner)
+		const ctrl = new CreationChainController(prisma as never, svc, runner as never)
+		expect(await ctrl.getBySession('session-1', owner)).toBeNull()
+		expect(prisma.creationChain.create).not.toHaveBeenCalled()
+		const first = await ctrl.getBySession('session-1', owner, 'true')
 		expect(first.planDigest).toBe(chainPlanDigest(plan))
 		expect(s.stages).toHaveLength(CHAIN_STAGE_IDS.length)
+		expect(runner.register).toHaveBeenCalledWith('chain-1')
 		prisma.creationChain.findFirst = vi.fn(async () => ({ ...s.chain }))
-		const second = await ctrl.getBySession('session-1', owner)
+		const second = await ctrl.getBySession('session-1', owner, 'true')
 		expect(second.id).toBe('chain-1')
 		expect(prisma.creationChain.create).toHaveBeenCalledTimes(1)
 	})
 
-	it('POST impact 校验 fromStage S1..S6 并调用 applyImpact', async () => {
+	it('preview 校验 fromStage S1..S6 且零写库；impact/confirm 才调用 applyImpact', async () => {
 		const s = makeState({ stageStatus: doneThrough('S7') })
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const ctrl = new CreationChainController(prisma as never, svc)
-		const impact = await ctrl.applyChainImpact('chain-1', { fromStage: 'S2' }, owner)
+		const before = s.stages.map((x) => ({ ...x }))
+		const preview = await ctrl.previewChainImpact('chain-1', { fromStage: 'S2' }, owner)
+		expect(preview.autoRerunStages).toContain('S3')
+		expect(s.stages).toEqual(before)
+		const impact = await ctrl.confirmChainImpact('chain-1', { fromStage: 'S2' }, owner)
 		expect(impact.autoRerunStages).toContain('S3')
 		expect(s.stages.find((x) => x.stageId === 'S3')?.staleFromStage).toBe('S2')
-		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S7' }, owner)).rejects.toThrow()
-		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S9' as never }, owner)).rejects.toThrow()
+		await expect(ctrl.previewChainImpact('chain-1', { fromStage: 'S7' }, owner)).rejects.toThrow()
+		await expect(ctrl.confirmChainImpact('chain-1', { fromStage: 'S9' as never }, owner)).rejects.toThrow()
 	})
 
-	it('越权拒绝：GET / POST 均比对 session.userId，非 owner 403、会话不存在 404（Finding 3）', async () => {
+	it('越权拒绝：GET / preview / confirm 均比对 session.userId，非 owner 403、会话不存在 404（Finding 3）', async () => {
 		const s = makeState({ stageStatus: doneThrough('S7') })
 		const { prisma, tx } = makeFakePrisma(s)
 		tx.session.findUnique = vi.fn(async () => ({ id: 'session-1', userId: 'owner-1' }))
@@ -633,11 +650,167 @@ describe('CreationChainController', () => {
 		const ctrl = new CreationChainController(prisma as never, svc)
 
 		await expect(ctrl.getBySession('session-1', intruder)).rejects.toThrow('此画布不属于当前账号')
-		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S2' }, intruder)).rejects.toThrow('此画布不属于当前账号')
+		await expect(ctrl.previewChainImpact('chain-1', { fromStage: 'S2' }, intruder)).rejects.toThrow('此画布不属于当前账号')
+		await expect(ctrl.confirmChainImpact('chain-1', { fromStage: 'S2' }, intruder)).rejects.toThrow('此画布不属于当前账号')
 		expect(s.stages.every((x) => x.staleFromStage === null)).toBe(true)
 
 		tx.session.findUnique = vi.fn(async () => null)
 		await expect(ctrl.getBySession('session-1', owner)).rejects.toThrow('会话不存在')
-		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S2' }, owner)).rejects.toThrow('会话不存在')
+		await expect(ctrl.confirmChainImpact('chain-1', { fromStage: 'S2' }, owner)).rejects.toThrow('会话不存在')
+	})
+})
+
+describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_user 死锁', () => {
+	it('GET → preview → confirm impact → S4 stale → confirm（带冻结批准）→ 连续 tick 穿过 S4；S7 零 run_* 且 autoRerunCount ≤ 3', async () => {
+		const runSpy = vi.fn()
+		const s = makeState({ stageStatus: doneThrough('S7') })
+		s.story = { contentHash: null, lockedVersion: null }
+		const { prisma, tx } = makeFakePrisma(s)
+		tx.session.findUnique = vi.fn(async () => ({
+			id: 'session-1',
+			userId: 'owner-1',
+			canvasData: JSON.stringify(s.canvas),
+			stagedActions: s.stagedActions,
+		}))
+		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const svc = new CreationChainService(prisma as never, { runGenerate: runSpy }, projection)
+		const runner = new CreationChainRunner(prisma as never, svc)
+		const ctrl = new CreationChainController(prisma as never, svc, runner)
+		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-S4', content: 'EP01 剧本定稿（重冻结）' })
+		svc.setStageDirective('chain-1', 'S5', { nodeId: 'node-S5-new', content: 'S5 镜头表重跑' })
+		svc.setStageDirective('chain-1', 'S6', { nodeId: 'node-S6-new', content: 'S6 交付计划重跑' })
+		svc.setStageDirective('chain-1', 'S7', { nodeId: 'node-S7-new', content: 'S7 不得自动派发' })
+
+		const view = await ctrl.getBySession('session-1', { user: { sub: 'owner-1' } })
+		expect(view?.id).toBe('chain-1')
+		const before = s.stages.map((x) => ({ ...x }))
+		const preview = await ctrl.previewChainImpact('chain-1', { fromStage: 'S3' }, { user: { sub: 'owner-1' } })
+		expect(preview.affectedStages).toContain('S4')
+		expect(s.stages).toEqual(before)
+
+		const impact = await ctrl.confirmChainImpact('chain-1', { fromStage: 'S3' }, { user: { sub: 'owner-1' } })
+		expect(impact.affectedStages).toContain('S4')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.staleFromStage).toBe('S3')
+		expect(s.stages.find((x) => x.stageId === 'S7')?.staleFromStage).toBe('S3')
+
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'handoff', stageId: 'S4', reason: 'script_freeze_reconfirm_required' })
+		expect(s.chain.state).toBe('awaiting_user')
+		expect(runner.activeEntries()).toContain('chain-1')
+		await expect(ctrl.confirmHardStage('chain-1', { stageId: 'S4' }, { user: { sub: 'owner-1' } }))
+			.rejects.toThrow('script_freeze_approval_required')
+
+		s.gate = {
+			status: 'answered',
+			questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+			answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+		}
+		expect(await ctrl.confirmHardStage('chain-1', { stageId: 'S4' }, { user: { sub: 'owner-1' } }))
+			.toEqual({ stageId: 'S4', state: 'running' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.staleFromStage).toBeNull()
+
+		const decisions = []
+		for (let i = 0; i < 3; i++) {
+			decisions.push(await svc.tick('chain-1'))
+			expect(s.chain.state).not.toBe('awaiting_user')
+		}
+		expect(decisions.some((d) => d.kind === 'dispatch' && d.stageId === 'S4')).toBe(true)
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		expect(s.story?.contentHash).toBe(svc.computeArtifactHash('EP01 剧本定稿（重冻结）'))
+		// S7 未经 confirm 永不自动派发、零 run_* 调用；所有阶段 autoRerunCount ≤ 3
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'handoff', stageId: 'S7', reason: 'execution_confirm_required' })
+		expect(runSpy).not.toHaveBeenCalled()
+		for (const row of s.stages) expect(row.autoRerunCount).toBeLessThanOrEqual(CHAIN_AUTO_RERUN_MAX)
+		// S7 显式确认后才允许付费执行器
+		expect(await ctrl.confirmHardStage('chain-1', { stageId: 'S7' }, { user: { sub: 'owner-1' } }))
+			.toEqual({ stageId: 'S7', state: 'running' })
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+		expect(runSpy).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('Important 6：S3 两集梗概 → 两独立 text 节点，S4 消费全集，影响面含两节点', () => {
+	it('S3 nodes 落两独立节点且 artifactNodeIds 存全集，S4 逐集消费，S2 回溯影响面含两节点', async () => {
+		const s = makeState({ stageStatus: doneThrough('S7') })
+		s.story = { contentHash: null, lockedVersion: null }
+		s.gate = {
+			status: 'answered',
+			questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+			answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+		}
+		s.canvas.nodes.push(
+			{ id: 'node-S2', type: 'text', position: { x: 0, y: 0 }, data: { content: 'S2 全剧大纲' } },
+		)
+		const s3Row = s.stages.find((x) => x.stageId === 'S3')!
+		s3Row.artifactNodeId = null
+		const { prisma, tx } = makeFakePrisma(s)
+		tx.session.findUnique = vi.fn(async () => ({
+			id: 'session-1',
+			userId: 'owner-1',
+			canvasData: JSON.stringify(s.canvas),
+			stagedActions: s.stagedActions,
+		}))
+		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const svc = new CreationChainService(prisma as never, {}, projection)
+
+		// S3 重跑：一集一节点，两个独立 text 节点
+		s3Row.status = 'stale'
+		s3Row.staleFromStage = 'S2'
+		svc.setStageDirective('chain-1', 'S3', {
+			nodes: [
+				{ nodeId: 'ep1-synopsis', content: 'EP01 梗概：开场反转钩子' },
+				{ nodeId: 'ep2-synopsis', content: 'EP02 梗概：身份揭露钩子' },
+			],
+		})
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S3' })
+		expect(JSON.parse(s3Row.artifactNodeIds!)).toEqual(['ep1-synopsis', 'ep2-synopsis'])
+		expect(s.canvas.nodes.filter((n) => n.type === 'text').map((n) => n.id))
+			.toContain('ep1-synopsis')
+		expect(s.canvas.nodes.map((n) => n.id)).toContain('ep2-synopsis')
+		expect(s3Row.artifactHash).toBe(svc.computeArtifactHash(JSON.stringify([
+			['ep1-synopsis', 'EP01 梗概：开场反转钩子'],
+			['ep2-synopsis', 'EP02 梗概：身份揭露钩子'],
+		])))
+
+		// 还原 S3 done 并让 S4 消费全集（两集剧本节点）
+		s3Row.status = 'done'
+		const s4Row = s.stages.find((x) => x.stageId === 'S4')!
+		s4Row.status = 'stale'
+		s4Row.staleFromStage = 'S3'
+		s4Row.confirmed = true
+		await svc.confirmHardStage('chain-1', plan, 'S4')
+		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
+		const s3Fact = facts.stages.find((x) => x.stageId === 'S3')!
+		expect(s3Fact.artifactNodeIds).toEqual(['ep1-synopsis', 'ep2-synopsis'])
+		expect(s3Fact.artifactNodeId).toBeUndefined()
+		svc.setStageDirective('chain-1', 'S4', {
+			nodes: s3Fact.artifactNodeIds!.map((id, i) => ({ nodeId: `script-${i + 1}`, content: `消费 ${id} 的完整剧本` })),
+		})
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s.canvas.nodes.map((n) => n.id)).toEqual(expect.arrayContaining(['script-1', 'script-2']))
+
+		// 从 S2 回溯：受影响节点清单包含 S3 的两个梗概节点
+		s4Row.status = 'done'
+		const impact = await svc.previewImpact('chain-1', plan, 'S2')
+		expect(impact.affectedNodeIds).toContain('ep1-synopsis')
+		expect(impact.affectedNodeIds).toContain('ep2-synopsis')
+	})
+
+	it('S3 多节点与 S2 节点相交 ⇒ 写前 fail-closed，零画布写入', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3') })
+		s.canvas.nodes.push({ id: 'node-S2', type: 'text', position: { x: 0, y: 0 }, data: { content: 'S2 大纲' } })
+		const s3Row = s.stages.find((x) => x.stageId === 'S3')!
+		s3Row.status = 'stale'
+		s3Row.staleFromStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		svc.setStageDirective('chain-1', 'S3', {
+			nodes: [
+				{ nodeId: 'ep1-new', content: 'EP01 梗概' },
+				{ nodeId: 'node-S2', content: '非法覆盖 S2 大纲' },
+			],
+		})
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'artifact_node_conflict_S2' })
+		expect(s.sessionUpdates).toBe(0)
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S2')?.data.content).toBe('S2 大纲')
 	})
 })

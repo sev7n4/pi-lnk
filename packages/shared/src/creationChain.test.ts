@@ -19,11 +19,21 @@ const STAGE_OUTPUT_ANCHORS: Record<ChainStageId, ChainArtifactKind> = {
 	S7: 'degrade_delivery',
 }
 
+const INPUT_ANCHORS: Record<ChainStageId, ChainArtifactKind[]> = {
+	S1: ['brief'],
+	S2: ['story_row'],
+	S3: ['outline_text'],
+	S4: ['episode_synopsis_text'],
+	S5: ['script_text_frozen'],
+	S6: ['storyboard_table'],
+	S7: ['delivery_plan'],
+}
+
 const validPlan: ChainPlan = {
 	format: 'drama_short',
 	stages: CHAIN_STAGE_IDS.map((stageId) => ({
 		stageId,
-		inputAnchor: stageId === 'S1' ? ['brief'] : [],
+		inputAnchor: INPUT_ANCHORS[stageId],
 		outputAnchor: STAGE_OUTPUT_ANCHORS[stageId],
 		confirmation: stageId === 'S1' ? 'soft' : stageId === 'S4' ? 'hard_freeze' : stageId === 'S7' ? 'hard_execute' : 'none',
 		paid: stageId === 'S7',
@@ -67,6 +77,13 @@ describe('validateChainPlan', () => {
 		)
 		expect(validateChainPlan({ ...validPlan, stages: unknown }).ok).toBe(false)
 	})
+
+	it('拒绝与 §5.2 契约不符的 inputAnchor（Minor 8）', () => {
+		const stages = validPlan.stages.map((s) =>
+			s.stageId === 'S4' ? { ...s, inputAnchor: ['outline_text'] as ChainArtifactKind[] } : s,
+		)
+		expect(validateChainPlan({ ...validPlan, stages }).ok).toBe(false)
+	})
 })
 
 describe('chainImpact', () => {
@@ -84,5 +101,25 @@ describe('chainImpact', () => {
 		expect(impact.manualConfirmStages).toContain('S4')
 		expect(impact.manualConfirmStages).toEqual(['S4', 'S7'])
 		expect(impact.requireReconfirm).toBe(true)
+	})
+
+	it('基于 dependsOn 的传递闭包 BFS（非线性依赖图，Minor 7）', () => {
+		const branched: ChainPlan = {
+			...validPlan,
+			stages: validPlan.stages.map((s) => ({
+				...s,
+				dependsOn: s.stageId === 'S1' ? []
+					: s.stageId === 'S2' || s.stageId === 'S3' ? ['S1'] as ChainStageId[]
+					: s.stageId === 'S4' ? ['S2', 'S3'] as ChainStageId[]
+					: s.stageId === 'S5' ? ['S4'] as ChainStageId[]
+					: s.stageId === 'S6' ? ['S5'] as ChainStageId[]
+					: ['S6'] as ChainStageId[],
+			})),
+		}
+		const impact = chainImpact(branched, 'S3')
+		expect(impact.affectedStages).toEqual(['S4', 'S5', 'S6', 'S7'])
+		expect(impact.autoRerunStages).toEqual(['S5', 'S6'])
+		expect(impact.manualConfirmStages).toEqual(['S4', 'S7'])
+		expect(chainImpact(branched, 'S1').affectedStages).toEqual(['S2', 'S3', 'S4', 'S5', 'S6', 'S7'])
 	})
 })
