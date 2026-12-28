@@ -6,7 +6,7 @@ import {
 	CHAIN_STAGE_IDS,
 	chainImpact,
 	checkDegradeDelivery,
-	checkDegradeDeliveryProducts,
+	checkRequiredProducts,
 	decideChainStep,
 	deliveryPlanDigest,
 	isVideoTimelineRenderEnabled,
@@ -487,7 +487,8 @@ export class CreationChainService {
 						compiledPlan = compiled.plan
 					}
 					// S7 降级交付（AC-6 / AC-8）：必须从 S6 真实落库 DeliveryPlan 接线，
-					// 渲染关时核验说明单三要素与「不得声称已出片」诚实性。
+					// 渲染关时核验说明单三要素与「不得声称已出片」诚实性；渲染开时只核验
+					// 「≥2 产物 + 审片报告」（渲染开没有说明单节点，禁词/无片标记口径不适用）。
 					let s7Plan: DeliveryPlan | undefined
 					if (stageId === plan.gates.hardExecute) {
 						const s6 = facts.stages.find((s) => s.stageId === 'S6')
@@ -502,12 +503,15 @@ export class CreationChainService {
 						if (s6.artifactHash !== deliveryPlanDigest(checked.plan)) {
 							throw new ChainDirectiveError('delivery_plan_anchor_drift')
 						}
-						// 产物结构核验（≥2 产物 + 说明单 + 审片报告）与诚实性核验共用 shared 单一口径。
-						const contents = targets.map((t) => t.content)
-						const verdict = isVideoTimelineRenderEnabled()
-							? checkDegradeDeliveryProducts(contents)
-							: checkDegradeDelivery(contents)
-						if (!verdict.ok) throw new ChainDirectiveError(verdict.reason)
+					// 产物结构核验与诚实性核验共用 shared 单一口径，**按渲染态组合调用**：
+					//  - 渲染关 ⇒ 完整口径（≥2 产物 + 说明单三要素 + 审片报告 + 无禁词 + 每个产物有无片标记）；
+					//  - 渲染开 ⇒ 只要「≥2 产物 + 审片报告」（spec §5.2：渲染开时**没有说明单节点**，
+					//    交付物是 timeline 草稿 + 成片节点 + 审片报告 ⇒ 三要素说明单与降级文案口径都不适用）。
+					const contents = targets.map((t) => t.content)
+					const verdict = isVideoTimelineRenderEnabled()
+						? checkRequiredProducts(contents)
+						: checkDegradeDelivery(contents)
+					if (!verdict.ok) throw new ChainDirectiveError(verdict.reason)
 						// 缺交付执行器 ⇒ fail-closed（绝不「标 done 但交付从未执行」）。
 						if (isS7Dispatch && (!this.deliveryRunner || !this.deliveryExecution)) {
 							throw new ChainDirectiveError('delivery_execution_unavailable')

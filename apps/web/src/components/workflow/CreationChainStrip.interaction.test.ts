@@ -11,6 +11,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CreationChainStrip from './CreationChainStrip.vue'
+import { CHAIN_REENTRY_PRECONDITIONS } from '@lnkpi/shared'
 
 const { apiGet, apiPost } = vi.hoisted(() => ({ apiGet: vi.fn(), apiPost: vi.fn() }))
 vi.mock('../../services/api', () => ({ api: { get: apiGet, post: apiPost } }))
@@ -148,5 +149,35 @@ describe('CreationChainStrip · 真实 DOM 渲染与交互', () => {
     await wrapper.find('[data-testid="creation-chain-gate-confirm"] button').trigger('click')
     await flushPromises()
     expect(apiPost).toHaveBeenCalledWith('/creation-chains/chain-1/confirm', { stageId: 'S4' })
+  })
+
+  it('F5：needs_repair 时「确认执行回溯」带上合法证据键 impact_reconfirmed（running 态不带证据）', async () => {
+    // ⚠️ 交互用例（不是源码级静态断言）：真挂载、真点「确认执行回溯」、断言**请求体**。
+    // 证据键必须取自 shared 闭集（前端不得自造字面量）。
+    expect(CHAIN_REENTRY_PRECONDITIONS[0]).toBe('impact_reconfirmed')
+
+    // needs_repair ⇒ 必须带证据（否则服务端 chain_state_needs_repair_requires_evidence 直接拒）
+    apiGet.mockResolvedValueOnce({ data: { ...CHAIN, state: 'needs_repair' } })
+    const repairWrapper = mountStrip()
+    await flushPromises()
+    await repairWrapper.find('[data-impact-from="S2"]').trigger('click')
+    await flushPromises()
+    await repairWrapper.find('[data-testid="creation-chain-impact-confirm"]').trigger('click')
+    await flushPromises()
+    const repairConfirm = apiPost.mock.calls.find((c) => c[0] === '/creation-chains/chain-1/impact/confirm')
+    expect(repairConfirm, 'needs_repair 态必须发出 impact/confirm 请求').toBeDefined()
+    expect(repairConfirm?.[1]).toEqual({ fromStage: 'S2', evidence: 'impact_reconfirmed' })
+
+    // 对照组：running 态不得带证据（证明证据确实由 needs_repair 分支决定，而不是恒真附带）
+    apiPost.mockReset()
+    apiPost.mockResolvedValue({ data: IMPACT })
+    const runningWrapper = mountStrip()
+    await flushPromises()
+    await runningWrapper.find('[data-impact-from="S2"]').trigger('click')
+    await flushPromises()
+    await runningWrapper.find('[data-testid="creation-chain-impact-confirm"]').trigger('click')
+    await flushPromises()
+    const runningConfirm = apiPost.mock.calls.find((c) => c[0] === '/creation-chains/chain-1/impact/confirm')
+    expect(runningConfirm?.[1]).toEqual({ fromStage: 'S2' })
   })
 })

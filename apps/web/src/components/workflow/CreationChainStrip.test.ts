@@ -143,6 +143,20 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(COMPONENT).toContain('manualConfirmStages')
     expect(COMPONENT).toContain("defineProps<{ chainId: string; sessionId: string }>()")
   })
+
+  it('F5：重入证据键取自 shared 闭集，且 confirmImpact 里的 needs_repair 分支确实带证据（源码级）', () => {
+    expect(COMPONENT).toContain('CHAIN_REENTRY_PRECONDITIONS')
+    // ⚠️ 不断言「文件里出现过某个字符串」（恒真）；只断言该表达式落在 confirmImpact 函数体内，
+    //    且该函数体同时出现 needs_repair 与 awaiting_user 两个取证据的状态。
+    const fn = COMPONENT.slice(
+      COMPONENT.indexOf('async function confirmImpact'),
+      COMPONENT.indexOf('async function confirmHardGate'),
+    )
+    expect(fn.length, '必须扫到 confirmImpact 函数体（防正则空转假绿）').toBeGreaterThan(50)
+    expect(fn).toContain('needs_repair')
+    expect(fn).toContain('awaiting_user')
+    expect(fn).toContain('CHAIN_REENTRY_PRECONDITIONS')
+  })
 })
 
 describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () => {

@@ -51,6 +51,14 @@ export const RECEIPT_WITHOUT_NO_FILM = '逐镜素材 + timeline 草稿 + 说明�
 export const RECEIPT_CLAIMED_FILM = '逐镜素材 + timeline 草稿 + 说明单；已出片。'
 /** markdown 加粗变体：`**未出片**` 仍算命中无片标记。 */
 export const RECEIPT_MARKDOWN_NO_FILM = '逐镜素材 + timeline 草稿 + 说明单；渲染开关未启用，**未出片**。'
+/** N2：说明单里塞一句「待审片」——说明单**不得**用它自证「审片报告已交付」。 */
+export const RECEIPT_SELF_CERTIFIED = '逐镜素材 + timeline 草稿 + 说明单；本批次待审片；未出片。'
+/** N2：第二个无关产物（无审片标记 / 无禁词 / 有无片标记）。 */
+export const UNRELATED_PRODUCT = '逐镜素材补充说明：素材齐备；未出片。'
+/** N3：渲染开时的成片节点（无说明单、无三要素）。 */
+export const FILM_NODE = '成片节点：drama-s01.mp4（720p / mp4）。'
+/** N3：渲染开时的审片报告。 */
+export const FILM_REVIEW = '审片报告：镜头表与成片一致，通过。'
 
 export interface FakeState {
 	chain: Record<string, any>
@@ -391,5 +399,75 @@ describe('F7 / F9 · 审片报告半边禁词与付费调用时序', () => {
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'degrade_honesty_violation' })
 		expect(runSpy).not.toHaveBeenCalled()
+	})
+})
+
+describe('N2 / N3 · 审片报告自证与渲染开关口径', () => {
+	const prevRenderEnv = process.env.VIDEO_TIMELINE_RENDER_ENABLED
+	beforeEach(() => { delete process.env.VIDEO_TIMELINE_RENDER_ENABLED })
+	afterEach(() => {
+		if (prevRenderEnv === undefined) delete process.env.VIDEO_TIMELINE_RENDER_ENABLED
+		else process.env.VIDEO_TIMELINE_RENDER_ENABLED = prevRenderEnv
+	})
+
+	it('N2：说明单带「审片」二字 + 第二个无关产物 ⇒ repair missing_review_report（说明单不得自证）', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, RECEIPT_SELF_CERTIFIED, UNRELATED_PRODUCT)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'missing_review_report' })
+		expect(tick).not.toHaveBeenCalled()
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S7')).toBeUndefined()
+	})
+
+	it('N3：渲染开时无说明单、只有成片节点 + 审片报告 ⇒ dispatch（不是 repair）', async () => {
+		process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, FILM_NODE, FILM_REVIEW)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+		expect(start).toHaveBeenCalledWith({ sessionId: 'session-1', userId: 'owner-1', nodeId: 'node-S7' })
+		expect(tick).toHaveBeenCalledTimes(1)
+		expect(s.stages.find((x) => x.stageId === 'S7')!.artifactNodeIds).toBe(JSON.stringify(['node-S7', 'node-qc']))
+	})
+
+	it('N3：渲染开时仍要求审片报告（只有成片节点 ⇒ repair missing_review_report）', async () => {
+		process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		svc.setStageDirective('chain-1', 'S7', { nodes: [{ nodeId: 'node-S7', content: FILM_NODE }] })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'missing_review_report' })
+		expect(tick).not.toHaveBeenCalled()
+	})
+
+	it('N3：渲染开时不套用降级文案口径（成片节点含「已渲染成片」且无「未出片」标记 ⇒ 仍 dispatch）', async () => {
+		process.env.VIDEO_TIMELINE_RENDER_ENABLED = 'true'
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, '成片节点：drama-s01.mp4（720p / mp4），已渲染成片。', FILM_REVIEW)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
 	})
 })

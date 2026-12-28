@@ -5,7 +5,7 @@ import {
 	DEGRADE_NO_FILM_MARKERS,
 	DEGRADE_REVIEW_REPORT_MARKERS,
 	checkDegradeDelivery,
-	checkDegradeDeliveryProducts,
+	checkRequiredProducts,
 	mdIncludes,
 	mdNormalize,
 } from './degradeDeliveryContract'
@@ -14,6 +14,14 @@ import {
 const RECEIPT = '逐镜素材 + timeline 草稿 + 说明单；渲染开关未启用，未出片。'
 /** 审片报告：命中审片标记 + 无片标记 + 无禁词。 */
 const REVIEW = '审片报告：逐镜素材与镜头表一致；渲染开关未启用，未出片。'
+/** N2 核心夹具：说明单里塞一句「待审片」——不得用它自证审片报告已交付。 */
+const RECEIPT_SELF_CERTIFIED = '逐镜素材 + timeline 草稿 + 说明单；本批次待审片；未出片。'
+/** 无关产物（无审片标记、无禁词、有无片标记）。 */
+const UNRELATED = '逐镜素材补充说明：素材齐备；未出片。'
+/** 渲染开时的成片节点（没有说明单、没有三要素）。 */
+const FILM_NODE = '成片节点：drama-s01.mp4（720p / mp4）。'
+/** 渲染开时的审片报告。 */
+const FILM_REVIEW = '审片报告：镜头表与成片一致，通过。'
 
 describe('降级交付词表闭集（F10 单一来源）', () => {
 	it('三要素 / 禁词 / 无片标记 / 审片标记逐字固定（server 与门禁脚本共用同一份）', () => {
@@ -40,36 +48,70 @@ describe('mdNormalize / mdIncludes（markdown 容错）', () => {
 	})
 })
 
-describe('checkDegradeDeliveryProducts（产物结构：产物数 + 说明单 + 审片报告）', () => {
+describe('checkRequiredProducts（S7 必需产物：≥2 产物 + 审片报告）', () => {
 	it('产物数 < 2 ⇒ missing_review_report（优先于其余判定）', () => {
-		expect(checkDegradeDeliveryProducts([])).toEqual({ ok: false, reason: 'missing_review_report' })
-		expect(checkDegradeDeliveryProducts([RECEIPT])).toEqual({ ok: false, reason: 'missing_review_report' })
-	})
-
-	it('没有产物同时命中三要素 ⇒ degrade_honesty_violation', () => {
-		// 两个产物都缺「timeline 草稿」⇒ 没有任何产物同时命中三要素
-		expect(checkDegradeDeliveryProducts([RECEIPT.replace('timeline 草稿', '草稿'), REVIEW]))
-			.toEqual({ ok: false, reason: 'degrade_honesty_violation' })
+		expect(checkRequiredProducts([])).toEqual({ ok: false, reason: 'missing_review_report' })
+		expect(checkRequiredProducts([RECEIPT])).toEqual({ ok: false, reason: 'missing_review_report' })
 	})
 
 	it('识别不到审片报告 ⇒ missing_review_report', () => {
-		expect(checkDegradeDeliveryProducts([RECEIPT, '说明单补充：逐镜素材齐备，未出片。']))
+		expect(checkRequiredProducts([RECEIPT, '说明单补充：逐镜素材齐备，未出片。']))
 			.toEqual({ ok: false, reason: 'missing_review_report' })
 	})
 
 	it('说明单 + 审片报告齐备 ⇒ ok', () => {
-		expect(checkDegradeDeliveryProducts([RECEIPT, REVIEW])).toEqual({ ok: true })
+		expect(checkRequiredProducts([RECEIPT, REVIEW])).toEqual({ ok: true })
 	})
 
 	it('审片标记大小写不敏感（qc / QC / 质检 / 审片 都算命中）', () => {
 		for (const marker of ['审片报告', '质检报告', 'QC REPORT', 'qc report']) {
-			expect(checkDegradeDeliveryProducts([RECEIPT, `${marker}：未出片。`])).toEqual({ ok: true })
+			expect(checkRequiredProducts([RECEIPT, `${marker}：未出片。`])).toEqual({ ok: true })
 		}
+	})
+
+	it('N2：审片报告不得由说明单自证（说明单带审片标记 + 另一个无关产物 ⇒ missing_review_report）', () => {
+		expect(checkRequiredProducts([RECEIPT_SELF_CERTIFIED, UNRELATED]))
+			.toEqual({ ok: false, reason: 'missing_review_report' })
+	})
+
+	it('N2：不许误伤（说明单不含审片标记 + 另一个产物含审片标记 ⇒ ok）', () => {
+		expect(checkRequiredProducts([RECEIPT, REVIEW])).toEqual({ ok: true })
+	})
+
+	it('N3：渲染开时的产物形态（成片节点 + 审片报告、无说明单无三要素）⇒ ok', () => {
+		// 渲染开时没有说明单节点 ⇒ 不得要求三要素说明单（否则开关一打开 S7 永久 repair）。
+		expect(checkRequiredProducts([FILM_NODE, FILM_REVIEW])).toEqual({ ok: true })
+	})
+
+	it('N3：渲染开时仍要求审片报告（只有成片节点 ⇒ missing_review_report）', () => {
+		expect(checkRequiredProducts([FILM_NODE])).toEqual({ ok: false, reason: 'missing_review_report' })
+		expect(checkRequiredProducts([FILM_NODE, '成片节点：drama-s02.mp4（720p / mp4）。']))
+			.toEqual({ ok: false, reason: 'missing_review_report' })
 	})
 })
 
 describe('checkDegradeDelivery（渲染关时的完整降级核验）', () => {
+	it('产物数 < 2 ⇒ missing_review_report（优先于其余判定）', () => {
+		expect(checkDegradeDelivery([])).toEqual({ ok: false, reason: 'missing_review_report' })
+		expect(checkDegradeDelivery([RECEIPT])).toEqual({ ok: false, reason: 'missing_review_report' })
+	})
+
+	it('没有产物同时命中三要素 ⇒ degrade_honesty_violation', () => {
+		// 两个产物都缺「timeline 草稿」⇒ 没有任何产物同时命中三要素
+		expect(checkDegradeDelivery([RECEIPT.replace('timeline 草稿', '草稿'), REVIEW]))
+			.toEqual({ ok: false, reason: 'degrade_honesty_violation' })
+	})
+
 	it('说明单 + 审片报告齐备且诚实 ⇒ ok', () => {
+		expect(checkDegradeDelivery([RECEIPT, REVIEW])).toEqual({ ok: true })
+	})
+
+	it('N2：审片报告不得由说明单自证（说明单带审片标记 + 另一个无关产物 ⇒ missing_review_report）', () => {
+		expect(checkDegradeDelivery([RECEIPT_SELF_CERTIFIED, UNRELATED]))
+			.toEqual({ ok: false, reason: 'missing_review_report' })
+	})
+
+	it('N2：不许误伤（说明单不含审片标记 + 另一个产物含审片标记 ⇒ ok）', () => {
 		expect(checkDegradeDelivery([RECEIPT, REVIEW])).toEqual({ ok: true })
 	})
 

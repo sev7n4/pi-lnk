@@ -160,20 +160,27 @@ describe('F5 · needs_repair 修复重入（D-R1：证据键 = 前置条件名�
 		return s
 	}
 
-	it('needs_repair + 合法证据键 ⇒ 重入成功、autoRerunCount 归零、下一 tick 真的能再次 autoRerun S5', async () => {
+	/**
+	 * 造一条**已处于 `needs_repair`** 的链路事实（上界触发 repair 之后）。
+	 *
+	 * ⚠️ 为什么独立成 helper（N4）：M6 变异（`needs_repair` 不放行）必须**精确**红在
+	 * 「合法证据重入」那条用例上 ⇒ 非法证据 / 无证据两条必须各自独立成 `it`，
+	 * 否则红点会落在**前一条**断言上（兄弟断言），合法路径的可证伪性就丢了。
+	 */
+	async function makeNeedsRepairState() {
 		const s = makeLimitReachedState()
 		const prisma = makePrisma(s)
 		const svc = new CreationChainService(prisma as never, {}, undefined, { tick: vi.fn() } as never)
 		injectS5S6(svc)
-
-		// 上界 ⇒ needs_repair（无证据不得重置；旧动作 kind 证据键也不再被接受）
+		// 上界 ⇒ needs_repair
 		await svc.applyImpact('chain-1', plan, 'S4')
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'auto_rerun_limit_reached' })
 		expect(s.chain.state).toBe('needs_repair')
-		await expect(svc.applyImpact('chain-1', plan, 'S4')).rejects.toThrow('chain_state_needs_repair_requires_evidence')
-		await expect(svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_confirm' }))
-			.rejects.toThrow('chain_reentry_evidence_invalid')
+		return { s, svc }
+	}
 
+	it('needs_repair + 合法证据键 ⇒ 重入成功、autoRerunCount 归零、下一 tick 真的能再次 autoRerun S5', async () => {
+		const { s, svc } = await makeNeedsRepairState()
 		// 合法前置条件名证据 ⇒ 重入 ⇒ 计数窗口重置 ⇒ 下一 tick 真的能再自动重跑（不是立刻又撞上界）
 		await svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_reconfirmed' })
 		expect(s.chain.state).toBe('running')
@@ -181,6 +188,17 @@ describe('F5 · needs_repair 修复重入（D-R1：证据键 = 前置条件名�
 		expect(s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount).toBe(0)
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S5' })
 		expect(s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount).toBe(1)
+	})
+
+	it('needs_repair + 无证据 ⇒ 拒绝（chain_state_needs_repair_requires_evidence）', async () => {
+		const { svc } = await makeNeedsRepairState()
+		await expect(svc.applyImpact('chain-1', plan, 'S4')).rejects.toThrow('chain_state_needs_repair_requires_evidence')
+	})
+
+	it('needs_repair + 非法证据键（旧动作 kind impact_confirm）⇒ 拒绝（chain_reentry_evidence_invalid）', async () => {
+		const { svc } = await makeNeedsRepairState()
+		await expect(svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_confirm' }))
+			.rejects.toThrow('chain_reentry_evidence_invalid')
 	})
 
 	it('awaiting_user 的常规影响面确认**不重置**自愈计数（上界仍可达）', async () => {
