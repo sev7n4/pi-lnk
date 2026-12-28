@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { MiniMap } from '@vue-flow/minimap'
 import { useVueFlow } from '@vue-flow/core'
+import type { NodeMouseEvent } from '@vue-flow/core'
 import { useClickOutside } from '@/composables/useClickOutside'
 import type { CanvasViewportSettings } from '@/composables/useCanvasViewportSettings'
 import CanvasLocatePinIcon from '@/components/shared/CanvasLocatePinIcon.vue'
@@ -17,12 +18,11 @@ const emit = defineEmits<{
   cycleMinimap: []
 }>()
 
-const { viewport, zoomTo, fitView, nodes: flowNodes, setCenter } = useVueFlow()
+const { viewport, zoomTo, fitView, setCenter } = useVueFlow()
 const showSettings = ref(false)
 const showZoomMenu = ref(false)
 const showMinimapPopover = ref(false)
 const showListPanel = ref(false)
-const minimapBodyRef = ref<HTMLElement | null>(null)
 const rootRef = ref<HTMLElement | null>(null)
 
 useClickOutside(rootRef, () => {
@@ -115,68 +115,18 @@ function focusNode(id: string) {
   showListPanel.value = false
 }
 
-function onMinimapClick(event: MouseEvent) {
-  const el = minimapBodyRef.value
-  if (!el) return
-  const rect = el.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return
+/**
+ * 小地图点击定位直接消费 MiniMap 自身发出的坐标/节点：
+ * 它的 @click.position 是 SVG viewBox（flow 世界坐标），@node-click 是精确节点，
+ * 不再用「节点包围盒 + 40px」自算 viewBox（缩小时与真实 viewBox 不一致会定位偏移）。
+ */
+function onMinimapNodeClick(param: NodeMouseEvent) {
+  param.event.stopPropagation()
+  focusNode(param.node.id)
+}
 
-  const mapNodes = flowNodes.value.filter((n) => !n.hidden)
-  if (!mapNodes.length) return
-
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  for (const node of mapNodes) {
-    const w = node.dimensions?.width || 280
-    const h = node.dimensions?.height || 160
-    minX = Math.min(minX, node.position.x)
-    minY = Math.min(minY, node.position.y)
-    maxX = Math.max(maxX, node.position.x + w)
-    maxY = Math.max(maxY, node.position.y + h)
-  }
-
-  const pad = 40
-  minX -= pad
-  minY -= pad
-  maxX += pad
-  maxY += pad
-  const worldW = Math.max(1, maxX - minX)
-  const worldH = Math.max(1, maxY - minY)
-
-  const localX = event.clientX - rect.left
-  const localY = event.clientY - rect.top
-  const flowX = minX + (localX / rect.width) * worldW
-  const flowY = minY + (localY / rect.height) * worldH
-
-  let bestId: string | null = null
-  let bestDist = Infinity
-  for (const node of mapNodes) {
-    const w = node.dimensions?.width || 280
-    const h = node.dimensions?.height || 160
-    const cx = node.position.x + w / 2
-    const cy = node.position.y + h / 2
-    const inside =
-      flowX >= node.position.x &&
-      flowX <= node.position.x + w &&
-      flowY >= node.position.y &&
-      flowY <= node.position.y + h
-    const dist = Math.hypot(flowX - cx, flowY - cy)
-    if (inside || dist < Math.min(w, h) * 0.6) {
-      if (dist < bestDist) {
-        bestDist = dist
-        bestId = node.id
-      }
-    }
-  }
-
-  if (bestId) {
-    focusNode(bestId)
-    return
-  }
-
-  void setCenter(flowX, flowY, { zoom: viewport.value.zoom, duration: 250 })
+function onMinimapBackgroundClick({ position }: { position: { x: number; y: number } }) {
+  void setCenter(position.x, position.y, { zoom: viewport.value.zoom, duration: 250 })
 }
 
 function nodeLabel(node: { id: string; type?: string; data: Record<string, unknown> }) {
@@ -202,33 +152,26 @@ watch(
 
 <template>
   <div ref="rootRef" class="canvas-bottom-toolbar relative w-max">
-    <!-- 小地图浮层：surface-overlay + 锚链阴影，圆角/间距走组件令牌 -->
+    <!-- 小地图浮层：单框极简（无标题、无视口遮罩），surface-overlay + 锚链阴影 -->
     <div
       v-if="showMinimapPopover && settings.minimapExpanded === 1"
-      class="dock-popover dock-popover--minimap pointer-events-auto absolute bottom-full left-0 mb-2 overflow-hidden"
+      class="dock-popover dock-popover--minimap pointer-events-auto absolute bottom-full right-0 mb-2 overflow-hidden"
       role="group"
       aria-label="画布小地图"
       @click.stop
     >
-      <div class="dock-popover__head">
-        <span class="dock-popover__title">小地图</span>
-        <span class="dock-popover__hint">点击定位</span>
-      </div>
-      <div
-        ref="minimapBodyRef"
-        class="minimap-body"
-        @click.stop="onMinimapClick"
-      >
-        <MiniMap
-          :pannable="true"
-          :zoomable="true"
-          :node-color="miniMapNodeColor"
-          mask-color="rgba(109, 93, 252, 0.14)"
-          mask-stroke-color="rgba(138, 125, 255, 0.7)"
-          :mask-stroke-width="1.5"
-          class="popover-minimap"
-        />
-      </div>
+      <MiniMap
+        :width="186"
+        :height="118"
+        :pannable="true"
+        :zoomable="true"
+        :node-color="miniMapNodeColor"
+        mask-color="transparent"
+        mask-stroke-color="none"
+        class="popover-minimap"
+        @click="onMinimapBackgroundClick"
+        @node-click="onMinimapNodeClick"
+      />
     </div>
 
     <!-- 节点列表浮层：与设置浮层共用 dock-popover 表面规范 -->
@@ -507,9 +450,15 @@ watch(
 </template>
 
 <style scoped>
+/* 底栏与小地图共用同一宽度，左右边界严格对齐 */
+.canvas-bottom-toolbar {
+  --dock-width: 188px;
+}
 /* 底栏本体：墨流表面四层里的 overlay（浮在画布上）+ 锚链阴影 */
 .toolbar-row {
+  width: var(--dock-width);
   height: var(--lnk-control-sm);
+  justify-content: space-between;
   border: 1px solid var(--lnk-border-default);
   background: var(--lnk-surface-overlay);
   box-shadow: var(--lnk-shadow-sm);
@@ -528,6 +477,12 @@ watch(
   backdrop-filter: blur(var(--lnk-glass-blur));
   -webkit-backdrop-filter: blur(var(--lnk-glass-blur));
   color: var(--lnk-text-primary);
+}
+/* 小地图只留外层一个圆角框：与底栏同宽，尺寸由 SVG 撑高（无绝对定位/无 padding） */
+.dock-popover--minimap {
+  width: var(--dock-width);
+  height: fit-content;
+  padding: 0;
 }
 .dock-popover--list {
   width: 200px;
@@ -763,13 +718,12 @@ watch(
   outline-offset: 2px;
 }
 
-.minimap-body {
-  width: 156px;
-  height: 100px;
-}
+/* vue-flow Panel 默认 absolute+margin:15px；改静态流内，宽度铺满外框内容区零溢出 */
 :deep(.popover-minimap) {
-  width: 156px !important;
-  height: 100px !important;
+  position: static !important;
+  display: block;
+  width: 100% !important;
+  height: 118px !important;
   margin: 0 !important;
   background: var(--lnk-surface-sunken) !important;
   border: none !important;
@@ -777,5 +731,9 @@ watch(
 }
 :deep(.popover-minimap .vue-flow__minimap-node) {
   fill-opacity: 1 !important;
+}
+/* 激活节点：vue-flow 按 node.selected 挂 .selected，高亮成 accent 实心方块 */
+:deep(.popover-minimap .vue-flow__minimap-node.selected) {
+  fill: var(--lnk-accent) !important;
 }
 </style>
