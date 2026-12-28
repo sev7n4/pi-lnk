@@ -102,4 +102,26 @@ describe('decideChainStep', () => {
 	it('planDigest 不匹配 ⇒ repair（FR-B3）', () => {
 		expect(decideChainStep(plan, facts(), 'deadbeefdead')).toMatchObject({ kind: 'repair' })
 	})
+
+	it('spec §5.3 needs_repair 交回用户后不自动重试（非门阶段亦 noop）', () => {
+		const f = facts({
+			state: 'needs_repair',
+			stages: [
+				{ stageId: 'S1', status: 'done', artifactNodeId: 'nS1', artifactHash: 'hS1', autoRerunCount: 0 },
+				...CHAIN_STAGE_IDS.slice(1).map((stageId) => ({ stageId, status: 'pending' as const, autoRerunCount: 0 })),
+			],
+		})
+		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'noop' })
+	})
+
+	it('spec §6.2 非门阶段 failed ⇒ repair(stage_failed)，不落入 dispatch', () => {
+		const f = facts({
+			stages: [
+				{ stageId: 'S1', status: 'done', artifactNodeId: 'nS1', artifactHash: 'hS1', autoRerunCount: 0 },
+				{ stageId: 'S2', status: 'failed', autoRerunCount: 0 },
+				...CHAIN_STAGE_IDS.slice(2).map((stageId) => ({ stageId, status: 'pending' as const, autoRerunCount: 0 })),
+			],
+		})
+		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'stage_failed' })
+	})
 })

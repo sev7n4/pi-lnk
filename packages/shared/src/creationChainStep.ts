@@ -43,13 +43,19 @@ export function decideChainStep(
 	if (facts.planDigest !== currentPlanDigest) {
 		return { kind: 'repair', stageId: 'S1', reason: 'plan_digest_mismatch' }
 	}
-	if (facts.state === 'awaiting_user' || facts.state === 'completed' || facts.state === 'cancelled') {
+	// needs_repair 交回用户后不自动重试：恢复由用户显式操作驱动（spec §5.3）。
+	if (facts.state === 'awaiting_user' || facts.state === 'needs_repair' || facts.state === 'completed' || facts.state === 'cancelled') {
 		return { kind: 'noop' }
 	}
 	const stage = firstIncomplete(facts)
 	if (!stage) return { kind: 'complete' }
 	const contract = plan.stages.find((c) => c.stageId === stage.stageId)
 	if (!contract) return { kind: 'repair', stageId: stage.stageId, reason: 'missing_stage_contract' }
+
+	// 阶段失败 ⇒ repair，禁止落入自动派发或自动重跑（spec §6.2 fail-closed）。
+	if (stage.status === 'failed') {
+		return { kind: 'repair', stageId: stage.stageId, reason: 'stage_failed' }
+	}
 
 	// ① 有界自动重跑只作用于非付费阶段；S7 与受影响 S4 一律走硬门确认。
 	if (stage.status === 'stale') {
