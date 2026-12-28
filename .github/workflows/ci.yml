@@ -39,6 +39,9 @@ jobs:
       - name: Verify spec figures (R1–R8)
         run: pnpm verify-spec-figures
 
+      - name: Verify workspace package exports (Docker patch parity)
+        run: python3 scripts/verify-workspace-package-exports.py
+
       - name: Verify chrome lifecycle contract (no orphan clone leak)
         run: pnpm test:chrome-lifecycle
 
