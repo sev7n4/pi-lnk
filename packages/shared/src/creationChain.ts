@@ -54,6 +54,18 @@ export interface ChainImpact {
 export const CHAIN_AUTO_RERUN_MAX = 3
 export const CHAIN_AUTO_RERUN_ELIGIBLE: readonly ChainStageId[] = ['S2', 'S3', 'S5', 'S6']
 
+/** §5.2 每阶段唯一输出产物锚点类型（spec §8.1 校验依据）。 */
+const CHAIN_STAGE_OUTPUT_ANCHOR: Record<ChainStageId, ChainArtifactKind> = {
+	S1: 'story_row',
+	S2: 'outline_text',
+	S3: 'episode_synopsis_text',
+	S4: 'script_text_frozen',
+	S5: 'storyboard_table',
+	S6: 'delivery_plan',
+	S7: 'degrade_delivery',
+}
+const CHAIN_STAGE_INDEX = new Map<string, number>(CHAIN_STAGE_IDS.map((id, i) => [id, i]))
+
 export function chainPlanDigest(plan: ChainPlan): string {
 	const normalized = JSON.stringify({ format: plan.format, stages: plan.stages, gates: plan.gates })
 	return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 12)
@@ -77,6 +89,21 @@ export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } |
 			: s?.stageId === 'S7' ? 'hard_execute' : 'none'
 		if (s?.confirmation !== expected) errors.push(`${s?.stageId}: confirmation must be ${expected}`)
 		if (s?.paid !== (s?.stageId === 'S7')) errors.push(`${s?.stageId}: paid flag mismatch`)
+		const stageIndex = CHAIN_STAGE_INDEX.get(s?.stageId)
+		const expectedOutput = stageIndex !== undefined ? CHAIN_STAGE_OUTPUT_ANCHOR[s.stageId] : undefined
+		if (expectedOutput !== undefined && s.outputAnchor !== expectedOutput) {
+			errors.push(`${s.stageId}: outputAnchor must be ${expectedOutput}`)
+		}
+		if (!Array.isArray(s?.dependsOn)) {
+			errors.push(`${s?.stageId}: dependsOn must be array`)
+		} else if (stageIndex !== undefined) {
+			for (const dep of s.dependsOn) {
+				const depIndex = CHAIN_STAGE_INDEX.get(dep)
+				if (depIndex === undefined || depIndex >= stageIndex) {
+					errors.push(`${s.stageId}: dependsOn must reference earlier stage in S1..S7`)
+				}
+			}
+		}
 	}
 	return errors.length ? { ok: false, errors } : { ok: true, plan: p as ChainPlan }
 }
@@ -85,22 +112,12 @@ export function chainImpact(plan: ChainPlan, fromStage: ChainStageId): ChainImpa
 	const idx = CHAIN_STAGE_IDS.indexOf(fromStage)
 	const affectedStages = CHAIN_STAGE_IDS.slice(idx + 1)
 	const eligible = new Set<string>(CHAIN_AUTO_RERUN_ELIGIBLE)
-	const autoRerunStages: ChainStageId[] = []
-	const manualConfirmStages: ChainStageId[] = []
-	// 自动重跑不得越过硬门①（S4 剧本冻结）：一旦受影响集合包含 S4，
-	// S4 及其下游一律进入 manualConfirmStages，重新冻结后方可推进。
-	let blockedByHardGate = false
-	for (const stageId of affectedStages) {
-		const contract = plan.stages.find((c) => c.stageId === stageId)
-		if (contract?.confirmation === 'hard_freeze' || contract?.confirmation === 'hard_execute') {
-			blockedByHardGate = true
-		}
-		if (!blockedByHardGate && eligible.has(stageId) && !contract?.paid) {
-			autoRerunStages.push(stageId)
-		} else {
-			manualConfirmStages.push(stageId)
-		}
-	}
+	// 若闭包含 S4，S4 本身不进入自动重跑集合；下游 S5/S6 仍可自动重跑。
+	const autoRerunStages = affectedStages.filter((s) =>
+		eligible.has(s) && !plan.stages.find((c) => c.stageId === s)?.paid,
+	)
+	const autoSet = new Set(autoRerunStages)
+	const manualConfirmStages = affectedStages.filter((s) => !autoSet.has(s))
 	return {
 		affectedStages,
 		affectedNodeIds: [],

@@ -4,15 +4,27 @@ import {
 	chainImpact,
 	chainPlanDigest,
 	validateChainPlan,
+	type ChainArtifactKind,
 	type ChainPlan,
+	type ChainStageId,
 } from './creationChain'
+
+const STAGE_OUTPUT_ANCHORS: Record<ChainStageId, ChainArtifactKind> = {
+	S1: 'story_row',
+	S2: 'outline_text',
+	S3: 'episode_synopsis_text',
+	S4: 'script_text_frozen',
+	S5: 'storyboard_table',
+	S6: 'delivery_plan',
+	S7: 'degrade_delivery',
+}
 
 const validPlan: ChainPlan = {
 	format: 'drama_short',
 	stages: CHAIN_STAGE_IDS.map((stageId) => ({
 		stageId,
 		inputAnchor: stageId === 'S1' ? ['brief'] : [],
-		outputAnchor: 'outline_text',
+		outputAnchor: STAGE_OUTPUT_ANCHORS[stageId],
 		confirmation: stageId === 'S1' ? 'soft' : stageId === 'S4' ? 'hard_freeze' : stageId === 'S7' ? 'hard_execute' : 'none',
 		paid: stageId === 'S7',
 		dependsOn: stageId === 'S1' ? [] : [CHAIN_STAGE_IDS[CHAIN_STAGE_IDS.indexOf(stageId) - 1]],
@@ -37,6 +49,24 @@ describe('validateChainPlan', () => {
 		)
 		expect(validateChainPlan({ ...validPlan, stages }).ok).toBe(false)
 	})
+
+	it('拒绝与 §5.2 契约不符的 outputAnchor（AC-1）', () => {
+		const stages = validPlan.stages.map((s) =>
+			s.stageId === 'S5' ? { ...s, outputAnchor: 'outline_text' as const } : s,
+		)
+		expect(validateChainPlan({ ...validPlan, stages }).ok).toBe(false)
+	})
+
+	it('拒绝非法 dependsOn（须落在 S1..S7 且早于当前阶段，AC-1）', () => {
+		const forward = validPlan.stages.map((s) =>
+			s.stageId === 'S3' ? { ...s, dependsOn: ['S4' as ChainStageId] } : s,
+		)
+		expect(validateChainPlan({ ...validPlan, stages: forward }).ok).toBe(false)
+		const unknown = validPlan.stages.map((s) =>
+			s.stageId === 'S3' ? { ...s, dependsOn: ['S9' as ChainStageId] } : s,
+		)
+		expect(validateChainPlan({ ...validPlan, stages: unknown }).ok).toBe(false)
+	})
 })
 
 describe('chainImpact', () => {
@@ -48,9 +78,11 @@ describe('chainImpact', () => {
 		expect(impact.requireReconfirm).toBe(true)
 	})
 
-	it('改 S2 时 S4 进入 manualConfirmStages（不越过硬门①）', () => {
+	it('改 S2 时 S4 进入 manualConfirmStages（S4 重冻结后 S5/S6 仍可自动重跑，AC-7 / §6.2 / §8.4）', () => {
 		const impact = chainImpact(validPlan, 'S2')
-		expect(impact.autoRerunStages).toEqual(['S3'])
+		expect(impact.autoRerunStages).toEqual(['S3', 'S5', 'S6'])
 		expect(impact.manualConfirmStages).toContain('S4')
+		expect(impact.manualConfirmStages).toEqual(['S4', 'S7'])
+		expect(impact.requireReconfirm).toBe(true)
 	})
 })
