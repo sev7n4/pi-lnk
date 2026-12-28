@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
 	CHAIN_AUTO_RERUN_MAX,
+	CHAIN_LENGTH_PROFILES,
 	CHAIN_STAGE_IDS,
 	decideChainStep,
 	validateChainPlan,
@@ -34,6 +35,8 @@ const plan: ChainPlan = {
 		dependsOn: stageId === 'S1' ? [] : [CHAIN_STAGE_IDS[CHAIN_STAGE_IDS.indexOf(stageId) - 1]],
 	})),
 	gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+	// P3-M2：编译产出的计划带篇幅参数（进摘要）⇒ 夹具同步携带，否则摘要对不上。
+	length: CHAIN_LENGTH_PROFILES.drama_short,
 }
 
 interface FakeChain {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
 	CHAIN_AUTO_RERUN_MAX,
+	CHAIN_LENGTH_PROFILES,
 	CHAIN_STAGE_IDS,
 	type ChainExecutionFacts,
 	type ChainPlan,
@@ -19,6 +20,7 @@ const plan: ChainPlan = {
 		dependsOn: [],
 	})),
 	gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+	length: CHAIN_LENGTH_PROFILES.drama_short,
 }
 const digest = chainPlanDigest(plan)
 
