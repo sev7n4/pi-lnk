@@ -14,6 +14,10 @@
   M-K：S3 前缀放宽 ⇒ 旧形态标题（`EP01 归来 · 声纹追凶`）被**误分类为 S3** ⇒ 旧形态 fail-closed 用例必红
   M-L：集数核验被去掉（不再与 `Story.episodeCount` 比较）⇒ `episode_count_mismatch` 用例必红
   M-M：多节点 `artifactHash` 的 nodeId 排序被去掉 ⇒ 多节点 hash 一致性用例必红
+  M-N：发现路径的 S4 冻结投影被删掉（不再调 `projectOnTextWrite`）⇒ 「S4 标 done ⇒
+       `Story.contentHash` 非 null」用例必红（**真实缺陷形态**：硬门语义在发现路径下失效）
+  M-O：发现路径 catch 里的 `ChainFreezeProjectionError` 映射被去掉（落到 `stage_execution_failed`）
+       ⇒ reason 精确性用例必红
 
 用法：
     python3 scripts/creation-chain-p3-m3-mutation.py            # 跑全部变异点
@@ -53,6 +57,13 @@ T_EPISODE_COUNT = (
     "AC-7 / AC-11：S3 发现数 ≠ Story.episodeCount（>1）⇒ needs_repair + reason 精确（episode_count_mismatch）"
 )
 T_HASH_ORDER = "AC-7：多节点阶段的 artifactHash 按 nodeId 排序（与既有写路径口径逐字一致）"
+# P3-M3 修复波（F-1 / F-2）：发现路径 S4 冻结投影 + reason 精确化
+T_FREEZE_PROJECTION = (
+    "F-1：发现路径 S4 标 done ⇒ Story.contentHash 非 null（投影与写路径同口径 + 同事务 + 零画布写）"
+)
+T_FREEZE_REASON = (
+    "F-2 / F-3：projectOnTextWrite 返回 false ⇒ S4 不标 done + reason 精确 script_freeze_projection_failed + 阶段事实零写"
+)
 
 
 def vitest_cmd(vitest: str, test_file: str) -> list[str]:
@@ -276,6 +287,47 @@ MUTATIONS: dict[str, dict] = {
         "expect": "fail",
         "must_contain": ["artifactHash"],
         "first_fail_test": T_HASH_ORDER,
+    },
+    # M-N：发现路径的 S4 冻结投影被删掉（不再调 projectOnTextWrite）⇒ 「S4 标 done ⇒ Story.contentHash 非 null」用例必红
+    "M-N": {
+        "desc": "发现路径的 S4 冻结投影被删掉（不再调 `projectOnTextWrite` ⇒ S4 标 done 而 Story.contentHash 仍为 null）",
+        "target": "F-1：发现路径 S4 标 done ⇒ Story.contentHash 非 null（投影与写路径同口径 + 同事务 + 零画布写）",
+        "files": [(CHAIN_SERVICE, [
+            (
+                "\t\t\t\tif (stageId === plan.gates.hardFreeze) {\n"
+                "\t\t\t\t\tif (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()\n"
+                "\t\t\t\t\tconst frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, canvas, nodeIds)\n"
+                "\t\t\t\t\t// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，\n"
+                "\t\t\t\t\t// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。\n"
+                "\t\t\t\t\tif (!frozen) throw new ChainFreezeProjectionError()\n"
+                "\t\t\t\t}\n",
+                "",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.discovery.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["contentHash"],
+        "first_fail_test": T_FREEZE_PROJECTION,
+    },
+    # M-O：发现路径 catch 里的 ChainFreezeProjectionError 映射被去掉（落到 stage_execution_failed）⇒ reason 用例必红
+    "M-O": {
+        "desc": "发现路径 catch 里的 `ChainFreezeProjectionError` 映射被去掉（冻结投影失败被报成 stage_execution_failed）",
+        "target": "F-2 / F-3：projectOnTextWrite 返回 false ⇒ S4 不标 done + reason 精确 script_freeze_projection_failed + 阶段事实零写",
+        "files": [(CHAIN_SERVICE, [
+            (
+                "\t\t\tconst reason = err instanceof ChainFreezeProjectionError ? 'script_freeze_projection_failed'\n"
+                "\t\t\t\t: err instanceof ChainDirectiveError ? err.reason\n"
+                "\t\t\t\t: 'stage_execution_failed'\n",
+                "\t\t\tconst reason = err instanceof ChainDirectiveError ? err.reason\n"
+                "\t\t\t\t: 'stage_execution_failed'\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.discovery.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["script_freeze_projection_failed"],
+        "first_fail_test": T_FREEZE_REASON,
     },
 }
 

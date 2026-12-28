@@ -8,6 +8,7 @@ import {
 } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { CreationChainService } from './creation-chain.service'
+import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
 
 /**
  * P3-M3 画布发现路径集成单测（AC-7 / AC-11 / AC-12 / D11 / D14 / C12–C16）。
@@ -468,5 +469,154 @@ describe('P3-M3 画布发现路径（只核验、不代写）', () => {
 		const svc = new CreationChainService({} as never)
 		expect(validateChainPlan(svc.compilePlan('drama_short')).ok).toBe(true)
 		expect(Object.keys(svc.compilePlan('drama_short'))).not.toContain('episodeCount')
+	})
+})
+
+/**
+ * P3-M3 修复波：发现路径 S4 冻结投影（F-1）+ reason 精确化（F-2 / F-3）。
+ *
+ * ⭐ 核心不变量（**写路径既有口径**，发现路径必须逐字一致）：
+ *   「**S4 标 done ⇒ `Story.contentHash` 非 null**」
+ *   —— 写路径在事务内调 `projectOnTextWrite`，false 即抛错回滚；
+ *      发现路径此前**完全不投影** ⇒ 链说「已冻结」而 Story 实际未锁 ⇒ 硬门语义失效。
+ */
+describe('P3-M3 修复波：发现路径 S4 冻结投影 + reason 精确化', () => {
+	/** 已批准的剧本冻结门（`isScriptFreezeApproved` 真值形态）。 */
+	const APPROVED_GATE = {
+		status: 'answered',
+		questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+		answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+	}
+	/** S4 产物节点（画布真实节点，标题符合 `EP(\d{2}) 剧本 · <剧名>`）。 */
+	const SCRIPT_NODE = () => textNode('node-ep01-script', { title: 'EP01 剧本 · 某剧', content: 'EP01 剧本正文' })
+
+	it('F-1：发现路径 S4 标 done ⇒ Story.contentHash 非 null（投影与写路径同口径 + 同事务 + 零画布写）', async () => {
+		canvasOpOutcomes.length = 0
+		const s = makeState({ stageStatus: doneThrough('S4'), gate: APPROVED_GATE, nodes: [SCRIPT_NODE()] })
+		const { prisma, tx } = makeFakePrisma(s)
+		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const spy = vi.spyOn(projection, 'projectOnTextWrite')
+		const svc = new CreationChainService(prisma as never, {}, projection)
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		// ① 投影被调用一次，且**拿到的是事务 client**（⇒ 投影与阶段事实同事务 ⇒ 原子）
+		expect(spy).toHaveBeenCalledTimes(1)
+		const call = spy.mock.calls[0]!
+		expect(call[0]).toBe(tx)
+		expect(call[1]).toBe('session-1')
+		expect(call[3]).toEqual(['node-ep01-script'])
+		expect(call[2].nodes.map((n) => n.id)).toContain('node-ep01-script')
+		// ② S4 标 done
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		// ③ ⭐ 核心不变量：Story.contentHash 非 null（story.update 被调用，contentHash 非空串 + lockedVersion=1）
+		expect(prisma.story.update).toHaveBeenCalledTimes(1)
+		const storyUpdate = prisma.story.update.mock.calls[0]![0]
+		expect(typeof storyUpdate.data.contentHash).toBe('string')
+		expect((storyUpdate.data.contentHash as string).length).toBeGreaterThan(0)
+		expect(storyUpdate.data.lockedVersion).toBe(1)
+		expect(s.story!.contentHash).not.toBeNull()
+		expect(s.story!.lockedVersion).toBe(1)
+		// ④ ⭐ 发现路径仍然**零画布写**：投影写的是 `Story`，不是 `session.canvasData`
+		expect(s.sessionUpdates).toBe(0)
+		expect(prisma.session.update).not.toHaveBeenCalled()
+		expect(canvasOpOutcomes).toContain('skipped_no_ops')
+		expect(canvasOpOutcomes).not.toContain('applied')
+	})
+
+	it('F-2 / F-3：projectOnTextWrite 返回 false ⇒ S4 不标 done + reason 精确 script_freeze_projection_failed + 阶段事实零写', async () => {
+		const s = makeState({ stageStatus: doneThrough('S4'), gate: APPROVED_GATE, nodes: [SCRIPT_NODE()] })
+		const { prisma, tx } = makeFakePrisma(s)
+		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const spy = vi.spyOn(projection, 'projectOnTextWrite').mockResolvedValue(false)
+		const svc = new CreationChainService(prisma as never, {}, projection)
+
+		const decision = await svc.tick('chain-1')
+		// ① reason 精确（**不是** `stage_execution_failed`、**不是** `missing_stage_directive`）
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_freeze_projection_failed' })
+		expect(spy).toHaveBeenCalledTimes(1)
+		// ② S4 不标 done + needs_repair
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_freeze_projection_failed')
+		expect(s.chain.state).toBe('needs_repair')
+		// ③ ⭐ 事务原子性：投影失败 ⇒ 阶段事实**也**没写（upsert 零调用）⇒ 零半成品
+		expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
+		expect(prisma.story.update).not.toHaveBeenCalled()
+		expect(s.story!.contentHash).toBeNull()
+		expect(s.story!.lockedVersion).toBeNull()
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('F-1：非 S4 阶段（S2 / S3 / S5）的发现路径零投影调用（冻结投影只属 S4 硬门）', async () => {
+		// S2
+		{
+			const s = makeState({
+				stageStatus: doneThrough('S2'),
+				nodes: [textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' })],
+			})
+			const { prisma } = makeFakePrisma(s)
+			const projection = new ScriptFreezeProjectionService(prisma as never)
+			const spy = vi.spyOn(projection, 'projectOnTextWrite')
+			const svc = new CreationChainService(prisma as never, {}, projection)
+			await svc.tick('chain-1')
+			expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('done')
+			expect(spy).not.toHaveBeenCalled()
+		}
+		// S3
+		{
+			const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: EPISODE_NODES })
+			const { prisma } = makeFakePrisma(s)
+			const projection = new ScriptFreezeProjectionService(prisma as never)
+			const spy = vi.spyOn(projection, 'projectOnTextWrite')
+			const svc = new CreationChainService(prisma as never, {}, projection)
+			await svc.tick('chain-1')
+			expect(s.stages.find((x) => x.stageId === 'S3')?.status).toBe('done')
+			expect(spy).not.toHaveBeenCalled()
+		}
+		// S5
+		{
+			const s = makeState({
+				stageStatus: doneThrough('S5'),
+				nodes: [
+					textNode('asset-s01', { shotId: 'S01' }, 'image'),
+					textNode('node-sb', {
+						title: '分镜脚本完整版本',
+						manifestKey: 'storyboard_script',
+						content: TABLE,
+						storyboard: { table: TABLE, modelKey: 'seedance-2.0', assetNodeIds: ['asset-s01'], nodeBindings: { 'V01·S01': 'asset-s01' } },
+					}),
+				],
+			})
+			const { prisma } = makeFakePrisma(s)
+			const projection = new ScriptFreezeProjectionService(prisma as never)
+			const spy = vi.spyOn(projection, 'projectOnTextWrite')
+			const svc = new CreationChainService(prisma as never, {}, projection)
+			await svc.tick('chain-1')
+			expect(s.stages.find((x) => x.stageId === 'S5')?.status).toBe('done')
+			expect(spy).not.toHaveBeenCalled()
+		}
+	})
+
+	it('F-3：stagedActions 在场（治理通道退让）⇒ reason 精确 canvas_snapshot_unavailable（与「画布无产物」可区分）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S2'),
+			nodes: [textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' })],
+		})
+		s.stagedActions = '[{"type":"add_node"}]'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'canvas_snapshot_unavailable' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('F-3 回归红线：画布上确实没有产物 ⇒ 仍是 missing_stage_directive（既有语义零破坏）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'missing_stage_directive' })
+		expect(s.sessionUpdates).toBe(0)
 	})
 })

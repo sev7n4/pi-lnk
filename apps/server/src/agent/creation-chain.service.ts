@@ -692,6 +692,10 @@ export class CreationChainService {
 	 *   结构上也分不出 S3/S4 ⇒ 误分类会把「剧本」当「梗概」⇒ S4 冻结锚到梗概节点）。
 	 * - **集数 SSOT = `Story.episodeCount` 既有列**（禁模型自报 / 禁 directive 自报 / 禁造数）。
 	 * - **S4 是硬门**：冻结未批准 ⇒ 发现路径**不得**把 S4 标 done（沿用 `script_freeze_required` 交回语义）。
+	 * - ⭐ **S4 冻结投影与写路径逐字一致**（F-1）：S4 标 done ⇒ `Story.contentHash` 非 null
+	 *   （沿用既有唯一 producer `ScriptFreezeProjectionService.projectOnTextWrite`，禁另写一份 hash 逻辑）。
+	 *   投影与阶段事实 upsert **同事务** ⇒ 投影失败 ⇒ 一起回滚 ⇒ 零半成品；
+	 *   失败 reason 精确为 `script_freeze_projection_failed`（F-2，与写路径同一口径）。
 	 */
 	private async executeDiscoveredStage(
 		chainId: string,
@@ -711,8 +715,14 @@ export class CreationChainService {
 			}
 		}
 		// ② 画布快照（**零写**：build 返回 null ⇒ skipped_no_ops ⇒ canvasData 完全不写）。
-		const canvas = await this.readCanvasSnapshot(sessionId)
-		if (!canvas) return this.markRepair(chainId, stageId, 'missing_stage_directive')
+		//    ⭐ F-3：快照取不到（治理通道退让 `skipped_staged` / 会话不存在）⇒ **独立 reason**
+		//    `canvas_snapshot_unavailable`——「staged 退让」是**可恢复**状态（staged 应用后即可发现），
+		//    与「画布上确实没有产物」（`missing_stage_directive`）不是一回事 ⇒ 必须可区分。
+		const snapshot = await this.readCanvasSnapshot(sessionId)
+		if (snapshot.outcome !== 'ok') {
+			return this.markRepair(chainId, stageId, 'canvas_snapshot_unavailable')
+		}
+		const canvas = snapshot.canvas
 		// ③ 纯发现（shared）：产物锚点与正文**只来自画布真实节点**。
 		const discovery = discoverStageArtifacts(canvas, stageId)
 		// S1 / S6 / S7 不需发现 ⇒ 沿用既有「无指令」语义（回归红线）。
@@ -752,6 +762,19 @@ export class CreationChainService {
 			await this.runInTransaction(async (tx) => {
 				const contents = discovery.found.map((f) => ({ nodeId: f.nodeId, content: f.content }))
 				const nodeIds = contents.map((c) => c.nodeId)
+				// ⭐ F-1：S4 冻结投影（**与写路径逐字一致**：同位置、同判定、同错误类型）。
+				//    写路径既定不变量：「S4 标 done ⇒ Story.contentHash 非 null」。
+				//    发现路径此前**不投影** ⇒ 链说「已冻结」而 Story 实际未锁 ⇒ 硬门语义失效；
+				//    且 `projectOnTextWrite` 内部 `if (story.lockedVersion !== null) return false`
+				//    ⇒ 只投影一次 ⇒ 不投影会把冻结时点漂移到「用户事后改稿时」。
+				//    ⚠️ 顺序：投影与阶段事实 upsert **同一事务** ⇒ 投影失败 ⇒ 一起回滚 ⇒ 零半成品。
+				if (stageId === plan.gates.hardFreeze) {
+					if (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()
+					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, canvas, nodeIds)
+					// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，
+					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
+					if (!frozen) throw new ChainFreezeProjectionError()
+				}
 				// ⭐ hash 口径与既有 directive 路径**逐字一致**（多节点按 nodeId 排序做确定性摘要）
 				//    ⇒ 否则 S3 / S4 多节点阶段的 hash 与写路径不一致 ⇒ `anchorViolation` 误判。
 				const artifactHash = contents.length === 1
@@ -795,7 +818,11 @@ export class CreationChainService {
 				})
 			})
 		} catch (err) {
-			const reason = err instanceof ChainDirectiveError ? err.reason : 'stage_execution_failed'
+			// ⭐ F-2：冻结投影失败必须映射到**自己的 reason**（与写路径逐字一致），
+			//    否则会被报成 `stage_execution_failed` ⇒ reason 语义错 ⇒ 上层/用户拿到错误的可执行原因。
+			const reason = err instanceof ChainFreezeProjectionError ? 'script_freeze_projection_failed'
+				: err instanceof ChainDirectiveError ? err.reason
+				: 'stage_execution_failed'
 			return this.markRepair(chainId, stageId, reason)
 		}
 		return decision
@@ -805,9 +832,17 @@ export class CreationChainService {
 	 * 画布快照（**零写**读取）：走既有治理通道 `transactGovernedCanvasOps`，
 	 * `build` 回调取快照后**返回 null** ⇒ outcome = `skipped_no_ops` ⇒ `session.canvasData` 完全不写。
 	 * ⛔ 不新造绕过治理通道的画布读取函数（改服务端画布面 ⇒ 必须走合规通道）。
-	 * ⚠️ stagedActions 在场时通道直接退让（`skipped_staged`）⇒ 拿不到快照 ⇒ fail-closed（按「无产物」处理）。
+	 * ⚠️ stagedActions 在场时通道直接退让（`skipped_staged`）⇒ 拿不到快照 ⇒ fail-closed
+	 *   （**不再**按「画布上无产物」处理 ⇒ 独立 reason，见下）。
+	 * ⭐ F-3：快照取不到有**两种成因**（治理通道退让 / 会话不存在）⇒ 三态返回，
+	 *    调用方据此给**独立 reason**（`canvas_snapshot_unavailable`），
+	 *    与「画布上确实没有产物」（`missing_stage_directive`）区分开。
 	 */
-	private async readCanvasSnapshot(sessionId: string): Promise<CanvasData | undefined> {
+	private async readCanvasSnapshot(sessionId: string): Promise<
+		| { outcome: 'ok'; canvas: CanvasData }
+		| { outcome: 'staged' }
+		| { outcome: 'missing_session' }
+	> {
 		let snapshot: CanvasData | undefined
 		const outcome = await transactGovernedCanvasOps(
 			this.prisma,
@@ -818,7 +853,9 @@ export class CreationChainService {
 			},
 			{ onStaged: 'skip' },
 		)
-		return outcome.outcome === 'skipped_no_ops' ? snapshot : undefined
+		if (outcome.outcome === 'skipped_no_ops' && snapshot) return { outcome: 'ok', canvas: snapshot }
+		if (outcome.outcome === 'skipped_staged') return { outcome: 'staged' }
+		return { outcome: 'missing_session' }
 	}
 
 	/**
