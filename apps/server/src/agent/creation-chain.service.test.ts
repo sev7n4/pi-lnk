@@ -66,6 +66,7 @@ interface FakeState {
 	story: { contentHash: string | null; lockedVersion: number | null } | null
 	canvas: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] }
 	stagedActions: string | null
+	userId: string
 	transactionCalls: number
 	sessionUpdates: number
 }
@@ -182,6 +183,8 @@ function makeFakePrisma(s: FakeState) {
 		},
 		session: {
 			findUnique: vi.fn(async () => ({
+				id: s.chain.sessionId,
+				userId: s.userId,
 				canvasData: JSON.stringify(s.canvas),
 				stagedActions: s.stagedActions,
 			})),
@@ -234,6 +237,7 @@ function makeState(opts: {
 		story: opts.story ?? null,
 		canvas: { nodes: [], edges: [] },
 		stagedActions: null,
+		userId: 'owner-1',
 		transactionCalls: 0,
 		sessionUpdates: 0,
 	}
@@ -246,6 +250,36 @@ function doneThrough(stage: ChainStageId): Partial<Record<ChainStageId, string>>
 		if (CHAIN_STAGE_IDS.indexOf(id) < CHAIN_STAGE_IDS.indexOf(stage)) out[id] = 'done'
 	}
 	return out
+}
+
+/** 多链共享一个 service 时的 prisma 路由替身（按 chainId / sessionId 分发）。 */
+function makeRoutedPrisma(states: FakeState[]) {
+	const clients = states.map(makeFakePrisma)
+	const pick = (key: unknown) =>
+		(clients.find((_, i) => states[i].chain.id === key || states[i].chain.sessionId === key) ?? clients[0]).tx
+	const tx = {
+		creationChain: {
+			findUnique: (args: { where: { id: string } }) => pick(args.where.id).creationChain.findUnique(args),
+			update: (args: { where: { id: string }; data: Partial<FakeChain> }) => pick(args.where.id).creationChain.update(args),
+		},
+		creationChainStage: {
+			findMany: (args: { where: { chainId: string } }) => pick(args.where.chainId).creationChainStage.findMany(args),
+			updateMany: (args: { where: { chainId: string; stageId: string }; data: Record<string, unknown> }) =>
+				pick(args.where.chainId).creationChainStage.updateMany(args),
+			upsert: (args: {
+				where: { chainId_stageId: { chainId: string; stageId: string } }
+				create: Partial<FakeStage>
+				update: Record<string, unknown>
+			}) => pick(args.where.chainId_stageId.chainId).creationChainStage.upsert(args),
+		},
+		session: {
+			findUnique: (args: { where: { id: string } }) => pick(args.where.id).session.findUnique(args),
+			update: (args: { where: { id: string }; data: { canvasData?: string } }) => pick(args.where.id).session.update(args),
+		},
+		pendingInterruption: { findFirst: (args: { where: { threadId: string } }) => pick(args.where.threadId).pendingInterruption.findFirst(args) },
+		story: { findFirst: (args: { where: { sessionId: string } }) => pick(args.where.sessionId).story.findFirst(args) },
+	}
+	return { ...tx, $transaction: async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx) }
 }
 
 describe('CreationChainService (S1-S4)', () => {
@@ -301,7 +335,7 @@ describe('CreationChainService (S1-S4)', () => {
 		s.story = { contentHash: null, lockedVersion: null }
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
-		svc.stageDirectives.S4 = { nodeId: 'node-script', content: '未冻结不得写入的剧本正文' }
+		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-script', content: '未冻结不得写入的剧本正文' })
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'handoff', stageId: 'S4' })
 		expect(s.chain.state).toBe('awaiting_user')
@@ -320,7 +354,7 @@ describe('CreationChainService (S1-S4)', () => {
 		const { prisma } = makeFakePrisma(s)
 		const projection = new ScriptFreezeProjectionService(prisma as never)
 		const svc = new CreationChainService(prisma as never, {}, projection)
-		svc.stageDirectives.S4 = { nodeId: 'node-script', content: 'EP01 剧本正文（已冻结）' }
+		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-script', content: 'EP01 剧本正文（已冻结）' })
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
 		expect(s.sessionUpdates).toBe(1)
@@ -336,7 +370,7 @@ describe('CreationChainService (S1-S4)', () => {
 		s3.staleFromStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
-		svc.stageDirectives.S3 = { nodeId: 'node-S3-rerun', content: 'S3 分集梗概重跑正文' }
+		svc.setStageDirective('chain-1', 'S3', { nodeId: 'node-S3-rerun', content: 'S3 分集梗概重跑正文' })
 		for (let i = 1; i <= CHAIN_AUTO_RERUN_MAX; i++) {
 			const decision = await svc.tick('chain-1')
 			expect(decision).toMatchObject({ kind: 'autoRerun', stageId: 'S3' })
@@ -356,8 +390,8 @@ describe('CreationChainService (S1-S4)', () => {
 		s.stages.find((x) => x.stageId === 'S5')!.staleFromStage = 'S4'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never, { runGenerate: runSpy })
-		svc.stageDirectives.S5 = { nodeId: 'node-S5-rerun', content: 'S5 镜头表文本重跑' }
-		svc.stageDirectives.S7 = { nodeId: 'node-S7', content: '不得自动派发的正文' }
+		svc.setStageDirective('chain-1', 'S5', { nodeId: 'node-S5-rerun', content: 'S5 镜头表文本重跑' })
+		svc.setStageDirective('chain-1', 'S7', { nodeId: 'node-S7', content: '不得自动派发的正文' })
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'autoRerun', stageId: 'S5' })
 		expect(runSpy).not.toHaveBeenCalled()
@@ -409,6 +443,107 @@ describe('CreationChainService (S1-S4)', () => {
 	})
 })
 
+describe('CreationChainService fix round 1（冻结投影 / S3 写前守卫 / 真实节点 hash / 链隔离）', () => {
+	it('S4 projectOnTextWrite 返回 false ⇒ 抛错回滚并 needs_repair，S4 不标 done 且 Story.contentHash 为 null（Finding 1）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S4') })
+		s.story = { contentHash: null, lockedVersion: null }
+		s.gate = {
+			status: 'answered',
+			questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+			answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+		}
+		const { prisma, tx } = makeFakePrisma(s)
+		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const spy = vi.spyOn(projection, 'projectOnTextWrite').mockResolvedValue(false)
+		const svc = new CreationChainService(prisma as never, {}, projection)
+		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-script', content: 'EP01 剧本正文' })
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_freeze_projection_failed' })
+		expect(spy).toHaveBeenCalledTimes(1)
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_freeze_projection_failed')
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.story.contentHash).toBeNull()
+	})
+
+	it('S3 与 S2 同 nodeId ⇒ 写前 fail-closed，零画布写且 S2 正文不被覆盖（Finding 2）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3') })
+		s.canvas.nodes.push({ id: 'node-S2', type: 'text', position: { x: 0, y: 0 }, data: { content: 'S2 全剧大纲正文' } })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		svc.setStageDirective('chain-1', 'S3', { nodeId: 'node-S2', content: 'S3 分集梗概（非法复用 S2 节点）' })
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'artifact_node_conflict_S2' })
+		expect(s.sessionUpdates).toBe(0)
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S2')?.data.content).toBe('S2 全剧大纲正文')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+	})
+
+	it('复用后续阶段产物节点或覆盖非 text 节点 ⇒ 写前 fail-closed', async () => {
+		const s = makeState({ stageStatus: { S1: 'done', S2: 'stale', S3: 'done', S4: 'done', S5: 'done', S6: 'done', S7: 'done' } })
+		s.stages.find((x) => x.stageId === 'S2')!.staleFromStage = 'S1'
+		const s2Node = s.stages.find((x) => x.stageId === 'S2')!
+		s2Node.artifactNodeId = 'node-S2'
+		s2Node.artifactHash = 'hash-S2'
+		s.canvas.nodes.push({ id: 'node-S3', type: 'text', position: { x: 0, y: 0 }, data: { content: 'S3 分集梗概正文' } })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		svc.setStageDirective('chain-1', 'S2', { nodeId: 'node-S3', content: 'S2 大纲重跑（非法复用 S3 节点）' })
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'artifact_node_conflict_S3' })
+		expect(s.sessionUpdates).toBe(0)
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S3')?.data.content).toBe('S3 分集梗概正文')
+
+		const s2 = makeState({ stageStatus: doneThrough('S2') })
+		s2.canvas.nodes.push({ id: 'node-S2-new', type: 'image', position: { x: 0, y: 0 }, data: {} })
+		const fake2 = makeFakePrisma(s2)
+		const svc2 = new CreationChainService(fake2.prisma as never)
+		svc2.setStageDirective('chain-1', 'S2', { nodeId: 'node-S2-new', content: 'S2 大纲正文' })
+		expect(await svc2.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'artifact_node_type_mismatch' })
+		expect(s2.sessionUpdates).toBe(0)
+	})
+
+	it('artifactHash 取自 outcome.canvas 真实节点正文（非 directive.trim 自报，Finding 2）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const content = 'S2 全剧大纲正文  '
+		svc.setStageDirective('chain-1', 'S2', { nodeId: 'node-S2-new', content })
+
+		const hashSpy = vi.spyOn(svc, 'computeArtifactHash')
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S2' })
+		const realContent = s.canvas.nodes.find((n) => n.id === 'node-S2-new')?.data.content
+		expect(realContent).toBe(content)
+		// 传入 hash 计算的是画布真实节点原文（含尾部空白），而非 directive.content.trim()
+		expect(hashSpy).toHaveBeenCalledWith(content)
+		expect(hashSpy).not.toHaveBeenCalledWith(content.trim())
+		expect(s.stages.find((x) => x.stageId === 'S2')?.artifactHash).toBe(svc.computeArtifactHash(realContent as string))
+	})
+
+	it('stageDirectives 按 chainId 隔离：两条链指令不串扰（Finding 4 / controller 裁决）', async () => {
+		const s1 = makeState({ stageStatus: doneThrough('S2') })
+		const s2 = makeState({ stageStatus: doneThrough('S2') })
+		s2.chain.id = 'chain-2'
+		s2.chain.sessionId = 'session-2'
+		s2.stages.forEach((row) => { row.chainId = 'chain-2' })
+		const prisma = makeRoutedPrisma([s1, s2])
+		const svc = new CreationChainService(prisma as never)
+
+		svc.setStageDirective('chain-1', 'S2', { nodeId: 'chain1-node-S2', content: '链一 S2 大纲' })
+		svc.setStageDirective('chain-2', 'S2', { nodeId: 'chain2-node-S2', content: '链二 S2 大纲' })
+		expect(svc.getStageDirective('chain-1', 'S2')?.content).toBe('链一 S2 大纲')
+		expect(svc.getStageDirective('chain-2', 'S2')?.content).toBe('链二 S2 大纲')
+
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S2' })
+		expect(await svc.tick('chain-2')).toMatchObject({ kind: 'dispatch', stageId: 'S2' })
+		expect(s1.canvas.nodes.map((n) => [n.id, n.data.content])).toEqual([['chain1-node-S2', '链一 S2 大纲']])
+		expect(s2.canvas.nodes.map((n) => [n.id, n.data.content])).toEqual([['chain2-node-S2', '链二 S2 大纲']])
+		expect(s1.stages.find((x) => x.stageId === 'S2')?.artifactHash).toBe(svc.computeArtifactHash('链一 S2 大纲'))
+		expect(s2.stages.find((x) => x.stageId === 'S2')?.artifactHash).toBe(svc.computeArtifactHash('链二 S2 大纲'))
+	})
+})
+
 describe('CreationChainRunner (活跃集合纪律)', () => {
 	it('awaiting_user / needs_repair 不摘除，completed / cancelled 才摘除', async () => {
 		const s = makeState({ stageStatus: doneThrough('S4') })
@@ -452,6 +587,9 @@ describe('CreationChainRunner (活跃集合纪律)', () => {
 })
 
 describe('CreationChainController', () => {
+	const owner = { user: { sub: 'owner-1' } }
+	const intruder = { user: { sub: 'intruder-2' } }
+
 	it('GET 无链时按 compilePlan(drama_short) 建链，重复 GET 幂等复用', async () => {
 		const s = makeState()
 		s.stages = []
@@ -466,11 +604,11 @@ describe('CreationChainController', () => {
 		})
 		const svc = new CreationChainService(prisma as never)
 		const ctrl = new CreationChainController(prisma as never, svc)
-		const first = await ctrl.getBySession('session-1')
+		const first = await ctrl.getBySession('session-1', owner)
 		expect(first.planDigest).toBe(chainPlanDigest(plan))
 		expect(s.stages).toHaveLength(CHAIN_STAGE_IDS.length)
 		prisma.creationChain.findFirst = vi.fn(async () => ({ ...s.chain }))
-		const second = await ctrl.getBySession('session-1')
+		const second = await ctrl.getBySession('session-1', owner)
 		expect(second.id).toBe('chain-1')
 		expect(prisma.creationChain.create).toHaveBeenCalledTimes(1)
 	})
@@ -480,10 +618,26 @@ describe('CreationChainController', () => {
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const ctrl = new CreationChainController(prisma as never, svc)
-		const impact = await ctrl.applyChainImpact('chain-1', { fromStage: 'S2' })
+		const impact = await ctrl.applyChainImpact('chain-1', { fromStage: 'S2' }, owner)
 		expect(impact.autoRerunStages).toContain('S3')
 		expect(s.stages.find((x) => x.stageId === 'S3')?.staleFromStage).toBe('S2')
-		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S7' })).rejects.toThrow()
-		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S9' as never })).rejects.toThrow()
+		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S7' }, owner)).rejects.toThrow()
+		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S9' as never }, owner)).rejects.toThrow()
+	})
+
+	it('越权拒绝：GET / POST 均比对 session.userId，非 owner 403、会话不存在 404（Finding 3）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S7') })
+		const { prisma, tx } = makeFakePrisma(s)
+		tx.session.findUnique = vi.fn(async () => ({ id: 'session-1', userId: 'owner-1' }))
+		const svc = new CreationChainService(prisma as never)
+		const ctrl = new CreationChainController(prisma as never, svc)
+
+		await expect(ctrl.getBySession('session-1', intruder)).rejects.toThrow('此画布不属于当前账号')
+		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S2' }, intruder)).rejects.toThrow('此画布不属于当前账号')
+		expect(s.stages.every((x) => x.staleFromStage === null)).toBe(true)
+
+		tx.session.findUnique = vi.fn(async () => null)
+		await expect(ctrl.getBySession('session-1', owner)).rejects.toThrow('会话不存在')
+		await expect(ctrl.applyChainImpact('chain-1', { fromStage: 'S2' }, owner)).rejects.toThrow('会话不存在')
 	})
 })

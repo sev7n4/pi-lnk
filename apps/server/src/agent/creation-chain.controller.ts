@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Inject, Param, Post, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, NotFoundException, Param, Post, Req, UseGuards } from '@nestjs/common'
 import { CHAIN_STAGE_IDS, chainPlanDigest, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
@@ -21,8 +21,12 @@ export class CreationChainController {
 	) {}
 
 	@Get(':sessionId')
-	async getBySession(@Param('sessionId') sessionId: string) {
+	async getBySession(
+		@Param('sessionId') sessionId: string,
+		@Req() req: { user: { sub: string } },
+	) {
 		if (!sessionId) throw new BadRequestException('sessionId required')
+		await this.assertSessionOwner(sessionId, req.user.sub)
 		let chain = await this.prisma.creationChain.findFirst({
 			where: { sessionId },
 			orderBy: { createdAt: 'desc' },
@@ -64,6 +68,7 @@ export class CreationChainController {
 	async applyChainImpact(
 		@Param('chainId') chainId: string,
 		@Body() body: { fromStage?: unknown },
+		@Req() req: { user: { sub: string } },
 	): Promise<ChainImpact> {
 		if (!chainId) throw new BadRequestException('chainId required')
 		const fromStage = body?.fromStage
@@ -72,10 +77,21 @@ export class CreationChainController {
 		}
 		const chain = await this.prisma.creationChain.findUnique({ where: { id: chainId } })
 		if (!chain) throw new BadRequestException('chain not found')
+		await this.assertSessionOwner(chain.sessionId, req.user.sub)
 		if (chain.state === 'completed' || chain.state === 'cancelled') {
 			throw new BadRequestException('chain is terminal')
 		}
 		const plan = this.service.compilePlan(chain.format as 'drama_short' | 'drama_long')
 		return this.service.applyImpact(chainId, plan, fromStage as ChainStageId)
+	}
+
+	/** AuthGuard 只验签：会话归属必须逐端点比对 owner，防越权读写他人链路。 */
+	private async assertSessionOwner(sessionId: string, userId: string): Promise<void> {
+		const session = await this.prisma.session.findUnique({
+			where: { id: sessionId },
+			select: { userId: true },
+		})
+		if (!session) throw new NotFoundException('会话不存在')
+		if (session.userId !== userId) throw new ForbiddenException('此画布不属于当前账号')
 	}
 }

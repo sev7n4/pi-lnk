@@ -8,6 +8,7 @@ import {
 	decideChainStep,
 	validateChainPlan,
 	type CanvasAction,
+	type CanvasData,
 	type ChainExecutionFacts,
 	type ChainFormat,
 	type ChainImpact,
@@ -47,6 +48,20 @@ class ChainCanvasWriteError extends Error {
 	}
 }
 
+/** S4 冻结投影失败（唯一 producer 未落 Story.contentHash）⇒ 事务回滚并 needs_repair。 */
+class ChainFreezeProjectionError extends Error {
+	constructor() {
+		super('script_freeze_projection_failed')
+	}
+}
+
+/** 写前指令/产物锚点守卫失败（如 S3 复用 S2 节点）⇒ 零画布写入并 needs_repair。 */
+class ChainDirectiveError extends Error {
+	constructor(readonly reason: string) {
+		super(reason)
+	}
+}
+
 /**
  * 七步链服务端 IO 层（spec §5.1 分层不变量）：
  * - 判定全下沉 shared（`validateChainPlan` / `chainImpact` / `decideChainStep`），本服务只做事实组装与合规 op 转换；
@@ -56,13 +71,29 @@ class ChainCanvasWriteError extends Error {
  */
 @Injectable()
 export class CreationChainService {
-	stageDirectives: Partial<Record<ChainStageId, ChainStageDirective>> = {}
+	/** 阶段执行器产出按 chainId 隔离，杜绝多链串扰（HTTP 注入端点 P1/P2 再接）。 */
+	private readonly stageDirectives = new Map<string, Partial<Record<ChainStageId, ChainStageDirective>>>()
 
 	constructor(
 		@Inject(PrismaService) private readonly prisma: PrismaService,
 		@Optional() private readonly paid: ChainPaidActions = {},
 		@Optional() private readonly scriptFreezeProjection?: ScriptFreezeProjectionService,
 	) {}
+
+	/** 显式指令注入口：仅由真实阶段执行器（drama-* skill）经本方法写入，服务不生成业务正文。 */
+	setStageDirective(chainId: string, stageId: ChainStageId, directive: ChainStageDirective): void {
+		if (!chainId) return
+		let byStage = this.stageDirectives.get(chainId)
+		if (!byStage) {
+			byStage = {}
+			this.stageDirectives.set(chainId, byStage)
+		}
+		byStage[stageId] = directive
+	}
+
+	getStageDirective(chainId: string, stageId: ChainStageId): ChainStageDirective | undefined {
+		return this.stageDirectives.get(chainId)?.[stageId]
+	}
 
 	compilePlan(format: ChainFormat): ChainPlan {
 		const plan: ChainPlan = {
@@ -192,8 +223,8 @@ export class CreationChainService {
 		decision: Extract<ReturnType<typeof decideChainStep>, { kind: 'dispatch' | 'autoRerun' }>,
 	): Promise<ReturnType<typeof decideChainStep>> {
 		const stageId = decision.stageId
-		const directive = this.stageDirectives[stageId]
-		if (!directive || !directive.content.trim()) {
+		const directive = this.stageDirectives.get(chainId)?.[stageId]
+		if (!directive || !directive.nodeId?.trim() || !directive.content.trim()) {
 			return this.markRepair(chainId, stageId, 'missing_stage_directive')
 		}
 		// S4 冻结唯一 producer 守卫：未冻结不得写定稿正文（AC-3 / AC-11）。
@@ -218,6 +249,20 @@ export class CreationChainService {
 					$transaction: (fn: (client: Prisma.TransactionClient) => Promise<unknown>) => fn(tx),
 				} as unknown as Pick<PrismaService, '$transaction'>
 				const outcome = await transactGovernedCanvasOps(scoped, sessionId, (canvas) => {
+					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何已完成阶段的产物节点；
+					// S3 必须存在独立 S2 锚点且绝不与 S2 同节点（否则先覆盖 S2 正文）。
+					const s2 = facts.stages.find((s) => s.stageId === 'S2')
+					if (stageId === 'S3' && !s2?.artifactNodeId) {
+						throw new ChainDirectiveError('missing_s2_artifact_anchor')
+					}
+					const conflict = facts.stages.find((s) =>
+						s.stageId !== stageId && s.artifactNodeId === directive.nodeId)
+					if (conflict) {
+						throw new ChainDirectiveError(`artifact_node_conflict_${conflict.stageId}`)
+					}
+					if (canvas.nodes.some((n) => n.id === directive.nodeId && n.type !== 'text')) {
+						throw new ChainDirectiveError('artifact_node_type_mismatch')
+					}
 					const exists = canvas.nodes.some((n) => n.id === directive.nodeId)
 					const ops: CanvasAction[] = [{
 						type: exists ? 'update_node' : 'add_node',
@@ -226,10 +271,19 @@ export class CreationChainService {
 					return { ops }
 				}, { onStaged: 'skip' })
 				if (outcome.outcome !== 'applied') throw new ChainCanvasWriteError(outcome.outcome)
-				if (stageId === plan.gates.hardFreeze && this.scriptFreezeProjection) {
-					await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, outcome.canvas, [directive.nodeId])
+				// hash 只从落库后的真实画布节点正文计算，禁 directive 自报（acceptor 守卫可能拒绝合并）。
+				const content = this.canvasNodeContent(outcome.canvas, directive.nodeId)
+				if (content === undefined || content.trim() !== directive.content.trim()) {
+					throw new ChainDirectiveError('canvas_artifact_mismatch')
 				}
-				const artifactHash = this.computeArtifactHash(directive.content)
+				if (stageId === plan.gates.hardFreeze) {
+					if (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()
+					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, outcome.canvas, [directive.nodeId])
+					// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，
+					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
+					if (!frozen) throw new ChainFreezeProjectionError()
+				}
+				const artifactHash = this.computeArtifactHash(content)
 				await tx.creationChainStage.upsert({
 					where: { chainId_stageId: { chainId, stageId } },
 					create: {
@@ -258,10 +312,18 @@ export class CreationChainService {
 				})
 			})
 		} catch (err) {
-			const reason = err instanceof ChainCanvasWriteError ? `canvas_${err.outcome}` : 'stage_execution_failed'
+			const reason = err instanceof ChainCanvasWriteError ? `canvas_${err.outcome}`
+				: err instanceof ChainFreezeProjectionError ? 'script_freeze_projection_failed'
+				: err instanceof ChainDirectiveError ? err.reason
+				: 'stage_execution_failed'
 			return this.markRepair(chainId, stageId, reason)
 		}
 		return decision
+	}
+
+	private canvasNodeContent(canvas: CanvasData, nodeId: string): string | undefined {
+		const raw = canvas.nodes.find((n) => n.id === nodeId)?.data?.content
+		return typeof raw === 'string' ? raw : undefined
 	}
 
 	private async runInTransaction<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
