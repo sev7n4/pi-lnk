@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { CHAIN_REENTRY_PRECONDITIONS } from '@lnkpi/shared'
 import { useCapabilities } from '@/composables/useCapabilities'
 import {
   creationChainApi,
@@ -163,7 +164,12 @@ async function confirmImpact() {
   impactBusy.value = true
   impactError.value = null
   try {
-    const evidence = chainView.value?.state === 'awaiting_user' ? 'impact_confirm' : undefined
+    // 重入证据键 = **前置条件名**（D-R1），不是动作 kind；取值来自 shared 闭集。
+    // `awaiting_user` 与 `needs_repair` 两种状态都带证据（needs_repair 必须有重入路径）。
+    const state = chainView.value?.state
+    const evidence = state === 'awaiting_user' || state === 'needs_repair'
+      ? CHAIN_REENTRY_PRECONDITIONS[0]
+      : undefined
     await creationChainApi.confirmImpact(resolvedChainId.value, impactFromStage.value, evidence)
     impactPreview.value = null
     impactFromStage.value = null
@@ -367,19 +373,6 @@ watch(() => props.sessionId, () => {
   border: 1px solid var(--lnk-border-subtle);
   border-radius: var(--lnk-radius-md);
   background: var(--lnk-surface-base);
-}
-
-/* P0 未开放阶段用 muted 语义色与 sunken 面表达「后续」，不引入裸 opacity 数字；
-   置于 .is-current 之前，避免当前阶段落在 S5–S7 时被后续态盖掉高亮 */
-.creation-chain-strip__step.is-future {
-  background: var(--lnk-surface-sunken);
-  color: var(--lnk-text-muted);
-}
-
-.creation-chain-strip__step.is-future .creation-chain-strip__stage-id,
-.creation-chain-strip__step.is-future .creation-chain-strip__label,
-.creation-chain-strip__step.is-future .creation-chain-strip__status {
-  color: var(--lnk-text-muted);
 }
 
 .creation-chain-strip__step.is-current {

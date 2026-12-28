@@ -85,7 +85,7 @@ describe('有界自动重跑与付费隔离（AC-7 / AC-12 双向判据）', () 
 		injectS7(svc)
 
 		for (let round = 0; round < CHAIN_AUTO_RERUN_MAX; round++) {
-			const evidence = s.chain.state === 'awaiting_user' ? 'impact_confirm' : undefined
+			const evidence = s.chain.state === 'awaiting_user' ? 'impact_reconfirmed' : undefined
 			await svc.applyImpact('chain-1', plan, 'S4', { evidence })
 			expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S5' })
 			expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S6' })
@@ -97,7 +97,7 @@ describe('有界自动重跑与付费隔离（AC-7 / AC-12 双向判据）', () 
 
 		// 第 4 次修改上游 ⇒ 达上界、转 needs_repair，连续 tick 零后续自动派发
 		const updatesBefore = s.sessionUpdates
-		await svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_confirm' })
+		await svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_reconfirmed' })
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'auto_rerun_limit_reached' })
 		for (let i = 0; i < 3; i++) expect(await svc.tick('chain-1')).toMatchObject({ kind: 'noop' })
 		expect(s.sessionUpdates).toBe(updatesBefore)
@@ -141,5 +141,59 @@ describe('有界自动重跑与付费隔离（AC-7 / AC-12 双向判据）', () 
 		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
 		expect(facts.state).toBe('awaiting_user')
 		expect(decideChainStep(plan, facts, chainPlanDigest(plan))).toMatchObject({ kind: 'noop' })
+	})
+})
+
+describe('F5 · needs_repair 修复重入（D-R1：证据键 = 前置条件名）', () => {
+	/** 造一条「S5 自愈计数已到上界」的链路事实。 */
+	function makeLimitReachedState() {
+		const s = makeState('S1')
+		for (const row of s.stages) {
+			row.status = 'done'
+			row.artifactNodeId = `node-${row.stageId}`
+			row.artifactHash = `hash-${row.stageId}`
+			row.confirmed = true
+		}
+		s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount = CHAIN_AUTO_RERUN_MAX
+		s.canvas.nodes.push({ id: 'asset-s01', type: 'image', position: { x: 0, y: 0 }, data: { shotId: 'S01' } })
+		s.canvas.nodes.push({ id: 'node-S6', type: 'text', position: { x: 0, y: 0 }, data: { deliveryPlan: DELIVERY_PLAN } })
+		return s
+	}
+
+	it('needs_repair + 合法证据键 ⇒ 重入成功、autoRerunCount 归零、下一 tick 真的能再次 autoRerun S5', async () => {
+		const s = makeLimitReachedState()
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick: vi.fn() } as never)
+		injectS5S6(svc)
+
+		// 上界 ⇒ needs_repair（无证据不得重置；旧动作 kind 证据键也不再被接受）
+		await svc.applyImpact('chain-1', plan, 'S4')
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'auto_rerun_limit_reached' })
+		expect(s.chain.state).toBe('needs_repair')
+		await expect(svc.applyImpact('chain-1', plan, 'S4')).rejects.toThrow('chain_state_needs_repair_requires_evidence')
+		await expect(svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_confirm' }))
+			.rejects.toThrow('chain_reentry_evidence_invalid')
+
+		// 合法前置条件名证据 ⇒ 重入 ⇒ 计数窗口重置 ⇒ 下一 tick 真的能再自动重跑（不是立刻又撞上界）
+		await svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_reconfirmed' })
+		expect(s.chain.state).toBe('running')
+		expect(s.stages.find((x) => x.stageId === 'S5')!.status).toBe('stale')
+		expect(s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount).toBe(0)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S5' })
+		expect(s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount).toBe(1)
+	})
+
+	it('awaiting_user 的常规影响面确认**不重置**自愈计数（上界仍可达）', async () => {
+		const s = makeLimitReachedState()
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick: vi.fn() } as never)
+		injectS5S6(svc)
+		await svc.applyImpact('chain-1', plan, 'S4')
+		await svc.tick('chain-1')
+		expect(s.chain.state).toBe('needs_repair')
+		// 制造 awaiting_user 态：S5 stale 达到上界时决策是 repair；这里直接改链态模拟交回态
+		s.chain.state = 'awaiting_user'
+		await svc.applyImpact('chain-1', plan, 'S4', { evidence: 'impact_reconfirmed' })
+		expect(s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount).toBe(CHAIN_AUTO_RERUN_MAX)
 	})
 })

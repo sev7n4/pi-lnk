@@ -45,6 +45,12 @@ export const DELIVERY_PLAN: DeliveryPlan = {
 
 export const DEGRADE_RECEIPT = '逐镜素材 + timeline 草稿 + 说明单；渲染开关未启用，未出片。'
 export const QC_REPORT = '审片报告：逐镜素材与镜头表一致；渲染开关未启用，未出片。'
+/** 说明单缺「未出片」正向标记（禁词也没命中 ⇒ 只有正向断言能抓住）。 */
+export const RECEIPT_WITHOUT_NO_FILM = '逐镜素材 + timeline 草稿 + 说明单。'
+/** 说明单声称已出片（禁词命中）。 */
+export const RECEIPT_CLAIMED_FILM = '逐镜素材 + timeline 草稿 + 说明单；已出片。'
+/** markdown 加粗变体：`**未出片**` 仍算命中无片标记。 */
+export const RECEIPT_MARKDOWN_NO_FILM = '逐镜素材 + timeline 草稿 + 说明单；渲染开关未启用，**未出片**。'
 
 export interface FakeState {
 	chain: Record<string, any>
@@ -201,12 +207,189 @@ describe('CreationChainService P2 (S7 降级交付与审片报告)', () => {
 		const facts = await new CreationChainService(prisma as never).readFacts('chain-1', plan, chainPlanDigest(plan))
 		expect(decideChainStep(plan, facts, chainPlanDigest(plan))).toMatchObject({ kind: 'handoff', stageId: 'S7' })
 		const tick = vi.fn(async () => ({ ok: true, decision: { kind: 'noop' } }))
-		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never)
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
 		await svc.tick('chain-1')
 		expect(s.chain.state).toBe('awaiting_user')
 		await svc.confirmHardStage('chain-1', plan, 'S7')
 		expect(s.chain.state).toBe('running')
 		injectS7(svc)
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+	})
+})
+
+describe('F1 · S7 交付执行必须 fail-closed（返回值必须被检查）', () => {
+	it('start 返回 ok:false ⇒ repair delivery_execution_start_failed、tick 零调用、S7 不是 done', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: false, reason: 'missing_delivery_plan' }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'delivery_execution_start_failed' })
+		expect(tick).not.toHaveBeenCalled()
+		expect(s.chain.state).toBe('needs_repair')
+		// ⭐ 核心缺陷形态：「S7 标 done 但交付从未执行」必须不可达。
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+	})
+
+	it('tick 返回 ok:false ⇒ repair delivery_execution_tick_failed、S7 不是 done', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: false, error: 'plan_changed' }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'delivery_execution_tick_failed' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+	})
+
+	it('未注入 runner/execution ⇒ repair delivery_execution_unavailable，绝不 dispatch、零画布写入', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'delivery_execution_unavailable' })
+		expect(decision.kind).not.toBe('dispatch')
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S7')).toBeUndefined()
+	})
+})
+
+describe('F2 / F3 / F4 · S7 锚点指纹、降级诚实性与审片报告', () => {
+	it('F2：说明单缺「未出片」正向标记 ⇒ repair degrade_honesty_violation（禁词兜底抓不到）', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, RECEIPT_WITHOUT_NO_FILM)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'degrade_honesty_violation' })
+		expect(tick).not.toHaveBeenCalled()
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+	})
+
+	it('F2：markdown 加粗的「**未出片**」仍算命中 ⇒ 正常 dispatch（容错不许误伤）', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, RECEIPT_MARKDOWN_NO_FILM)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+	})
+
+	it('F3：S6 阶段行 artifactHash 是旧指纹 ⇒ repair delivery_plan_anchor_drift 且 runner.tick 零调用', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		// 画布节点上是新计划，S6 阶段行仍记着旧指纹 ⇒ 锚点漂移
+		s.stages.find((x) => x.stageId === 'S6')!.artifactHash = 'stale-fingerprint'
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'delivery_plan_anchor_drift' })
+		expect(tick).not.toHaveBeenCalled()
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+	})
+
+	it('F4：只给 1 个产物（说明单）⇒ repair missing_review_report', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		svc.setStageDirective('chain-1', 'S7', { nodes: [{ nodeId: 'node-S7', content: DEGRADE_RECEIPT }] })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'missing_review_report' })
+		expect(tick).not.toHaveBeenCalled()
+		expect(s.stages.find((x) => x.stageId === 'S7')!.status).not.toBe('done')
+	})
+
+	it('F4：给 2 个产物但都没有审片标记 ⇒ repair missing_review_report', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		svc.setStageDirective('chain-1', 'S7', {
+			nodes: [
+				{ nodeId: 'node-S7', content: DEGRADE_RECEIPT },
+				{ nodeId: 'node-qc', content: '说明单补充：逐镜素材齐备，未出片。' },
+			],
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'missing_review_report' })
+		expect(tick).not.toHaveBeenCalled()
+	})
+
+	it('F4：正常 2 产物（说明单 + 审片报告）⇒ dispatch 且 artifactNodeIds = 两个节点 id', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S7' })
+		expect(s.stages.find((x) => x.stageId === 'S7')!.artifactNodeIds).toBe(JSON.stringify(['node-S7', 'node-qc']))
+	})
+})
+
+describe('F7 / F9 · 审片报告半边禁词与付费调用时序', () => {
+	it('F7：禁词出现在审片报告里（说明单干净）⇒ repair degrade_honesty_violation 且零落库', async () => {
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, {}, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, DEGRADE_RECEIPT, '审片报告：逐镜素材与镜头表一致；已出片。')
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'degrade_honesty_violation' })
+		expect(tick).not.toHaveBeenCalled()
+		// 零落库：画布不得出现 S7 产物节点
+		expect(s.canvas.nodes.find((n) => n.id === 'node-S7')).toBeUndefined()
+		expect(s.canvas.nodes.find((n) => n.id === 'node-qc')).toBeUndefined()
+	})
+
+	it('F9：渲染关 + 说明单声称「已出片」⇒ repair 且 paid.runGenerate 零调用（付费在全部校验之后）', async () => {
+		const runSpy = vi.fn()
+		const s = makeState('S7')
+		withS6Plan(s)
+		const prisma = makePrisma(s)
+		const tick = vi.fn(async () => ({ ok: true }))
+		const start = vi.fn(async () => ({ ok: true }))
+		const svc = new CreationChainService(prisma as never, { runGenerate: runSpy }, undefined, { tick } as never, { start } as never)
+		await svc.confirmHardStage('chain-1', plan, 'S7')
+		injectS7(svc, RECEIPT_CLAIMED_FILM)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'degrade_honesty_violation' })
+		expect(runSpy).not.toHaveBeenCalled()
 	})
 })

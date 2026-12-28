@@ -19,6 +19,7 @@ import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEGRADE_DELIVERABLE_ELEMENTS } from '../packages/shared/src/degradeDeliveryContract'
 
 const scriptPath = fileURLToPath(import.meta.url)
 const root = resolve(dirname(scriptPath), '..')
@@ -39,6 +40,9 @@ const FORBIDDEN = [
 	'平台无该能力',
 	'不在平台能力面',
 ] as const
+
+/** 插入型变异用的加粗变体（禁词在正文里本来就不存在 ⇒ 只能「注入」不能「替换」）。 */
+const FORBIDDEN_BOLD_VARIANT = '平台**无成片剪辑。'
 
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
 	process.on(sig, () => process.exit(130))
@@ -62,10 +66,14 @@ function checkOne(skill: (typeof SKILLS)[number], rawText: string): string[] {
 	}
 	expect(`version 必须为 "${skill.version}"`, new RegExp(`^version:\\s*"${skill.version.replace(/\./g, '\\.')}"\\s*$`, 'm'))
 	expect('缺少渲染开关口径 `VIDEO_TIMELINE_RENDER_ENABLED`', mdPattern('VIDEO_TIMELINE_RENDER_ENABLED'))
-	expect('缺少降级交付三要素「timeline 草稿」', mdPattern('timeline 草稿'))
+	// 三要素口径来自 shared 单一来源（禁两处各写一份字面量）。
+	for (const element of DEGRADE_DELIVERABLE_ELEMENTS) {
+		expect(`缺少降级交付三要素「${element}」`, mdPattern(element))
+	}
 	expect('缺少诚实性硬句「不得声称已出片」', mdPattern('不得声称已出片'))
 	for (const bad of FORBIDDEN) {
-		if (text.includes(bad)) missing.push(`${skill.name}: 旧冲突句「${bad}」必须删除（与 video-timeline-editing 实际能力矛盾）`)
+		// markdown 容错：写成 `平台**无成片剪辑` 时字面匹配查不到 ⇒ 假绿。
+		if (mdPattern(bad).test(text)) missing.push(`${skill.name}: 旧冲突句「${bad}」必须删除（与 video-timeline-editing 实际能力矛盾）`)
 	}
 	return missing
 }
@@ -150,6 +158,23 @@ for (const skill of SKILLS) {
 			process.exit(1)
 		}
 	}
+	// ⭐ 插入型变异：禁词在正文里**本来就不存在** ⇒ 替换型变异恒无效（判据假绿）。
+	// 必须**注入**一行加粗变体 ⇒ 门禁必须转红，且转红原因指向「旧冲突句」那条不变量。
+	if (!mdPattern(FORBIDDEN[0]!).test(FORBIDDEN_BOLD_VARIANT)) {
+		console.error('变异自检失败：加粗变体未被 mdPattern 覆盖（判据本身失效）')
+		process.exit(1)
+	}
+	const injected = `${FORBIDDEN_BOLD_VARIANT}\n${original}`
+	const injectedErrors = checkAll({ ...texts, [skill.path]: injected })
+	if (injectedErrors.length === 0) {
+		console.error(`变异自检失败：${skill.name} 注入「${FORBIDDEN_BOLD_VARIANT}」后门禁仍绿（判据假绿）`)
+		process.exit(1)
+	}
+	if (!injectedErrors.some((e) => e.includes('旧冲突句'))) {
+		console.error(`变异自检失败：${skill.name} 注入禁词后门禁虽转红，但原因未指向「旧冲突句」不变量`)
+		console.error(injectedErrors.join('\n'))
+		process.exit(1)
+	}
 }
 
 // 真·子进程变异自检：注入变异文件 ⇒ 子调用 exit 1，绝不改写磁盘 SKILL.md
@@ -160,29 +185,37 @@ if (mutatedQc === originalQc) {
 	console.error('变异自检失败：drama-qc-review 找不到关键句「不得声称已出片」')
 	process.exit(1)
 }
+/** 子进程变异用例：注入文本 + 期望命中的不变量关键词。 */
+const subprocessMutations: Array<{ label: string; text: string; expect: string }> = [
+	{ label: '替换「不得声称已出片」', text: mutatedQc, expect: '不得声称已出片' },
+	// ⭐ 插入型变体：禁词在正文里本来就不存在 ⇒ 只能注入（markdown 加粗变体）。
+	{ label: '注入加粗旧冲突句', text: `${FORBIDDEN_BOLD_VARIANT}\n${originalQc}`, expect: '旧冲突句' },
+]
 try {
-	writeFileSync(mutatedPath, mutatedQc)
-	const res = spawnSync('npx', ['tsx', scriptPath], {
-		cwd: root,
-		env: {
-			...process.env,
-			[SELFTEST_ENV]: '1',
-			[SELFTEST_TEXT_ENV]: mutatedPath,
-			[SELFTEST_TARGET_ENV]: 'skills/drama-qc-review/SKILL.md',
-		},
-		encoding: 'utf8',
-	})
-	if (res.status !== 1) {
-		console.error(`变异自检失败：子调用退出码为 ${res.status ?? 'null'}（期望 1）`)
-		console.error(res.stdout ?? '')
-		console.error(res.stderr ?? '')
-		process.exit(1)
-	}
-	// 转红原因必须命中被破坏的那条不变量，否则是「因别的原因红」= 假绿
-	if (!(res.stderr ?? '').includes('不得声称已出片')) {
-		console.error('变异自检失败：子调用虽 exit 1，但报错未指向被破坏的不变量（不得声称已出片）')
-		console.error(res.stderr ?? '')
-		process.exit(1)
+	for (const mutation of subprocessMutations) {
+		writeFileSync(mutatedPath, mutation.text)
+		const res = spawnSync('npx', ['tsx', scriptPath], {
+			cwd: root,
+			env: {
+				...process.env,
+				[SELFTEST_ENV]: '1',
+				[SELFTEST_TEXT_ENV]: mutatedPath,
+				[SELFTEST_TARGET_ENV]: 'skills/drama-qc-review/SKILL.md',
+			},
+			encoding: 'utf8',
+		})
+		if (res.status !== 1) {
+			console.error(`变异自检失败（${mutation.label}）：子调用退出码为 ${res.status ?? 'null'}（期望 1）`)
+			console.error(res.stdout ?? '')
+			console.error(res.stderr ?? '')
+			process.exit(1)
+		}
+		// 转红原因必须命中被破坏的那条不变量，否则是「因别的原因红」= 假绿
+		if (!(res.stderr ?? '').includes(mutation.expect)) {
+			console.error(`变异自检失败（${mutation.label}）：子调用虽 exit 1，但报错未指向被破坏的不变量（${mutation.expect}）`)
+			console.error(res.stderr ?? '')
+			process.exit(1)
+		}
 	}
 } finally {
 	try {

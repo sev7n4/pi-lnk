@@ -696,7 +696,16 @@ describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_u
 			stagedActions: s.stagedActions,
 		}))
 		const projection = new ScriptFreezeProjectionService(prisma as never)
-		const svc = new CreationChainService(prisma as never, { runGenerate: runSpy }, projection)
+		// S7 交付执行是 fail-closed 的硬依赖（缺执行器 ⇒ needs_repair）⇒ 夹具必须注入交付执行替身。
+		const deliveryRunner = { tick: vi.fn(async () => ({ ok: true, decision: { kind: 'noop' } })) }
+		const deliveryExecution = { start: vi.fn(async () => ({ ok: true })) }
+		const svc = new CreationChainService(
+			prisma as never,
+			{ runGenerate: runSpy },
+			projection,
+			deliveryRunner as never,
+			deliveryExecution as never,
+		)
 		const runner = new CreationChainRunner(prisma as never, svc)
 		const ctrl = new CreationChainController(prisma as never, svc, runner)
 		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-S4', content: 'EP01 剧本定稿（重冻结）' })

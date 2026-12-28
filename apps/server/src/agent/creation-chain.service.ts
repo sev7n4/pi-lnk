@@ -2,8 +2,11 @@ import { Inject, Injectable, Optional } from '@nestjs/common'
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import {
+	CHAIN_REENTRY_PRECONDITIONS,
 	CHAIN_STAGE_IDS,
 	chainImpact,
+	checkDegradeDelivery,
+	checkDegradeDeliveryProducts,
 	decideChainStep,
 	deliveryPlanDigest,
 	isVideoTimelineRenderEnabled,
@@ -76,6 +79,13 @@ export interface ChainStageDirective {
 export class ChainStateEvidenceError extends Error {
 	constructor(readonly state: string) {
 		super(`chain_state_${state}_requires_evidence`)
+	}
+}
+
+/** 修复重入证据键非法（D-R1：证据键必须是**前置条件名**闭集内的值，不是动作 kind）。 */
+export class ChainReentryEvidenceError extends Error {
+	constructor(readonly evidence: string) {
+		super('chain_reentry_evidence_invalid')
 	}
 }
 
@@ -254,7 +264,9 @@ export class CreationChainService {
 	/**
 	 * 用户确认影响面后把受影响阶段标 stale（含真实受影响节点清单）。
 	 * ⚠️ 计数裁决：本方法**不**递增 `autoRerunCount`；仅在 tick 实际派发 autoRerun 时事务级递增。
-	 * ⚠️ 状态纪律（Minor 15）：非 `running` 态拒绝无证据重置；仅 `awaiting_user` 可凭显式证据键恢复。
+	 * ⚠️ 状态纪律：非 `running` 态拒绝无证据重置；`awaiting_user` / `needs_repair` 凭**合法前置条件名**
+	 *   （`CHAIN_REENTRY_PRECONDITIONS` 闭集）恢复；`needs_repair` 重入时**重置自愈计数窗口**
+	 *   （否则重入后立刻又撞 `auto_rerun_limit_reached` ⇒ 用户点了没反应）。
 	 */
 	async applyImpact(
 		chainId: string,
@@ -263,8 +275,15 @@ export class CreationChainService {
 		opts?: { evidence?: string },
 	): Promise<ChainImpact> {
 		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		const reentry = chain?.state === 'needs_repair'
 		if (chain?.state && chain.state !== 'running') {
-			if (chain.state !== 'awaiting_user' || !opts?.evidence?.trim()) {
+			if (chain.state === 'awaiting_user' || chain.state === 'needs_repair') {
+				const evidence = opts?.evidence?.trim()
+				if (!evidence) throw new ChainStateEvidenceError(chain.state)
+				if (!(CHAIN_REENTRY_PRECONDITIONS as readonly string[]).includes(evidence)) {
+					throw new ChainReentryEvidenceError(evidence)
+				}
+			} else {
 				throw new ChainStateEvidenceError(chain.state)
 			}
 		}
@@ -276,7 +295,15 @@ export class CreationChainService {
 				if (!row) continue
 				await tx.creationChainStage.update({
 					where: { id: row.id },
-					data: { status: 'stale', staleFromStage: fromStage, confirmed: false, detail: null },
+					data: {
+						status: 'stale',
+						staleFromStage: fromStage,
+						confirmed: false,
+						detail: null,
+						// 重入（needs_repair）⇒ 自愈计数窗口重置（A2-3：用户主动选择 ⇒ 计数重置）。
+						// `awaiting_user` 的常规影响面确认**不重置**（否则自动重跑上界永远达不到）。
+						...(reentry ? { autoRerunCount: 0 } : {}),
+					},
 				})
 			}
 			await tx.creationChain.update({
@@ -376,10 +403,10 @@ export class CreationChainService {
 				return { kind: 'handoff', stageId, reason: 'script_freeze_required' }
 			}
 		}
-		// 付费隔离：仅 S7 经确认后的 dispatch 可透传付费执行器；autoRerun 与 S5 永不调用 run_*。
-		if (decision.kind === 'dispatch' && stageId === plan.gates.hardExecute && this.paid.runGenerate) {
-			await this.paid.runGenerate({ chainId, stageId })
-		}
+		// S7 交付执行前置条件（fail-closed）：缺执行器 ⇒ 绝不静默跳过交付执行。
+		// 判定放在**画布事务内**（S7 锚点/诚实性校验之后）⇒ 缺依赖时零画布写入、阶段不可能被标 done；
+		// 放在锚点校验之后 ⇒ 「锚点缺失」仍是更强的失败信号（回归红线：missing_delivery_plan_anchor）。
+		const isS7Dispatch = stageId === plan.gates.hardExecute && decision.kind === 'dispatch'
 
 		try {
 			await this.runInTransaction(async (tx) => {
@@ -469,13 +496,21 @@ export class CreationChainService {
 						const checked = validateDeliveryPlan(persisted)
 						if (!checked.ok) throw new ChainDirectiveError('missing_delivery_plan_anchor')
 						s7Plan = checked.plan
-						if (!isVideoTimelineRenderEnabled()) {
-							const receipt = targets[0]?.content ?? ''
-							const forbidden = ['已出片', '已合成', '成片已导出', '已渲染成片']
-							if (!['逐镜素材', 'timeline 草稿', '说明单'].every((k) => receipt.includes(k))
-								|| targets.some((t) => forbidden.some((k) => t.content.includes(k)))) {
-								throw new ChainDirectiveError('degrade_honesty_violation')
-							}
+						// S6 锚点指纹比对（spec §5.2「指纹不匹配一律 needs_repair」）：
+						// 画布上被改过的 S6 计划不得流入 S7。
+						if (!s6) throw new ChainDirectiveError('missing_delivery_plan_anchor')
+						if (s6.artifactHash !== deliveryPlanDigest(checked.plan)) {
+							throw new ChainDirectiveError('delivery_plan_anchor_drift')
+						}
+						// 产物结构核验（≥2 产物 + 说明单 + 审片报告）与诚实性核验共用 shared 单一口径。
+						const contents = targets.map((t) => t.content)
+						const verdict = isVideoTimelineRenderEnabled()
+							? checkDegradeDeliveryProducts(contents)
+							: checkDegradeDelivery(contents)
+						if (!verdict.ok) throw new ChainDirectiveError(verdict.reason)
+						// 缺交付执行器 ⇒ fail-closed（绝不「标 done 但交付从未执行」）。
+						if (isS7Dispatch && (!this.deliveryRunner || !this.deliveryExecution)) {
+							throw new ChainDirectiveError('delivery_execution_unavailable')
 						}
 					}
 					// 写前锚点守卫（AC-2 / AC-1）：禁止复用任何其他阶段的产物节点（含多节点全集）；
@@ -603,19 +638,46 @@ export class CreationChainService {
 		}
 		// S7 经硬门②确认后的 dispatch 才复用既有 DeliveryExecution 4 步 tick；
 		// autoRerun 永不可达 S7（CHAIN_AUTO_RERUN_ELIGIBLE 不含 S7）。
-		if (stageId === plan.gates.hardExecute && decision.kind === 'dispatch' && this.deliveryRunner) {
+		// ⚠️ fail-closed：`start` / `tick` 都是「返 {ok:false} 而不抛异常」的契约，
+		//    返回值必须被检查；否则「交付从未执行」也会把 S7 标 done。
+		if (isS7Dispatch) {
+			const runner = this.deliveryRunner!
+			const execution = this.deliveryExecution!
+			let session: { userId?: string | null } | null | undefined
 			try {
-				const session = await this.prisma.session?.findUnique?.({
+				session = await this.prisma.session?.findUnique?.({
 					where: { id: sessionId },
 					select: { userId: true },
 				})
-				const userId = session?.userId
-				if (!userId) throw new Error('session_owner_missing')
-				const nodeId = targets[0]!.nodeId
-				await this.deliveryExecution?.start({ sessionId, userId, nodeId })
-				await this.deliveryRunner.tick({ sessionId, userId, nodeId })
 			} catch {
-				return this.markRepair(chainId, stageId, 'delivery_execution_failed')
+				return this.markRepairAfterDeliveryFailure(chainId, stageId, 'delivery_execution_start_failed')
+			}
+			const userId = session?.userId
+			if (!userId) return this.markRepairAfterDeliveryFailure(chainId, stageId, 'delivery_execution_start_failed')
+			const nodeId = targets[0]!.nodeId
+			let started: { ok?: boolean } | undefined
+			try {
+				started = await execution.start({ sessionId, userId, nodeId })
+			} catch {
+				// start 抛 ForbiddenException / NotFoundException 等 ⇒ 归入 start 失败。
+				return this.markRepairAfterDeliveryFailure(chainId, stageId, 'delivery_execution_start_failed')
+			}
+			if (!started?.ok) {
+				return this.markRepairAfterDeliveryFailure(chainId, stageId, 'delivery_execution_start_failed')
+			}
+			let ticked: { ok?: boolean } | undefined
+			try {
+				ticked = await runner.tick({ sessionId, userId, nodeId })
+			} catch {
+				return this.markRepairAfterDeliveryFailure(chainId, stageId, 'delivery_execution_tick_failed')
+			}
+			if (!ticked?.ok) {
+				return this.markRepairAfterDeliveryFailure(chainId, stageId, 'delivery_execution_tick_failed')
+			}
+			// 付费隔离：仅 S7 经确认后的 dispatch 可透传付费执行器；autoRerun 与 S5 永不调用 run_*。
+			// ⚠️ 位置纪律：付费调用放在**全部校验与交付执行之后** ⇒ 校验必然失败的 S7 不会先付费。
+			if (this.paid.runGenerate) {
+				await this.paid.runGenerate({ chainId, stageId })
 			}
 		}
 		return decision
@@ -662,5 +724,20 @@ export class CreationChainService {
 		await this.updateChainState(chainId, 'needs_repair', stageId)
 		await this.updateStageDetail(chainId, stageId, reason)
 		return { kind: 'repair' as const, stageId, reason }
+	}
+
+	/**
+	 * S7 交付执行失败（`start` / `tick` 返回 ok=false 或抛异常）专用：
+	 * 画布事务已把 S7 标 `done` ⇒ 必须回落为 `failed`，
+	 * 否则核心缺陷形态「**S7 标 done 但交付从未执行**」依然可达。
+	 * 回落为 `failed`（而非 `pending`）⇒ 绝不自动重试（fail-closed）；
+	 * 用户经 `POST /confirm`（S7）显式确认后才重新派发。
+	 */
+	private async markRepairAfterDeliveryFailure(chainId: string, stageId: ChainStageId, reason: string) {
+		await this.prisma.creationChainStage?.updateMany?.({
+			where: { chainId, stageId },
+			data: { status: 'failed' },
+		})
+		return this.markRepair(chainId, stageId, reason)
 	}
 }

@@ -57,6 +57,11 @@ export interface ChainImpact {
 export const CHAIN_AUTO_RERUN_MAX = 3
 export const CHAIN_AUTO_RERUN_ELIGIBLE: readonly ChainStageId[] = ['S2', 'S3', 'S5', 'S6']
 
+/** 修复重入证据键（D-R1：必须是**前置条件名**，不是动作 kind）。
+ *  'impact_reconfirmed' = 事实态「影响面已重新确认」，对应 POST /api/creation-chains/:id/impact/confirm 的用户显式确认。 */
+export const CHAIN_REENTRY_PRECONDITIONS = ['impact_reconfirmed'] as const
+export type ChainReentryPrecondition = (typeof CHAIN_REENTRY_PRECONDITIONS)[number]
+
 /** §5.2 每阶段唯一输出产物锚点类型（spec §8.1 校验依据）。 */
 const CHAIN_STAGE_OUTPUT_ANCHOR: Record<ChainStageId, ChainArtifactKind> = {
 	S1: 'story_row',
