@@ -22,6 +22,7 @@ import {
 	type ChainExecutionFacts,
 	type ChainFormat,
 	type ChainImpact,
+	type ChainLengthProfile,
 	type ChainPlan,
 	type ChainStageFact,
 	type ChainStageId,
@@ -165,13 +166,17 @@ export class CreationChainService {
 		return this.stageDirectives.get(chainId)?.[stageId]
 	}
 
-	compilePlan(format: ChainFormat): ChainPlan {
+	// ⭐ 返回类型收窄为「必带 length」：服务端新建链的类型面**必须**有篇幅参数
+	//   （`ChainPlan.length` 之所以是可选的，是因为**既有链**落库 `planJson` 里确实没有它 ⇒ 类型面诚实）。
+	//   ⚠️ 返回 `plan`（编译结果）而非 `v.plan`：`validateChainPlan` **只读不改**，两者是同一对象，
+	//   但 `v.plan` 的类型是 `ChainPlan`（length 可选）⇒ 会把收窄类型丢掉。
+	compilePlan(format: ChainFormat): ChainPlan & { length: ChainLengthProfile } {
 		// 阶段契约与篇幅参数**同源于 shared**（禁两处各写一份）：P3-M2 起计划带 `length`
 		// ⇒ drama_long 不再是死分支（AC-1：两个 format 的 stages/gates 逐字段相同，只差篇幅参数）。
 		const plan = compileChainPlan(format)
 		const v = validateChainPlan(plan)
 		if (!v.ok) throw new Error(`invalid chain plan: ${v.errors.join('; ')}`)
-		return v.plan
+		return plan
 	}
 
 	/** 锚点 hash 只从画布真实节点正文计算，禁模型自报。 */

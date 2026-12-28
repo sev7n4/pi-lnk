@@ -64,6 +64,23 @@ P3 是七步链路线图的**最后一个包**，目标三条：
   ③库内计划被篡改 ⇒ `plan_digest_mismatch`（AC-2c）。
 - ⚠️ 兼容性：`validateChainPlan` 对**缺 `length`** 的旧计划保持放行（不破坏已落库的 planJson），但服务端**以落库的 `planJson` 为准**（见 D5）。
 
+- ⭐⭐ **D2b 篇幅参数的类型面真相**（2026-12-28 复核发现 ⇒ 已实现，AC-13）：
+  兼容旧链与「类型面强制」是**一对矛盾**，必须显式拆开，否则只能二选一（要么类型谎报、要么新链可能缺 `length`）：
+
+  | 面 | 做法 | 理由 |
+  |---|---|---|
+  | **类型声明** | `ChainPlan.length?: ChainLengthProfile`（**可选**） | 既有链落库 `planJson` 里**确实没有** `length` ⇒ 写成必填就是**类型谎报** ⇒ 将来消费方写 `plan.length.episodeDurationSec.min` 会在旧链上拿到 `undefined` 而 TS 不拦 ⇒ 运行时崩 |
+  | **新链构造** | `compileChainPlan(format): ChainPlan & { length: ChainLengthProfile }` | 生产侧唯一构造器 ⇒ 新编译出的计划在类型面**必须**带 `length`（收窄不丢） |
+  | **服务端构造** | `CreationChainService.compilePlan` 同样返回收窄类型 | 同上；⚠️ 必须 `return plan`（编译结果）而非 `v.plan`（`validateChainPlan` 的返回类型是 `ChainPlan` ⇒ 会把收窄丢掉；`validateChainPlan` **只读不改**，两者是同一对象） |
+  | **读取** | `resolveChainLength(plan): ChainLengthProfile` = **唯一安全读入口** | 有 `length` ⇒ 原样返回；**无** `length`（旧链）⇒ 回落到 `CHAIN_LENGTH_PROFILES[plan.format]`（同 format 的 skill 散文 SSOT ⇒ 旧链也能拿到正确约束；**禁造数**：不新造常量、不硬编码单一值）；`format` 非法 ⇒ **抛错**（不返回 `undefined`、不瞎猜默认） |
+  | **写入** | ⛔ **绝不**把回落值写回 `plan`；⛔ `validateChainPlan` **不得**补齐 `length` | 回落值一旦落进计划 ⇒ 摘要变化 ⇒ **既有链全部变 `needs_repair`** ⇒ 回落只允许发生在**读取侧** |
+  | **摘要** | `chainPlanDigest` 归一化含 `length`（可选值）⇒ `JSON.stringify` **省略 `undefined`** | 旧链归一化串与旧版（`{format, stages, gates}`）**逐字节一致** ⇒ 不误判 `plan_digest_mismatch` |
+
+  ⛔ **消费方不得直接读 `plan.length`** ⇒ 一律走 `resolveChainLength`。
+  ⭐ **类型层负向判据**：`@ts-expect-error` 挂在 `tsc --noEmit` 上（⛔ **vitest 只转译、不做类型检查** ⇒ 挂在 vitest 上是假判据；CI 里 `packages/shared build` 会跑 tsc ⇒ 判据在 CI 咬得住）。
+  **咬住的方向**：有人把 `ChainPlan.length` 改回必填 ⇒ `@ts-expect-error` 变未使用 ⇒ `tsc` 报 **TS2578** ⇒ CI 红（变异点 M-I 实测：退出码 2 + `TS2578`）。
+
+
 ### D3 入口硬分流的机器判据 = **「该 session 归属某个 Story 项目」**
 
 - 依据上位规格 §5.1「剧情类 = `drama-*` 既有路由描述与 `StoriesPage` 项目入口」⇒ **StoriesPage 项目入口 = `Story` 行**（`stories.service.create` 同时建 Session + Story 并以 `Story.sessionId` 关联）。
@@ -236,6 +253,7 @@ P3 是七步链路线图的**最后一个包**，目标三条：
 | P3-AC-9 | **全链路生产探针**：生产上 S1→S7 走通，S7 降级口径成立 | 生产探针（真实 UI 驱动） |
 | P3-AC-10 | 计划集数取 `Story.episodeCount`（既有列）⇒ **零新字段**；`ChainPlan` 内**不存在** `episodeCount` 字段 | shared 单测（断言 plan 结构无该键）+ schema 零迁移 |
 | P3-AC-11 | 画布发现只认 `type==='text'` 且正文非空 ⇒ 空节点不计数；发现数 ≠ `Story.episodeCount`（>1 时）⇒ `needs_repair` | 单测（真实画布夹具）+ 变异自检 |
+| P3-AC-13 | **篇幅参数的类型面真相**（D2b）：①`ChainPlan.length` 类型**可选**（既有链运行时确实缺 ⇒ 不谎报）⇒ 直接解引用被 TS 拦住（`@ts-expect-error` 负向判据，挂在 `tsc --noEmit`）；②`compileChainPlan` / `compilePlan` 返回**收窄类型** ⇒ 新链类型面必带 `length`；③`resolveChainLength` 是唯一读入口：旧链回落同 format SSOT、非法 format 抛错、**绝不写回**（写回 ⇒ 旧链摘要变化 ⇒ 全部 `needs_repair`） | shared 单测（运行时三态）+ **类型层负向判据**（`tsc` ⇒ TS2578）+ 变异自检（M-H 回落 / M-I 改回必填） |
 | P3-AC-12 | **旧形态分集标题**（`EP01 归来 · 声纹追凶`，中间是集标题）⇒ **不得**被当成 S3 或 S4（生产 29/52 个画布是旧形态；误分类会把「剧本」当「梗概」⇒ S4 冻结锚错）⇒ 必须给可执行的 `stage_artifact_legacy_ep_title` 失败原因 | 单测（生产真实标题夹具）+ 变异自检 |
 
 ## 5. 里程碑（每个里程碑独立可合并、独立取证）

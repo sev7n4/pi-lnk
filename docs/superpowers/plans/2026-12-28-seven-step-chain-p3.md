@@ -184,6 +184,18 @@
     - 插入型：注入一段含**假数字**的散文 ⇒ 必须 exit 1。
 - **C11（禁造数守卫）**：`ChainPlan` 内**不存在** `episodeCount` 键（判据：断言 plan 对象**没有**该键）⇒ 集数只走 `Story.episodeCount`（Task 3）。
 
+- **C11b（篇幅参数的类型面真相 — AC-13 / spec D2b）**：兼容旧链与「类型面强制」是一对矛盾 ⇒ 必须拆开：
+  - `ChainPlan.length` 类型**可选**（既有链落库 `planJson` 里确实没有 ⇒ 写成必填就是类型谎报）；
+  - `compileChainPlan` / `CreationChainService.compilePlan` 返回**收窄类型** `ChainPlan & { length: ChainLengthProfile }`
+    ⇒ 新链类型面必带 `length`；⚠️ service 必须 `return plan`（编译结果）而非 `v.plan`
+    （`validateChainPlan` **只读不改**，两者同一对象；但 `v.plan` 类型是 `ChainPlan` ⇒ 会把收窄丢掉）；
+  - 新增 `resolveChainLength(plan)` = **唯一安全读入口**：有 `length` 原样返回；无则回落
+    `CHAIN_LENGTH_PROFILES[plan.format]`（同 format 的 skill 散文 SSOT ⇒ 禁造数）；`format` 非法 ⇒ **抛错**；
+    ⛔ **只读不写**（绝不把回落值写回 `plan` ⇒ 会改摘要 ⇒ 旧链全部 `needs_repair`；`validateChainPlan` 同理不得补齐）；
+  - ⛔ 消费方不得直接读 `plan.length`。
+  - **类型层负向判据**：`@ts-expect-error` 挂在 `tsc --noEmit` 上（⛔ vitest 不做类型检查 ⇒ 挂 vitest 上是假判据）；
+    **咬住方向**：改回必填 ⇒ `@ts-expect-error` 未使用 ⇒ `tsc` 报 **TS2578** ⇒ CI 红（变异点 M-I）。
+
 - [ ] **Step 1: 写失败测试（AC-1 / AC-2 / AC-11）**
   - `compilePlan('drama_short').stages` 与 `compilePlan('drama_long').stages` **逐字段相等**（`toEqual`）；`gates` 相等；`length` **不相等**；
   - `compilePlan(format).length` 与 `CHAIN_LENGTH_PROFILES[format]` 相等；
