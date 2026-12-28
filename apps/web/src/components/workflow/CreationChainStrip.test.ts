@@ -205,7 +205,37 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
     expect(CONTROLLER).toContain('if (!chain && createRequested)')
     expect(CONTROLLER).toContain('if (!chain) return null')
     expect(COMPONENT).toContain('启动剧情七步链路')
-    expect(COMPONENT).toContain('{ create: true }')
+    // P3-M1：建链请求带闭集篇幅参数（短剧 / 长剧集）
+    expect(COMPONENT).toContain('create: true')
+    expect(COMPONENT).toContain('format: selectedFormat.value')
+    expect(API_CLIENT).toContain('CreationChainFormat')
+  })
+
+  it('P3-M1：建链 format 是闭集参数，非法值服务端 400（reason=invalid_chain_format）', () => {
+    apiGet.mockReset()
+    void creationChainApi.get('sess-2', { create: true, format: 'drama_long' })
+    expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-2?create=true&format=drama_long')
+    expect(CONTROLLER).toContain('invalid_chain_format')
+    expect(CONTROLLER).toContain('session_not_story_project')
+  })
+})
+
+describe('P3-M1 · 入口硬分流（UI 门控 + 篇幅二选一）', () => {
+  it('启动按钮与篇幅选择器都挂在 canStart 门控下（无剧情项目不给入口）', () => {
+    expect(COMPONENT).toContain('canStart')
+    expect(COMPONENT).toContain('hasStoryProject')
+    expect(COMPONENT).toContain('storiesApi.list()')
+    // 门控位置：启动按钮前的 v-if="canStart"（门控的是「启动」入口，不是整条 strip）
+    const startIdx = COMPONENT.indexOf('data-testid="creation-chain-start"')
+    expect(startIdx, '必须找得到启动按钮').toBeGreaterThan(0)
+    expect(COMPONENT.slice(Math.max(0, startIdx - 400), startIdx)).toContain('v-if="canStart"')
+    // 篇幅选择器同样受门控
+    const formatIdx = COMPONENT.indexOf('data-testid="creation-chain-format"')
+    expect(formatIdx, '必须找得到篇幅选择器').toBeGreaterThan(0)
+    expect(COMPONENT.slice(Math.max(0, formatIdx - 400), formatIdx)).toContain('v-if="canStart"')
+    // 篇幅二选一（闭集）
+    expect(COMPONENT).toContain('<option value="drama_short">短剧</option>')
+    expect(COMPONENT).toContain('<option value="drama_long">长剧集</option>')
   })
 })
 

@@ -127,16 +127,31 @@ describe('CreationChainStrip · 真实 DOM 渲染与交互', () => {
   })
 
   it('无链时默认只读 GET 返回 null，零建链；显式点击「启动剧情七步链路」才传 create=true（Important 3）', async () => {
-    apiGet.mockResolvedValueOnce({ data: null })
+    // P3-M1：启动入口只给「归属剧情项目（Story）」的画布 ⇒ 项目列表必须含当前 session 的 Story。
+    // 第一次链路 GET 返回 null（无链），第二次（点击启动）返回已建好的链。
+    let chainCalls = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/stories') {
+        return Promise.resolve({
+          data: {
+            code: 0,
+            message: 'ok',
+            data: [{ id: 'story-1', title: '某剧', synopsis: '', sessionId: 'session-1', status: 'draft', episodeCount: 1, createdAt: '', updatedAt: '' }],
+          },
+        })
+      }
+      chainCalls += 1
+      return Promise.resolve({ data: chainCalls === 1 ? null : CHAIN })
+    })
     const wrapper = mountStrip()
     await flushPromises()
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1')
     expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(true)
-    expect(apiGet).toHaveBeenCalledTimes(1)
-    apiGet.mockResolvedValueOnce({ data: CHAIN })
+    // 只读查询 + 项目归属判定，全程零建链请求
+    expect(apiGet.mock.calls.map((c) => c[0])).not.toContain('/creation-chains/session-1?create=true&format=drama_short')
     await wrapper.find('[data-testid="creation-chain-start"]').trigger('click')
     await flushPromises()
-    expect(apiGet).toHaveBeenLastCalledWith('/creation-chains/session-1?create=true')
+    expect(apiGet).toHaveBeenLastCalledWith('/creation-chains/session-1?create=true&format=drama_short')
     expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(7)
   })
 
