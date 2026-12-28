@@ -133,7 +133,13 @@ const canStart = computed(() => storyProjectState.value === 'ready' && hasStoryP
 
 /** 默认只读：无链时不建链，由用户显式点击「启动剧情七步链路」才传 create=true。 */
 async function load() {
-  if (!props.sessionId) return
+  if (!props.sessionId) {
+    // 无会话 ⇒ 无入口（**不谎报「加载中」**，也不给无效按钮）。
+    chainView.value = null
+    storyProjectState.value = 'ready'
+    hasStoryProject.value = false
+    return
+  }
   loading.value = true
   loadError.value = null
   try {
