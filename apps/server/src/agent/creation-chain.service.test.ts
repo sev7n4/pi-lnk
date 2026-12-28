@@ -65,7 +65,7 @@ interface FakeState {
 	chain: FakeChain
 	stages: FakeStage[]
 	gate: { status: string; questionsJson: string | null; answerJson: string | null } | null
-	story: { contentHash: string | null; lockedVersion: number | null } | null
+	story: { id?: string; sessionId?: string | null; contentHash: string | null; lockedVersion: number | null } | null
 	canvas: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] }
 	stagedActions: string | null
 	userId: string
@@ -613,6 +613,8 @@ describe('CreationChainController', () => {
 	it('GET 默认只读；?create=true 才按 compilePlan(drama_short) 建链并 register，重复幂等', async () => {
 		const s = makeState()
 		s.stages = []
+		// P3-M1 入口硬分流：建链入口 = 「session 归属某个 Story 项目」⇒ 必须有 Story 行。
+		s.story = { id: 'story-1', sessionId: 'session-1', contentHash: null, lockedVersion: null }
 		const chainCreated = { ...s.chain }
 		Object.assign(s.chain, { id: undefined })
 		const { prisma } = makeFakePrisma(s)

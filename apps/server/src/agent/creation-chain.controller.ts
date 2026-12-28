@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, NotFoundException, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common'
-import { CHAIN_STAGE_IDS, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
+import { CHAIN_STAGE_IDS, type ChainFormat, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
@@ -12,9 +12,40 @@ const CONFIRM_STAGES = ['S4', 'S7'] as const
 type ConfirmStageId = (typeof CONFIRM_STAGES)[number]
 
 /**
+ * 建链 `format` 闭集（spec P3 D4）：篇幅参数**不是题材策略**，只有短剧 / 长剧集两档。
+ * ⛔ 闭集外一律 400（`invalid_chain_format`）+ 零写库 —— 不做「就近归一化」，
+ *    也不接受空串（`?format=` 视为非法，避免调用方以为已显式指定）。
+ */
+const CHAIN_FORMATS: readonly ChainFormat[] = ['drama_short', 'drama_long']
+
+/**
+ * 解析建链请求的 `format` 参数。
+ * - 缺省（undefined / null）⇒ `drama_short`；
+ * - 闭集内 ⇒ 原值；
+ * - 其余（空串 / 其它字面量）⇒ `BadRequestException`（HTTP 400，reason=`invalid_chain_format`）。
+ */
+function parseChainFormat(raw: unknown): ChainFormat {
+	if (raw === undefined || raw === null) return 'drama_short'
+	if (typeof raw === 'string' && (CHAIN_FORMATS as readonly string[]).includes(raw)) {
+		return raw as ChainFormat
+	}
+	throw new BadRequestException({
+		reason: 'invalid_chain_format',
+		message: `invalid_chain_format：format 必须是 ${CHAIN_FORMATS.join(' / ')}`,
+	})
+}
+
+/**
  * 七步链读/确认/回溯端点（spec §6.2 / AC-9 / G-3）：
  * - `GET /api/creation-chains/:sessionId`：**默认只读**，无链返回 `null`（HTTP 200）且零写库；
- *   仅 `?create=true` 才在 `$transaction` 内建链 + 7 阶段 + `runner.register`（商业/纯生成画布绝不静默建链）；
+ *   仅 `?create=true` 才在 `$transaction` 内建链 + 7 阶段 + `runner.register`；
+ * - ⭐ **P3-M1 入口硬分流**（spec P3 D3/D4/D8、AC-4/5/6/8）：
+ *   - 建链的唯一合法入口 = 「该 session 归属某个 `Story` 项目」⇒ 判据落在**事务内、
+ *     `creationChain.create` 之前**，查不到 ⇒ HTTP 400（reason=`session_not_story_project`）
+ *     且**零 `CreationChain` 行**（商业 / 纯生成画布绝不建链）；
+ *   - `?format=` 是**闭集**篇幅参数（`drama_short` / `drama_long`，缺省 `drama_short`），
+ *     非法值 ⇒ 400（reason=`invalid_chain_format`）+ 零建链；
+ *   - **已存在的链一律取库里的 `format`**（链内不可切换），读路径不因「当前查不到 Story」而 400；
  * - `POST /api/creation-chains/:chainId/impact/preview`：纯 `chainImpact` + `affectedNodeIds` 映射，零写库；
  *   旧 `POST /impact` 指向同一 preview，杜绝误调用写库；
  * - `POST /api/creation-chains/:chainId/impact/confirm`：用户显式确认后调用 `applyImpact` + `runner.register`；
@@ -34,17 +65,21 @@ export class CreationChainController {
 		@Param('sessionId') sessionId: string,
 		@Req() req: { user: { sub: string } },
 		@Query('create') create?: string | boolean | { create?: boolean },
+		@Query('format') format?: string,
 	) {
 		if (!sessionId) throw new BadRequestException('sessionId required')
 		// 只读模式也必须先做会话归属校验（404/403 与建链模式一致），绝不泄漏他人链路存在性
 		const createRequested = create === 'true' || create === true || (typeof create === 'object' && create?.create === true)
 		await this.assertSessionOwner(sessionId, req.user.sub)
+		// format 闭集校验落在**任何建链动作之前**（非法值 ⇒ 400 + 零写库）。
+		// ⚠️ 已存在的链忽略该参数（链内 format 不可切换 ⇒ 取库里的值，见下方 plan 编译）。
+		const requestedFormat = parseChainFormat(format)
 		let chain = await this.prisma.creationChain.findFirst({
 			where: { sessionId },
 			orderBy: { createdAt: 'desc' },
 		})
 		if (!chain && createRequested) {
-			const plan = this.service.compilePlan('drama_short')
+			const plan = this.service.compilePlan(requestedFormat)
 			try {
 				chain = await this.prisma.$transaction(async (tx) => {
 					const existing = await tx.creationChain.findFirst({ where: { sessionId } })
@@ -52,10 +87,22 @@ export class CreationChainController {
 						this.runner?.register(existing.id)
 						return existing
 					}
+					// ⭐ P3-M1 C1 入口硬分流（唯一防线）：建链入口 = 「session 归属某个 Story 项目」。
+					//    判据落在**事务内、create 之前** ⇒ 拒绝时事务回滚，零 CreationChain 行（并发也不漏行）。
+					//    判据是**结构性归属**，不是关键词猜测，也不让模型判断「这是不是剧情」。
+					const story = await tx.story.findFirst({ where: { sessionId } })
+					if (!story) {
+						throw new BadRequestException({
+							reason: 'session_not_story_project',
+							message: 'session_not_story_project：当前画布不属于任何剧情项目（Story），不得建立七步链路',
+						})
+					}
 					const created = await tx.creationChain.create({
 						data: {
 							sessionId,
-							format: 'drama_short',
+							// P3-M1 C2：storyId 落库（消掉「CreationChain.storyId 从不写入」的空字段缺陷）。
+							storyId: story.id,
+							format: requestedFormat,
 							planJson: JSON.stringify(plan),
 							planDigest: chainPlanDigest(plan),
 							state: 'running',
@@ -78,7 +125,8 @@ export class CreationChainController {
 		}
 		if (!chain) return null
 		this.runner?.register(chain.id)
-		const plan = this.service.compilePlan(chain.format as 'drama_short' | 'drama_long')
+		// 已存在的链：**一律取库里的 format**（请求里的 ?format= 不改写既有链 ⇒ 链内不可切换）。
+		const plan = this.service.compilePlan(chain.format as ChainFormat)
 		const facts = await this.service.readFacts(chain.id, plan, chain.planDigest)
 		return {
 			id: chain.id,
