@@ -29,6 +29,7 @@
     "verify-drama-b-docs": "npx tsx scripts/verify-drama-b-docs.ts",
     "verify-drama-s3-layer": "npx tsx scripts/verify-drama-s3-layer.ts",
     "verify-storyboard-beat-contract": "npx tsx scripts/verify-storyboard-beat-contract.ts",
+    "verify-drama-render-degrade-contract": "npx tsx scripts/verify-drama-render-degrade-contract.ts",
     "verify-claims": "npx tsx scripts/verify-claims.ts",
     "verify-links": "npx tsx scripts/verify-links.ts",
     "verify-thread-unify": "npx tsx apps/server/verify-thread-unify.ts",

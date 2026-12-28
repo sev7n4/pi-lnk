@@ -108,15 +108,27 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(stageIds).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'])
   })
 
-  it('S1 软门标「可跳过」、S4 标「剧本冻结硬门」、S7 标「降级交付：草稿 + 说明单」', () => {
+  it('S1 软门标「可跳过」、S4 标「剧本冻结硬门」、S7 标降级交付三要素（逐镜素材 + timeline 草稿 + 说明单）', () => {
     expect(COMPONENT).toContain('立项确认（可跳过）')
     expect(COMPONENT).toContain('剧本冻结硬门')
-    expect(COMPONENT).toContain('降级交付：草稿 + 说明单')
+    expect(COMPONENT).toContain('降级交付：逐镜素材 + timeline 草稿 + 说明单')
     expect(COMPONENT).toContain("confirmation: 'soft'")
     expect(COMPONENT).toContain("confirmation: 'hard_freeze'")
     expect(COMPONENT).toContain("confirmation: 'hard_execute'")
-    // 诚实性：不得暗示已出片
+    // 诚实性：不得暗示已出片（允许「未出片」）
     expect(COMPONENT).not.toContain('已出片')
+  })
+
+  it('P2：全阶段真实状态（无 P0 占位），S5/S6 回溯入口开放，S7 诚实性提示消费服务端渲染能力位', () => {
+    expect(COMPONENT).not.toContain('后续阶段')
+    expect(COMPONENT).not.toContain('p0Visible')
+    expect(COMPONENT).toContain("canPreviewImpact: meta.stageId !== 'S7'")
+    expect(COMPONENT).toContain('useCapabilities')
+    expect(COMPONENT).toContain('videoTimelineRenderEnabled')
+    expect(COMPONENT).toContain('未出片')
+    expect(COMPONENT).toContain('creation-chain-s7-hint')
+    // 多产物阶段逐节点定位
+    expect(COMPONENT).toContain('stage.artifactNodeIds')
   })
 
   it('具备当前阶段高亮、产物 nodeId 定位入口与回溯预览/显式确认分离', () => {

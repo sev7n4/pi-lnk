@@ -1,6 +1,6 @@
 ---
 name: drama-storyboard
-version: "0.7.0"
+version: "0.7.1"
 description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提示词与参考对象（角色/场景/道具/音频）。用户要「做一段短剧 / 短片 / 剧情片段 / 镜头」但还没给分镜表时**先看本 skill**——负责拆镜头、生成角色与场景基准卡、给每镜一条可执行提示词。也适用于：拆分镜、出分镜提示词、镜头表、beat 拆解、剧本转分镜、提取资产清单、道具图、配音或音效节点，或提到分镜、storyboard、shot list、镜头语言、景别、轴线。产出静帧分镜包（资产表 + 镜头表 + 提示词 + 参考绑定）；图生视频与 motion 提示词走 drama-motion-video skill。
 ---
 
@@ -17,7 +17,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 - 参考对象绑定（哪个镜头该参考哪些角色图 / 场景图 / 道具图）
 - 泛化的"把这段剧本变成能出图的镜头"需求
 
-**图生视频与 motion 提示词走 drama-motion-video skill；配音与声音设计走 drama-audio-design skill；审片与一致性审计走 drama-qc-review skill；成片剪辑 / 合成 / 发布不在平台能力面**。上游：drama-script-writing（剧本 + IP bible）、drama-character-design（角色图）、drama-scene-worldview（场景图）。本 skill 是它们的下游，也是**缺失资产的补齐者**。
+**图生视频与 motion 提示词走 drama-motion-video skill；配音与声音设计走 drama-audio-design skill；审片与一致性审计走 drama-qc-review skill；成片剪辑 / 合成 / 发布由 `video-timeline-editing` 承接——服务端渲染开关 `VIDEO_TIMELINE_RENDER_ENABLED` 关闭时按降级口径交付逐镜素材 + timeline 草稿 + 说明单（不得声称已出片），开关开启且用户确认后才交付成片节点**。上游：drama-script-writing（剧本 + IP bible）、drama-character-design（角色图）、drama-scene-worldview（场景图）。本 skill 是它们的下游，也是**缺失资产的补齐者**。
 
 ## 输入契约（开工前先取）
 
@@ -163,6 +163,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.7.1** (2026-12-28)：**成片口径按服务端渲染开关统一（文案微调）**——「成片剪辑 / 合成 / 发布不在平台能力面」补渲染开关分档：关闭时按降级口径交付逐镜素材 + timeline 草稿 + 说明单（不得声称已出片）；开启且用户确认后才交付成片节点。依据 spec `2026-12-27-seven-step-creation-chain-architecture-design.md` §3 / 裁决 3。纯文案，零平台代码。
 - **0.7.0** (2026-12-26)：**Beat 时间轴 + 节点分组（形态1 一节点一镜多 beat，流程性变更）**——①阶段三 Beat 列从纯叙事目的升级为「`[t0-t1s]` 时间轴 + 叙事目的」，与 `timeSegments: {startSec,endSec,action}` 一一对应，时长列保持数值供 `duration.max` 与 preset 硬门消费；②Shot ID 支持 `V01·Sxx` 分组前缀，把相邻连续镜归到同一视频节点（裸 `Sxx` 兼容一镜一节点），配语义边界合并判据与 `Σ时长 ≤ duration.max`；③附规范示例 11 列表并接入 `@lnkpi/shared` `validateStoryboardTable` 确定性校验。依据 spec `2026-12-26-storyboard-beat-group-form1-design.md`。纯文案，零平台代码。
 - **0.6.0** (2026-12-08)：**description 补用户入口词（刀 3-lite，文案微调）**——description 头部补「短剧 / 短片 / 剧情片段 / 镜头」等**真实用户入口词**并前置「先看本 skill」：旧文案只以「拆分镜 / 剧本转分镜 / 镜头表」等专业动作为入口，真实用户说的是「做个短剧片段」⇒ skills index 匹配不上 ⇒ 模型从不加载本 skill（load_skill 0/6）。依据 spec `2026-12-08-bible-knife-anchor-and-refslot-design.md` §1.3 根因 A（真实用户气泡「短剧/短片/剧情片段」匹配不上旧 description ⇒ load_skill 0/6 ⇒ A-1 无载体）与 §2 刀 3-lite。 纯文案，零平台代码。
 - **0.5.0** (2026-12-07)：**角色/场景基准卡接线（B-0）**——阶段五落地一剧一卡/一角色一卡的 canvas memory 基准卡纪律：定妆/定场 refKey + anchor phrase + 音色 `profile_id` + 性格/不可变项；下游只读卡、不重编锚点。Gate 3 增加 anchor phrase 来自基准卡且逐字一致的软判据。零平台代码/DB/migration，依据 spec `2026-12-07-character-bible-asset-evaluation.md` §3.1。

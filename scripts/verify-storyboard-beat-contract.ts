@@ -56,7 +56,7 @@ const checks: Array<[string, string, string[]]> = [
     'skills/drama-storyboard/SKILL.md',
     storyboard,
     [
-      'version: "0.7.0"',
+      'version: "0.7.1"',
       '时间轴 + 叙事目的',
       '节点分组前缀',
       'Σ(beat 区间) == 时长列数值',
@@ -71,7 +71,7 @@ const checks: Array<[string, string, string[]]> = [
     'skills/drama-motion-video/SKILL.md',
     motion,
     [
-      'version: "0.9.0"',
+      'version: "0.9.1"',
       '消费镜头表节点分组',
       'tool_search',
       '回读',

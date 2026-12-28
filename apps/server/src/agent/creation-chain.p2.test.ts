@@ -88,6 +88,11 @@ export function makePrisma(s: FakeState) {
 				if (row) Object.assign(row, data)
 				return { count: row ? 1 : 0 }
 			}),
+			update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+				const row = s.stages.find((x) => x.id === where.id)
+				if (row) Object.assign(row, data)
+				return { ...row }
+			}),
 			upsert: vi.fn(async ({ where, create, update }: { where: { chainId_stageId: { stageId: string } }; create: Record<string, unknown>; update: Record<string, unknown> }) => {
 				const row = s.stages.find((x) => x.stageId === where.chainId_stageId.stageId)
 				if (row) {

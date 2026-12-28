@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { CHAIN_AUTO_RERUN_MAX, CHAIN_STAGE_IDS, chainImpact, decideChainStep } from '@lnkpi/shared'
+import {
+	CHAIN_AUTO_RERUN_ELIGIBLE,
+	CHAIN_AUTO_RERUN_MAX,
+	CHAIN_STAGE_IDS,
+	chainImpact,
+	decideChainStep,
+} from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { ChainConfirmError, CreationChainService } from './creation-chain.service'
 import {
@@ -46,6 +52,21 @@ describe('有界自动重跑与付费隔离（AC-7 / AC-12 双向判据）', () 
 		expect(impact.requireReconfirm).toBe(true)
 	})
 
+	it('chainImpact：付费阶段永不入 autoRerunStages（付费过滤独立可证伪，不靠 S7∉集合 侥幸）', () => {
+		// ⚠️ 契约上 S7 是唯一付费阶段（validateChainPlan 强制 paid === (stageId === 'S7')），
+		//    而 S7 本就不在 CHAIN_AUTO_RERUN_ELIGIBLE ⇒ 只靠「集合不含 S7」即可让付费阶段被排除，
+		//    这会让 chainImpact 里的 paid 过滤变成**不可观测的噪音**。
+		//    本例用「付费的 S5」把该过滤单独逼出来：过滤一旦被删，S5 会重新进入 autoRerunStages。
+		const paidS5 = {
+			...plan,
+			stages: plan.stages.map((st) => (st.stageId === 'S5' ? { ...st, paid: true } : st)),
+		}
+		const impact = chainImpact(paidS5, 'S4')
+		expect(impact.affectedStages).toContain('S5')
+		expect(impact.autoRerunStages).not.toContain('S5')
+		expect(impact.manualConfirmStages).toContain('S5')
+	})
+
 	it('S4 回溯后 S5/S6 在 ≤3 次内实际自动重跑，达上界转 needs_repair 且零后续派发；S7 零付费调用', async () => {
 		const runSpy = vi.fn()
 		const runnerTick = vi.fn()
@@ -84,16 +105,41 @@ describe('有界自动重跑与付费隔离（AC-7 / AC-12 双向判据）', () 
 		expect(runnerTick).not.toHaveBeenCalled()
 	})
 
+	it('S7 永不进入自动重跑集合；S7 stale 决策恒为 handoff（付费隔离纯函数判据，单点可证伪）', () => {
+		expect(CHAIN_AUTO_RERUN_ELIGIBLE).not.toContain('S7')
+		expect(chainImpact(plan, 'S4').autoRerunStages).not.toContain('S7')
+		const stages = CHAIN_STAGE_IDS.map((stageId) => ({
+			stageId,
+			status: stageId === 'S7' ? ('stale' as const) : ('done' as const),
+			artifactNodeId: `node-${stageId}`,
+			artifactHash: `hash-${stageId}`,
+			autoRerunCount: 0,
+		}))
+		const facts = {
+			planDigest: chainPlanDigest(plan),
+			state: 'running' as const,
+			stages,
+			pendingScriptFreezeApproved: true,
+		}
+		expect(decideChainStep(plan, facts, chainPlanDigest(plan)))
+			.toMatchObject({ kind: 'handoff', stageId: 'S7', reason: 'execution_confirm_required' })
+	})
+
 	it('回溯影响 S4 时不越过硬门①：无冻结批准拒绝确认，decideChainStep 保持 handoff', async () => {
 		const s = makeState('S1')
 		for (const row of s.stages) { row.status = 'done'; row.artifactNodeId = `node-${row.stageId}`; row.artifactHash = `hash-${row.stageId}` }
 		const prisma = makePrisma(s)
 		const svc = new CreationChainService(prisma as never)
+		// S2 回溯 ⇒ S3 自动重跑（非付费阶段），S4 才停在硬门①
+		svc.setStageDirective('chain-1', 'S3', { nodeId: 'node-S3', content: 'S3 分集梗概重跑' })
 		await svc.applyImpact('chain-1', plan, 'S2')
 		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('stale')
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S3' })
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'handoff', stageId: 'S4', reason: 'script_freeze_reconfirm_required' })
 		await expect(svc.confirmHardStage('chain-1', plan, 'S4')).rejects.toBeInstanceOf(ChainConfirmError)
+		// 处于 awaiting_user 交回态 ⇒ 决策恒 noop（不自动越过硬门①，等用户显式答复）
 		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
-		expect(decideChainStep(plan, facts, chainPlanDigest(plan))).toMatchObject({ kind: 'handoff', stageId: 'S4' })
+		expect(facts.state).toBe('awaiting_user')
+		expect(decideChainStep(plan, facts, chainPlanDigest(plan))).toMatchObject({ kind: 'noop' })
 	})
 })

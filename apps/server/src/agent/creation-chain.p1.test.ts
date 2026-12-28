@@ -127,13 +127,14 @@ function makePrisma(s: FakeState) {
 
 function injectS5(
 	svc: CreationChainService,
-	overrides: Partial<{ table: string; assetNodeIds: string[]; nodeBindings: Record<string, string> }> = {},
+	overrides: Partial<{ table: string; content: string; assetNodeIds: string[]; nodeBindings: Record<string, string> }> = {},
 ) {
+	const table = overrides.table ?? TABLE
 	svc.setStageDirective('chain-1', 'S5', {
 		nodeId: 'node-S5',
-		content: overrides.table ?? TABLE,
+		content: overrides.content ?? table,
 		storyboard: {
-			table: overrides.table ?? TABLE,
+			table,
 			modelKey: 'seedance-2.0',
 			assetNodeIds: overrides.assetNodeIds ?? ['asset-v01', 'asset-s03'],
 			nodeBindings: overrides.nodeBindings ?? { V01: 'asset-v01', S03: 'asset-s03' },
@@ -170,6 +171,18 @@ describe('CreationChainService P1 (S5 机检 + S6 确定性编译)', () => {
 		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_table_invalid' })
 		expect(s.sessionUpdates).toBe(0)
 		expect(s.chain.state).toBe('needs_repair')
+	})
+
+	it('S5 directive 声明的镜头表与落库正文不一致 ⇒ repair「storyboard_table_drift」（机检输入不得与正文漂移）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const prisma = makePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// 正文是合法镜头表，但 directive 声明的镜头表是漂移版 ⇒ 必须判漂移，不得静默采信其一
+		injectS5(svc, { table: INVALID_TABLE, content: TABLE })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_table_drift' })
+		expect(s.sessionUpdates).toBe(0)
 	})
 
 	it('S5 绑定目标不在资产清单内 ⇒ needs_repair（AC-4 / 裁决 4 禁自动付费补图）', async () => {

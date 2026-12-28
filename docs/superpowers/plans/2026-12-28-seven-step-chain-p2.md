@@ -1,6 +1,6 @@
 # 七步创作链路 P2 实施计划：成片降级与回溯
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 把 S7 接到既有 `DeliveryExecution` / `DeliveryRunnerService` 的 4 步 tick 上并统一渲染关闭时的降级交付口径，补齐回溯影响面 UI、审片报告与有界自动重跑端到端取证，满足 AC-6 / AC-7 / AC-8 / AC-12。
 
@@ -54,13 +54,13 @@
   - 落「审片报告」节点（由 S7 directive 提供真实报告正文，服务只核验与落库，不自造审片结论），同样遵守诚实性断言；
 - 开关为 true 且用户确认后，才允许出现渲染成片节点（本路线图内开关保持 false，测试双态覆盖）。
 
-- [ ] **Step 1: 写失败测试（AC-6 / AC-8）**
+- [x] **Step 1: 写失败测试（AC-6 / AC-8）**
   - 无 S6 `DeliveryPlan` 锚点 ⇒ S7 `needs_repair` 且 `runner.tick` 零调用；
   - 硬门②已确认 + 合法 S6 锚点 ⇒ `runner.tick` 被调用一次，S7 落降级交付与审片报告节点；
   - 渲染关时产物文案诚实性断言；`awaiting_user` 确认后下一 tick `running` 推进；
-- [ ] **Step 2: 运行测试确认失败**
-- [ ] **Step 3: 写最小实现**
-- [ ] **Step 4: 单文件 vitest + `tsc --noEmit`**
+- [x] **Step 2: 运行测试确认失败**
+- [x] **Step 3: 写最小实现**
+- [x] **Step 4: 单文件 vitest + `tsc --noEmit`**
 
 ---
 
@@ -77,9 +77,9 @@
 - 受影响 S4 未确认冻结批准时 `confirmHardStage('S4')` 拒绝，不得自动越过硬门①；
 - 变异自检：把 `CHAIN_AUTO_RERUN_MAX` 改为 `Infinity` 或删上界守卫 ⇒ 上界用例必红。
 
-- [ ] **Step 1: 写失败测试**
-- [ ] **Step 2: 写最小实现（若仅需接线修正）**
-- [ ] **Step 3: vitest + 变异自检**
+- [x] **Step 1: 写失败测试**
+- [x] **Step 2: 写最小实现（若仅需接线修正）**
+- [x] **Step 3: vitest + 变异自检**
 
 ---
 
@@ -94,14 +94,89 @@
 - S7 状态标签标「降级交付：逐镜素材 + timeline 草稿 + 说明单」，渲染开关关闭时明示「未出片」，不声称已出片；
 - 色值只用墨流 L2/L3 令牌，不改移动端编排归属；跑 `design-token.test.ts`。
 
-- [ ] **Step 1: 写测试/断言**
-- [ ] **Step 2: 修改组件**
-- [ ] **Step 3: vitest + `tsc --noEmit`**
+- [x] **Step 1: 写测试/断言**
+- [x] **Step 2: 修改组件**
+- [x] **Step 3: vitest + `tsc --noEmit`**
 
 ---
 
 ### Task 4: skills 降级口径统一 + 回归
 
-- [ ] 修订 `skills/drama-storyboard/SKILL.md`、`skills/drama-motion-video/SKILL.md`、`skills/drama-qc-review/SKILL.md` 中与 `video-timeline-editing 1.1.0` 矛盾的「平台无成片剪辑/合成/导出能力」句，统一为「渲染开关关闭时交付逐镜素材 + timeline 草稿 + 说明单，不得声称已出片；开关开启且确认后才交付成片节点」；**`skills/commercial-video-planning/SKILL.md` 零改动**；
-- [ ] 全量 shared/server/web vitest + `tsc --noEmit` 三包；
-- [ ] 变异自检汇总与 PR 正文取证记录。
+- [x] 修订 `skills/drama-storyboard/SKILL.md`、`skills/drama-motion-video/SKILL.md`、`skills/drama-qc-review/SKILL.md` 中与 `video-timeline-editing 1.1.0` 矛盾的「平台无成片剪辑/合成/导出能力」句，统一为「渲染开关关闭时交付逐镜素材 + timeline 草稿 + 说明单，不得声称已出片；开关开启且确认后才交付成片节点」；**`skills/commercial-video-planning/SKILL.md` 零改动**；
+- [x] 全量 shared/server/web vitest + `tsc --noEmit` 三包；
+- [x] 变异自检汇总与 PR 正文取证记录。
+
+---
+
+## 验收取证（2026-12-28）
+
+### 类型面（vitest 不覆盖 ⇒ 必须单独跑）
+
+| 包 | 命令 | 结果 |
+|---|---|---|
+| shared | `pnpm --filter @lnkpi/shared exec tsc --noEmit` | ✅ exit 0 |
+| server | `pnpm --filter @lnkpi/server exec tsc --noEmit` | ✅ exit 0 |
+| web | `pnpm --filter @lnkpi/web exec tsc --noEmit` | ⚠️ 281 条错误，**与 master 基线逐条完全一致**（`diff` 空）⇒ 零新增 |
+
+> ⚠️ 踩坑：worktree 里 `services/pi-runtime/node_modules` 未安装 ⇒ shared 的 `tsc`
+> 报 `TS2307: Cannot find module 'typebox'`（跨包 `planChangeSet.parity.test.ts`
+> 引到 pi-runtime）。**不是代码回归**，是 worktree 安装缺口；补链
+> `services/pi-runtime/node_modules` 后转绿。
+
+### 测试面
+
+| 范围 | 结果 | 基线对照 |
+|---|---|---|
+| shared 全量 | ✅ 96 文件 / 1161 测试 | master 95 文件 / 1155 测试 ⇒ **+1 文件 +6 测试**（`storyboardToClips` 5 + `storyboardBeatContract` 1）|
+| server 全量 | ⚠️ 336 文件，8 失败文件 | 7 个是 `*.sqlite.integration.test.ts`（hook 超时/原生 sqlite 缺失）+ 1 个出网 `api.deepseek.com`；**同批文件在 master 上同款失败**，且文件内容与 master 逐字节一致 ⇒ 零回归 |
+| web 全量 | ✅ 601 文件 / 4955 测试 | 分 6 块跑（broker 单次读上限 8192 ⇒ 整跑会崩）；`ProviderConfigDialog` 一例为并发下 5s 超时，**单跑通过（2.5s）**且与 master 逐字节一致 |
+| server 链路条 | ✅ 48 测试（p1 12 + p2 4 + rerun 9 + service 23）| — |
+| web 链路条 | ✅ 21 测试（strip 14 + interaction 7）| — |
+| web 设计令牌 | ✅ 99 测试（`design-token.test.ts`）| P2 改过 UI ⇒ 按 Task 3 必跑 |
+
+### 静态门禁
+
+`pnpm verify-drama-render-degrade-contract`（新增）✅ · `pnpm verify-storyboard-beat-contract` ✅
+（同步两处版本 pin 0.7.0→0.7.1 / 0.9.0→0.9.1）· `verify-spec-figures` ✅ · `verify-links` ✅
+· `verify-drama-b-docs` ✅ · `verify-drama-s3-layer` ✅
+
+### 变异自检汇总（2026-12-28 实测，驱动器 `/tmp/mutation-selftest.py`）
+
+方法：逐条把**生产代码**改回缺陷形态 ⇒ 目标判据必须转红 ⇒ 改完**回读校验**并恢复原文件
+（变异脚本挂 SIGTERM 处理器，避免被杀后残留污染后续结论）；直接执行
+`./node_modules/.bin/vitest` + JSON reporter 取失败用例名 + `numTotalTests > 0` 健全性校验。
+
+| # | 变异（改坏生产代码） | 实测 |
+|---|---|---|
+| M01 | S5 机检输入缺失守卫失效 | 🔴 命中「S5 缺机检输入」 |
+| M02 | `validateStoryboardTable` 校验失效 | 🔴 命中「Σbeat ≠ 时长」 |
+| M03 | 空资产清单放行 | 🔴 命中「资产清单为空」 |
+| M04 | 资产节点存在性校验失效 | 🔴 命中「资产节点不存在」 |
+| M05 | 资产节点类型校验失效 | 🔴 命中「资产节点类型非 image/text」 |
+| M06 | 绑定目标越界放行 | 🔴 命中「绑定目标不在资产清单内」 |
+| M07 | `modelKey` 覆盖检查失效 | 🔴 命中「modelKey 与 S5 不一致」 |
+| M08 | `delivery_plan` 漂移检查失效 | 🔴 命中「内容漂移」 |
+| M09 | `storyboard_table` 漂移检查失效 | 🔴 命中「镜头表与正文不一致」**（首轮为绿 ⇒ 补判据后转红）** |
+| M10 | S7 缺 `DeliveryPlan` 锚点放行 | 🔴 命中「锚点缺失」 |
+| M11 | 降级诚实性检查整体失效 | 🔴 命中「声称已出片」**（首轮变异只关半边条件 ⇒ 补全后转红）** |
+| M12 | S7 不再调用 `DeliveryRunnerService.tick` | 🔴 命中「复用 tick」 |
+| M13 | 自动重跑上界守卫失效 | 🔴 命中「达上界转 needs_repair」 |
+| M14 | S7 被塞进自动重跑集合 | 🔴 命中「S7 永不进入自动重跑集合」 |
+| M15 | `chainImpact` 付费过滤被去掉 | 🔴 命中「付费阶段永不进 autoRerunStages」**（首轮为绿 ⇒ 补判据后转红）** |
+
+⇒ **15/15 变异全部转红**。
+
+### 首轮假绿的三条 ⇒ 补判据（不是改判据）
+
+| 假绿 | 根因 | 处置 |
+|---|---|---|
+| M09 绿灯 | `storyboard_table_drift` 守卫**无任何用例覆盖**（守卫在、判据不在） | 补「S5 directive 镜头表与落库正文不一致 ⇒ repair`storyboard_table_drift`」用例 |
+| M11 绿灯 | 变异只把 `if (!A || B)` 改成 `if (false || B)` ⇒ **只关掉「须含三要素」半边**，「禁声称已出片」半边仍在 ⇒ 守卫实际未失效 | 变异改为**整段条件**替换（行级替换）⇒ 诚实性用例转红 |
+| M15 绿灯 | 契约上 `paid === (stageId === 'S7')`（`creationChain.ts:99`）⇒ **S7 是唯一付费阶段**；而 S7 本就不在 `CHAIN_AUTO_RERUN_ELIGIBLE` ⇒ 付费过滤**恒等价于无**（与默认行为等价 ⇒ 是噪音不是防线） | 补「付费的 S5 ⇒ 不入 autoRerunStages」用例把该过滤**单独逼出来** |
+
+### 门禁脚本自带自检
+
+`scripts/verify-drama-render-degrade-contract.ts` 内置两层：
+① 内存变异（3 份 skill × 3 个关键句 = 9 条）② 子进程注入变异文本。
+子进程**转红原因必须命中被破坏的不变量**（否则判为假绿）；临时文件写在 `tmpdir()`，
+**绝不改写被跟踪的 SKILL.md**（结束前回读比对）。

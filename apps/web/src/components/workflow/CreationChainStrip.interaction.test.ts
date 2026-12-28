@@ -14,6 +14,10 @@ import CreationChainStrip from './CreationChainStrip.vue'
 
 const { apiGet, apiPost } = vi.hoisted(() => ({ apiGet: vi.fn(), apiPost: vi.fn() }))
 vi.mock('../../services/api', () => ({ api: { get: apiGet, post: apiPost } }))
+// 渲染能力位单独 mock：避免组件的 capabilities 探测混入链路 API 调用计数。
+vi.mock('@/composables/useCapabilities', () => ({
+  useCapabilities: () => ({ videoTimelineRenderEnabled: { value: false } }),
+}))
 
 const IMPACT = {
   affectedStages: ['S3', 'S4', 'S5', 'S6', 'S7'],
@@ -60,8 +64,35 @@ describe('CreationChainStrip · 真实 DOM 渲染与交互', () => {
       .toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'])
     expect(wrapper.text()).toContain('立项确认（可跳过）')
     expect(wrapper.text()).toContain('剧本冻结硬门')
-    expect(wrapper.text()).toContain('降级交付：草稿 + 说明单')
+    expect(wrapper.text()).toContain('降级交付：逐镜素材 + timeline 草稿 + 说明单')
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1')
+  })
+
+  it('P2：全阶段显示真实状态（无「后续阶段」占位），S5/S6 开放回溯影响面入口，S7 明示未出片', async () => {
+    const wrapper = mountStrip()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('后续阶段')
+    // S5/S6 的回溯影响面入口可用（S7 为终态无下游）
+    expect(wrapper.find('[data-impact-from="S5"]').exists()).toBe(true)
+    expect(wrapper.find('[data-impact-from="S6"]').exists()).toBe(true)
+    expect(wrapper.find('[data-impact-from="S7"]').exists()).toBe(false)
+    // 诚实性：渲染能力关闭时必须明示未出片
+    const hint = wrapper.find('[data-testid="creation-chain-s7-hint"]').text()
+    expect(hint).toContain('未出片')
+    expect(hint).not.toContain('已出片')
+    // 阶段状态取真实服务端状态
+    const s2 = wrapper.find('[data-stage-id="S2"]')
+    expect(s2.attributes('data-status')).toBe('pending')
+    expect(s2.text()).toContain('待开始')
+  })
+
+  it('P2：多产物阶段（S3）逐节点给出定位入口', async () => {
+    const wrapper = mountStrip()
+    await flushPromises()
+    const located = wrapper.findAll('[data-locate-node-id]').map((n) => n.attributes('data-locate-node-id'))
+    expect(located).toContain('node-S1')
+    expect(located).toContain('node-S3-ep1')
+    expect(located).toContain('node-S3-ep2')
   })
 
   it('点击「回溯影响面」只触发只读 previewImpact，绝不触发 confirmImpact（Critical 2）', async () => {
