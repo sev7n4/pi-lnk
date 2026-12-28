@@ -36,6 +36,17 @@ function parseChainFormat(raw: unknown): ChainFormat {
 }
 
 /**
+ * 剧情项目门的**唯一拒绝原因**（单一来源）：
+ * 事务内建链门与 P2002 兜底门（事务外）必须口径完全一致 ⇒ 同一工厂函数产出。
+ */
+function storyProjectGateError(): BadRequestException {
+	return new BadRequestException({
+		reason: 'session_not_story_project',
+		message: 'session_not_story_project：当前画布不属于任何剧情项目（Story），不得建立七步链路',
+	})
+}
+
+/**
  * 七步链读/确认/回溯端点（spec §6.2 / AC-9 / G-3）：
  * - `GET /api/creation-chains/:sessionId`：**默认只读**，无链返回 `null`（HTTP 200）且零写库；
  *   仅 `?create=true` 才在 `$transaction` 内建链 + 7 阶段 + `runner.register`；
@@ -45,6 +56,8 @@ function parseChainFormat(raw: unknown): ChainFormat {
  *     且**零 `CreationChain` 行**（商业 / 纯生成画布绝不建链）；
  *   - `?format=` 是**闭集**篇幅参数（`drama_short` / `drama_long`，缺省 `drama_short`），
  *     非法值 ⇒ 400（reason=`invalid_chain_format`）+ 零建链；
+ *     ⚠️ **该校验只发生在建链路径上**（P3-M1 复审 F1）：纯读请求带非法 `?format=` 仍 200，
+ *       已存在的链也**完全忽略** `?format=`（链内不可切换 ⇒ 取库里的 format）；
  *   - **已存在的链一律取库里的 `format`**（链内不可切换），读路径不因「当前查不到 Story」而 400；
  * - `POST /api/creation-chains/:chainId/impact/preview`：纯 `chainImpact` + `affectedNodeIds` 映射，零写库；
  *   旧 `POST /impact` 指向同一 preview，杜绝误调用写库；
@@ -71,14 +84,15 @@ export class CreationChainController {
 		// 只读模式也必须先做会话归属校验（404/403 与建链模式一致），绝不泄漏他人链路存在性
 		const createRequested = create === 'true' || create === true || (typeof create === 'object' && create?.create === true)
 		await this.assertSessionOwner(sessionId, req.user.sub)
-		// format 闭集校验落在**任何建链动作之前**（非法值 ⇒ 400 + 零写库）。
-		// ⚠️ 已存在的链忽略该参数（链内 format 不可切换 ⇒ 取库里的值，见下方 plan 编译）。
-		const requestedFormat = parseChainFormat(format)
 		let chain = await this.prisma.creationChain.findFirst({
 			where: { sessionId },
 			orderBy: { createdAt: 'desc' },
 		})
 		if (!chain && createRequested) {
+			// ⚠️ P3-M1 复审 F1：`format` 闭集校验**只在建链路径上**执行。
+			//    读路径（无 create / 已有链）完全不看 `format` ⇒ 纯读请求带非法 format 不再 400。
+			//    门仍在 create 之前 ⇒ 非法 format ⇒ 400 + 零 `creationChain.create`。
+			const requestedFormat = parseChainFormat(format)
 			const plan = this.service.compilePlan(requestedFormat)
 			try {
 				chain = await this.prisma.$transaction(async (tx) => {
@@ -90,12 +104,11 @@ export class CreationChainController {
 					// ⭐ P3-M1 C1 入口硬分流（唯一防线）：建链入口 = 「session 归属某个 Story 项目」。
 					//    判据落在**事务内、create 之前** ⇒ 拒绝时事务回滚，零 CreationChain 行（并发也不漏行）。
 					//    判据是**结构性归属**，不是关键词猜测，也不让模型判断「这是不是剧情」。
-					const story = await tx.story.findFirst({ where: { sessionId } })
+					// ⚠️ P3-M1 复审 F3：判据 = 「**本用户的** Story 归属本 session」（带 userId 过滤），
+					//    与 web 的 `GET /api/stories`（服务端同样带 userId 过滤）口径一致 ⇒ 判据同源。
+					const story = await tx.story.findFirst({ where: { sessionId, userId: req.user.sub } })
 					if (!story) {
-						throw new BadRequestException({
-							reason: 'session_not_story_project',
-							message: 'session_not_story_project：当前画布不属于任何剧情项目（Story），不得建立七步链路',
-						})
+						throw storyProjectGateError()
 					}
 					const created = await tx.creationChain.create({
 						data: {
@@ -120,6 +133,10 @@ export class CreationChainController {
 				if (!this.isUniqueViolation(err)) throw err
 				chain = await this.prisma.creationChain.findFirst({ where: { sessionId } })
 				if (!chain) throw err
+				// ⭐ P3-M1 复审 F2：P2002 兜底分支**也必须过剧情项目门**（纵深防御）。
+				//    事务已回滚 ⇒ 校验必须在**事务外**做（this.prisma），口径与事务内建链门完全一致
+				//    （含 F3 的 userId 过滤）⇒ 查不到 ⇒ 400，且**不返回那条链**。
+				await this.assertStoryProjectOwner(sessionId, req.user.sub)
 				this.runner?.register(chain.id)
 			}
 		}
@@ -252,6 +269,16 @@ export class CreationChainController {
 		})
 		if (!session) throw new NotFoundException('会话不存在')
 		if (session.userId !== userId) throw new ForbiddenException('此画布不属于当前账号')
+	}
+
+	/**
+	 * 剧情项目门（**事务外**版本）：判据与事务内建链门**完全一致**（含 userId 过滤）——
+	 * 「本用户的 Story 归属本 session」。查不到 ⇒ 400（reason=`session_not_story_project`）。
+	 * ⛔ 绝不返回任何链（纵深防御：P2002 兜底路径也不得绕过门）。
+	 */
+	private async assertStoryProjectOwner(sessionId: string, userId: string): Promise<void> {
+		const story = await this.prisma.story.findFirst({ where: { sessionId, userId } })
+		if (!story) throw storyProjectGateError()
 	}
 
 	private isUniqueViolation(err: unknown): boolean {

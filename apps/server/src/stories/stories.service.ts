@@ -5,9 +5,18 @@ import { PrismaService } from '../prisma/prisma.service'
 export class StoriesService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  async list(userId: string) {
+  /**
+   * 列表（**可选**按 `sessionId` 过滤）。
+   *
+   * ⚠️ P3-M1 复审 F3：纯增量改动 —— 缺省（不传 `sessionId`）时 where 只有 `userId`
+   *    ⇒ 行为与改动前**逐字段一致**（StoriesPage 零回归）。
+   *    传 `sessionId` 时追加 `sessionId` 条件，供「某画布是否归属剧情项目」判定
+   *    做**过滤查询**（避免每次开画布全量拉取该用户所有 Story）。
+   */
+  async list(userId: string, opts?: { sessionId?: string }) {
+    const sessionId = opts?.sessionId?.trim() ? opts.sessionId.trim() : undefined
     return this.prisma.story.findMany({
-      where: { userId },
+      where: sessionId ? { userId, sessionId } : { userId },
       orderBy: { updatedAt: 'desc' },
     })
   }
