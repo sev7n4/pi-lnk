@@ -286,12 +286,33 @@ describe('CreationChainController · 影响面预览与显式确认分离（Crit
 
 	it('非 running 态无证据重置被拒绝；awaiting_user 带显式证据可恢复（Minor 15）', async () => {
 		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		seedChain(h, { state: 'awaiting_user' })
+		await expect(h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2' }, owner)).rejects.toThrow('requires_evidence')
+		const impact = await h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2', evidence: 'impact_reconfirmed' }, owner)
+		expect(impact.affectedStages).toContain('S3')
+		expect(h.chains[0]!.state).toBe('running')
+	})
+
+	it('F5：needs_repair 无证据被拒绝（既有判据不得被放宽）', async () => {
+		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
 		seedChain(h, { state: 'needs_repair' })
 		await expect(h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2' }, owner))
 			.rejects.toThrow('chain_state_needs_repair_requires_evidence')
-		h.chains[0]!.state = 'awaiting_user'
-		await expect(h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2' }, owner)).rejects.toThrow('requires_evidence')
-		const impact = await h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2', evidence: 'impact_confirm' }, owner)
+		expect(h.chains[0]!.state).toBe('needs_repair')
+	})
+
+	it('F5：needs_repair 带**非法**证据（旧动作 kind）被拒绝 ⇒ chain_reentry_evidence_invalid', async () => {
+		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		seedChain(h, { state: 'needs_repair' })
+		await expect(h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2', evidence: 'impact_confirm' }, owner))
+			.rejects.toThrow('chain_reentry_evidence_invalid')
+		expect(h.chains[0]!.state).toBe('needs_repair')
+	})
+
+	it('F5：needs_repair 带**合法**前置条件名证据被接受（修复重入路径存在）', async () => {
+		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		seedChain(h, { state: 'needs_repair' })
+		const impact = await h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2', evidence: 'impact_reconfirmed' }, owner)
 		expect(impact.affectedStages).toContain('S3')
 		expect(h.chains[0]!.state).toBe('running')
 	})

@@ -675,6 +675,19 @@ describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_u
 		const runSpy = vi.fn()
 		const s = makeState({ stageStatus: doneThrough('S7') })
 		s.story = { contentHash: null, lockedVersion: null }
+		// P1/P2 接线后的真实夹具：资产节点 + 合法镜头表 + 确定性 DeliveryPlan + 降级说明单
+		const table = [
+			'| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |',
+			'|---|---|---|---|---|---|---|---|---|---|---|',
+			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
+		].join('\n')
+		const timelineExport = {
+			fileName: 'drama-s6', resolution: '720p' as const, format: 'mp4' as const,
+			volume: 1, muted: false, keepFullAudioTail: true,
+		}
+		s.canvas.nodes.push(
+			{ id: 'asset-s01', type: 'image', position: { x: 0, y: 0 }, data: { shotId: 'S01' } },
+		)
 		const { prisma, tx } = makeFakePrisma(s)
 		tx.session.findUnique = vi.fn(async () => ({
 			id: 'session-1',
@@ -683,23 +696,33 @@ describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_u
 			stagedActions: s.stagedActions,
 		}))
 		const projection = new ScriptFreezeProjectionService(prisma as never)
-		const svc = new CreationChainService(prisma as never, { runGenerate: runSpy }, projection)
+		// S7 交付执行是 fail-closed 的硬依赖（缺执行器 ⇒ needs_repair）⇒ 夹具必须注入交付执行替身。
+		const deliveryRunner = { tick: vi.fn(async () => ({ ok: true, decision: { kind: 'noop' } })) }
+		const deliveryExecution = { start: vi.fn(async () => ({ ok: true })) }
+		const svc = new CreationChainService(
+			prisma as never,
+			{ runGenerate: runSpy },
+			projection,
+			deliveryRunner as never,
+			deliveryExecution as never,
+		)
 		const runner = new CreationChainRunner(prisma as never, svc)
 		const ctrl = new CreationChainController(prisma as never, svc, runner)
 		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-S4', content: 'EP01 剧本定稿（重冻结）' })
-		// P1：S5 无条件机检 ⇒ 真实镜头表 + 真实资产锚点。
-		const table = [
-			'| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |',
-			'|---|---|---|---|---|---|---|---|---|---|---|',
-			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
-		].join('\n')
-		s.canvas.nodes.push({ id: 'asset-s01', type: 'image', position: { x: 0, y: 0 }, data: { shotId: 'S01' } })
 		svc.setStageDirective('chain-1', 'S5', {
 			nodeId: 'node-S5-new', content: table,
 			storyboard: { table, modelKey: 'seedance-2.0', assetNodeIds: ['asset-s01'], nodeBindings: { S01: 'asset-s01' } },
 		})
-		svc.setStageDirective('chain-1', 'S6', { nodeId: 'node-S6-new', content: 'S6 交付计划重跑' })
-		svc.setStageDirective('chain-1', 'S7', { nodeId: 'node-S7-new', content: 'S7 不得自动派发' })
+		svc.setStageDirective('chain-1', 'S6', {
+			nodeId: 'node-S6-new',
+			compilePlan: { modelKey: 'seedance-2.0', timelineExport },
+		})
+		svc.setStageDirective('chain-1', 'S7', {
+			nodes: [
+				{ nodeId: 'node-S7-new', content: '逐镜素材 + timeline 草稿 + 说明单；渲染开关未启用，未出片。' },
+				{ nodeId: 'node-qc-new', content: '审片报告：逐镜素材一致，未出片。' },
+			],
+		})
 
 		const view = await ctrl.getBySession('session-1', { user: { sub: 'owner-1' } })
 		expect(view?.id).toBe('chain-1')

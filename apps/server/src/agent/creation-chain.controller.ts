@@ -3,7 +3,7 @@ import { CHAIN_STAGE_IDS, type ChainImpact, type ChainStageId } from '@lnkpi/sha
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
-import { ChainConfirmError, ChainStateEvidenceError, CreationChainService } from './creation-chain.service'
+import { ChainConfirmError, ChainReentryEvidenceError, ChainStateEvidenceError, CreationChainService } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 
 /** POST impact/preview|confirm 仅允许从 S1..S6 回溯（S7 为终态，无下游）。 */
@@ -143,6 +143,7 @@ export class CreationChainController {
 			return impact
 		} catch (err) {
 			if (err instanceof ChainStateEvidenceError) throw new BadRequestException(err.message)
+			if (err instanceof ChainReentryEvidenceError) throw new BadRequestException(err.message)
 			throw err
 		}
 	}

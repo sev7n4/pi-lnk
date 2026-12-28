@@ -108,15 +108,27 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(stageIds).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'])
   })
 
-  it('S1 软门标「可跳过」、S4 标「剧本冻结硬门」、S7 标「降级交付：草稿 + 说明单」', () => {
+  it('S1 软门标「可跳过」、S4 标「剧本冻结硬门」、S7 标降级交付三要素（逐镜素材 + timeline 草稿 + 说明单）', () => {
     expect(COMPONENT).toContain('立项确认（可跳过）')
     expect(COMPONENT).toContain('剧本冻结硬门')
-    expect(COMPONENT).toContain('降级交付：草稿 + 说明单')
+    expect(COMPONENT).toContain('降级交付：逐镜素材 + timeline 草稿 + 说明单')
     expect(COMPONENT).toContain("confirmation: 'soft'")
     expect(COMPONENT).toContain("confirmation: 'hard_freeze'")
     expect(COMPONENT).toContain("confirmation: 'hard_execute'")
-    // 诚实性：不得暗示已出片
+    // 诚实性：不得暗示已出片（允许「未出片」）
     expect(COMPONENT).not.toContain('已出片')
+  })
+
+  it('P2：全阶段真实状态（无 P0 占位），S5/S6 回溯入口开放，S7 诚实性提示消费服务端渲染能力位', () => {
+    expect(COMPONENT).not.toContain('后续阶段')
+    expect(COMPONENT).not.toContain('p0Visible')
+    expect(COMPONENT).toContain("canPreviewImpact: meta.stageId !== 'S7'")
+    expect(COMPONENT).toContain('useCapabilities')
+    expect(COMPONENT).toContain('videoTimelineRenderEnabled')
+    expect(COMPONENT).toContain('未出片')
+    expect(COMPONENT).toContain('creation-chain-s7-hint')
+    // 多产物阶段逐节点定位
+    expect(COMPONENT).toContain('stage.artifactNodeIds')
   })
 
   it('具备当前阶段高亮、产物 nodeId 定位入口与回溯预览/显式确认分离', () => {
@@ -130,6 +142,24 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(COMPONENT).toContain('autoRerunStages')
     expect(COMPONENT).toContain('manualConfirmStages')
     expect(COMPONENT).toContain("defineProps<{ chainId: string; sessionId: string }>()")
+  })
+
+  it('F5：重入证据键取自 shared 闭集，且 confirmImpact 里的 needs_repair 分支确实带证据（源码级）', () => {
+    expect(COMPONENT).toContain('CHAIN_REENTRY_PRECONDITIONS')
+    // ⚠️ 不断言「文件里出现过某个字符串」（恒真）；只断言该表达式落在 confirmImpact 函数体内，
+    //    且该函数体同时出现 needs_repair 与 awaiting_user 两个取证据的状态。
+    // ⚠️ W-N5：**先断言两个切片标记都找得到**——`indexOf` 找不到时返回 -1，
+    //    `slice(start, -1)` 仍会切出一大段 ⇒ 「length > 50」护栏会失效（防空转名不副实）。
+    const start = COMPONENT.indexOf('async function confirmImpact')
+    const end = COMPONENT.indexOf('async function confirmHardGate')
+    expect(start, '必须找得到 confirmImpact 函数起点').toBeGreaterThanOrEqual(0)
+    expect(end, '必须找得到 confirmHardGate 函数（切片终点标记）').toBeGreaterThanOrEqual(0)
+    expect(end, '切片终点必须落在起点之后').toBeGreaterThan(start)
+    const fn = COMPONENT.slice(start, end)
+    expect(fn.length, '必须扫到 confirmImpact 函数体（防正则空转假绿）').toBeGreaterThan(50)
+    expect(fn).toContain('needs_repair')
+    expect(fn).toContain('awaiting_user')
+    expect(fn).toContain('CHAIN_REENTRY_PRECONDITIONS')
   })
 })
 

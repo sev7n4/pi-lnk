@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { CHAIN_REENTRY_PRECONDITIONS } from '@lnkpi/shared'
+import { useCapabilities } from '@/composables/useCapabilities'
 import {
   creationChainApi,
   type CreationChainConfirmation,
@@ -11,35 +13,35 @@ import {
 } from '@/services/creation-chain-api'
 
 /**
- * 七步创作链路进度条骨架（Task 6 / P0：S1–S4 可见、S5–S7 仅占位露出）。
+ * 七步创作链路进度条（P1/P2：S1–S7 全阶段真实状态 + 回溯影响面入口）。
  *
  * 诚实性纪律：
  * - S1 标「立项确认（可跳过）」（软门，绝不暗示必经审批）；
  * - S4 标「剧本冻结硬门」（hard_freeze，冻结后才允许下游推进）；
- * - S7 标「降级交付：草稿 + 说明单」（hard_execute 且付费，P0 未接线，绝不暗示已出片）。
+ * - S7 标「降级交付：逐镜素材 + timeline 草稿 + 说明单」（hard_execute 且付费），
+ *   渲染能力位关闭时明示「未出片」，绝不声称已出片。
  *
  * 移动端不自造 isMobileLayout 分支或 767px 补丁，编排归 MobileCanvasShell（AGENTS.md 移动端规则）；
  * 色值只消费 design-tokens.css 的 L2/L3 令牌（无裸色值、透明度字面量或深色专用类）。
  */
 const props = defineProps<{ chainId: string; sessionId: string }>()
 const emit = defineEmits<{ 'locate-node': [nodeId: string] }>()
+const { videoTimelineRenderEnabled } = useCapabilities()
 
 interface StageMeta {
   stageId: CreationChainStageId
   label: string
   confirmation: CreationChainConfirmation
-  /** P0 仅开放 S1–S4 交互；S5–S7 以「后续阶段」诚实占位。 */
-  p0Visible: boolean
 }
 
 const STAGE_META: readonly StageMeta[] = [
-  { stageId: 'S1', label: '立项确认（可跳过）', confirmation: 'soft', p0Visible: true },
-  { stageId: 'S2', label: '大纲', confirmation: 'none', p0Visible: true },
-  { stageId: 'S3', label: '分集梗概', confirmation: 'none', p0Visible: true },
-  { stageId: 'S4', label: '剧本冻结硬门', confirmation: 'hard_freeze', p0Visible: true },
-  { stageId: 'S5', label: '分镜表', confirmation: 'none', p0Visible: false },
-  { stageId: 'S6', label: '交付计划', confirmation: 'none', p0Visible: false },
-  { stageId: 'S7', label: '降级交付：草稿 + 说明单', confirmation: 'hard_execute', p0Visible: false },
+  { stageId: 'S1', label: '立项确认（可跳过）', confirmation: 'soft' },
+  { stageId: 'S2', label: '大纲', confirmation: 'none' },
+  { stageId: 'S3', label: '分集梗概', confirmation: 'none' },
+  { stageId: 'S4', label: '剧本冻结硬门', confirmation: 'hard_freeze' },
+  { stageId: 'S5', label: '分镜表（机检）', confirmation: 'none' },
+  { stageId: 'S6', label: '交付计划（确定性切片）', confirmation: 'none' },
+  { stageId: 'S7', label: '降级交付：逐镜素材 + timeline 草稿 + 说明单', confirmation: 'hard_execute' },
 ]
 
 const STATUS_LABEL: Record<CreationChainStageStatus, string> = {
@@ -73,12 +75,20 @@ const isTerminal = computed(
 )
 const hasChain = computed(() => chainView.value !== null)
 const stateLabel = computed(() => (chainView.value ? STATE_LABEL[chainView.value.state] : '未启动'))
-const doneInP0Count = computed(
-  () => chainView.value?.stages.filter((s) => STAGE_META.slice(0, 4).some((m) => m.stageId === s.stageId) && s.status === 'done').length ?? 0,
+const doneCount = computed(
+  () => chainView.value?.stages.filter((s) => s.status === 'done').length ?? 0,
 )
 const needsGateConfirm = computed(
   () => chainView.value?.state === 'awaiting_user'
     && (chainView.value.currentStage === 'S4' || chainView.value.currentStage === 'S7'),
+)
+
+/** 渲染能力位（服务端单一来源 `isVideoTimelineRenderEnabled` 下发）：关闭 ⇒ 不得暗示已出片。 */
+const renderEnabled = computed(() => videoTimelineRenderEnabled.value)
+const s7DeliveryHint = computed(() =>
+  renderEnabled.value
+    ? '渲染已启用 · 确认后可交付成片节点'
+    : '渲染开关未启用 · 仅交付逐镜素材 + timeline 草稿 + 说明单（未出片）',
 )
 
 const stageRows = computed(() =>
@@ -90,7 +100,7 @@ const stageRows = computed(() =>
       artifactNodeId: fact?.artifactNodeId,
       artifactNodeIds: fact?.artifactNodeIds ?? [],
       isCurrent: chainView.value?.currentStage === meta.stageId,
-      canPreviewImpact: meta.p0Visible && meta.stageId !== 'S7',
+      canPreviewImpact: meta.stageId !== 'S7',
     }
   }),
 )
@@ -154,7 +164,12 @@ async function confirmImpact() {
   impactBusy.value = true
   impactError.value = null
   try {
-    const evidence = chainView.value?.state === 'awaiting_user' ? 'impact_confirm' : undefined
+    // 重入证据键 = **前置条件名**（D-R1），不是动作 kind；取值来自 shared 闭集。
+    // `awaiting_user` 与 `needs_repair` 两种状态都带证据（needs_repair 必须有重入路径）。
+    const state = chainView.value?.state
+    const evidence = state === 'awaiting_user' || state === 'needs_repair'
+      ? CHAIN_REENTRY_PRECONDITIONS[0]
+      : undefined
     await creationChainApi.confirmImpact(resolvedChainId.value, impactFromStage.value, evidence)
     impactPreview.value = null
     impactFromStage.value = null
@@ -201,7 +216,7 @@ watch(() => props.sessionId, () => {
     <header class="creation-chain-strip__head">
       <span class="creation-chain-strip__brand">创作链路</span>
       <span v-if="chainView" class="creation-chain-strip__state" data-testid="creation-chain-state">
-        {{ stateLabel }} · 当前 {{ chainView.currentStage }} · S1–S4 {{ doneInP0Count }}/4
+        {{ stateLabel }} · 当前 {{ chainView.currentStage }} · 已完成 {{ doneCount }}/7
       </span>
       <button
         v-if="loadError"
@@ -239,7 +254,6 @@ watch(() => props.sessionId, () => {
           'is-done': stage.status === 'done',
           'is-stale': stage.status === 'stale',
           'is-failed': stage.status === 'failed',
-          'is-future': !stage.p0Visible,
         }"
         :data-stage-id="stage.stageId"
         :data-status="stage.status"
@@ -249,8 +263,13 @@ watch(() => props.sessionId, () => {
         <span class="creation-chain-strip__stage-id">{{ stage.stageId }}</span>
         <span class="creation-chain-strip__label">{{ stage.label }}</span>
         <span class="creation-chain-strip__status">
-          {{ stage.p0Visible ? STATUS_LABEL[stage.status] : '后续阶段' }}
+          {{ STATUS_LABEL[stage.status] }}
         </span>
+        <span
+          v-if="stage.stageId === 'S7'"
+          class="creation-chain-strip__status"
+          data-testid="creation-chain-s7-hint"
+        >{{ s7DeliveryHint }}</span>
         <button
           v-if="stage.artifactNodeId"
           type="button"
@@ -258,6 +277,14 @@ watch(() => props.sessionId, () => {
           :data-locate-node-id="stage.artifactNodeId"
           @click="locate(stage.artifactNodeId)"
         >定位产物</button>
+        <button
+          v-for="nodeId in stage.artifactNodeIds"
+          :key="nodeId"
+          type="button"
+          class="creation-chain-strip__link"
+          :data-locate-node-id="nodeId"
+          @click="locate(nodeId)"
+        >定位产物 {{ nodeId }}</button>
         <button
           v-if="stage.canPreviewImpact && resolvedChainId"
           type="button"
@@ -346,19 +373,6 @@ watch(() => props.sessionId, () => {
   border: 1px solid var(--lnk-border-subtle);
   border-radius: var(--lnk-radius-md);
   background: var(--lnk-surface-base);
-}
-
-/* P0 未开放阶段用 muted 语义色与 sunken 面表达「后续」，不引入裸 opacity 数字；
-   置于 .is-current 之前，避免当前阶段落在 S5–S7 时被后续态盖掉高亮 */
-.creation-chain-strip__step.is-future {
-  background: var(--lnk-surface-sunken);
-  color: var(--lnk-text-muted);
-}
-
-.creation-chain-strip__step.is-future .creation-chain-strip__stage-id,
-.creation-chain-strip__step.is-future .creation-chain-strip__label,
-.creation-chain-strip__step.is-future .creation-chain-strip__status {
-  color: var(--lnk-text-muted);
 }
 
 .creation-chain-strip__step.is-current {
