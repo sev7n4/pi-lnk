@@ -30,7 +30,7 @@ export interface ChainStageDirective {
 	content: string
 }
 
-/** spec §5.2 每阶段唯一输出产物锚点（与 shared createChain.ts 校验口径一致）。 */
+/** spec §5.2 每阶段唯一输出产物锚点（与 shared creationChain.ts 校验口径一致）。 */
 const STAGE_OUTPUT_ANCHOR: Record<ChainStageId, ChainPlan['stages'][number]['outputAnchor']> = {
 	S1: 'story_row',
 	S2: 'outline_text',
