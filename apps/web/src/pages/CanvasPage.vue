@@ -3109,8 +3109,8 @@ provide(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, (payload: CanvasCreateNodeFro
     ? { x: src.position.x + 48, y: src.position.y + 48 }
     : screenToFlowPoint(window.innerWidth / 2, window.innerHeight / 2)
   const label = payload.title ? { label: payload.title } : {}
-  const id = payload.nodeType === 'audio'
-    ? addNode('audio', {
+  const id = 'media' in payload
+    ? addNode(payload.nodeType, {
         ...payload.media,
         ...label,
         status: 'completed',

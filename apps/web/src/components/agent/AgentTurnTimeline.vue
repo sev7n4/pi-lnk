@@ -316,12 +316,12 @@ function onDeliveryLocate(nodeId: string): void {
   observeDeliveryCard('locate', { nodeId })
 }
 
-/** 文本 / 音频类产物走复刻截图的长条卡，图片/视频/总览保持既有 96px 磁贴。 */
+/** 四类可查看产物（文本/音频/图片/视频）走长条卡，画布总览保持既有 96px 磁贴。 */
 function isLongCardDeliveryItem(item: DeliveryItem): boolean {
-  return (item.nodeType === 'text' && !item.digest) || item.nodeType === 'audio'
+  return !item.digest && isViewableNodeType(item.nodeType)
 }
 
-/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；音频 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）。 */
+/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；媒体 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）。 */
 const deliveryEditor = inject(MOBILE_NODE_OPEN_EDITOR_KEY, null)
 function onDeliveryLongCardEdit(item: DeliveryItem): void {
   const node = deliveryViewerNodeOf(item.nodeId)
@@ -329,7 +329,7 @@ function onDeliveryLongCardEdit(item: DeliveryItem): void {
     onDeliveryLocate(item.nodeId)
     return
   }
-  if (item.nodeType === 'audio') {
+  if (item.nodeType !== 'text') {
     if (deliveryEditor) deliveryEditor(node)
     else onDeliveryLocate(item.nodeId)
     return
@@ -342,26 +342,28 @@ function onDeliveryLongCardEdit(item: DeliveryItem): void {
   }
 }
 
-/** 长条卡「圆形＋号」：文本复制正文为新文本节点；音频复制产物 url/时长等为新音频节点。 */
+/** 产物复制白名单：只带既有产物字段，不透传 uploadProgress / canvas 内部态。 */
+const DELIVERY_MEDIA_COPY_KEYS = [
+  'durationMs', 'prompt', 'imageModel', 'imageAspect', 'imageResolution', 'imageCount',
+  'videoModel', 'videoSettings', 'audioModel', 'audioVoice', 'audioFormat', 'audioSpeed', 'poster',
+] as const
+
+/** 长条卡「圆形＋号」：文本复制正文为新文本节点；媒体复制产物 url/元数据为同类型新节点。 */
 const createTextNodeFromDelivery = inject(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, null)
 function onDeliveryLongCardAdd(item: DeliveryItem): void {
   const node = deliveryViewerNodeOf(item.nodeId)
   const data = node?.data
   if (!createTextNodeFromDelivery || !data) return
-  if (item.nodeType === 'audio') {
+  if (item.nodeType === 'audio' || item.nodeType === 'image' || item.nodeType === 'video') {
     const url = String(data.url ?? '').trim() || deliveryThumbOf(item.nodeId)
     if (!url) return
+    const media: Record<string, unknown> = { url }
+    for (const key of DELIVERY_MEDIA_COPY_KEYS) {
+      if (data[key] !== undefined && data[key] !== null) media[key] = data[key]
+    }
     createTextNodeFromDelivery({
-      nodeType: 'audio',
-      media: {
-        url,
-        ...(typeof data.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
-        ...(typeof data.prompt === 'string' ? { prompt: data.prompt } : {}),
-        ...(typeof data.audioModel === 'string' ? { audioModel: data.audioModel } : {}),
-        ...(typeof data.audioVoice === 'string' ? { audioVoice: data.audioVoice } : {}),
-        ...(typeof data.audioFormat === 'string' ? { audioFormat: data.audioFormat } : {}),
-        ...(typeof data.audioSpeed === 'number' ? { audioSpeed: data.audioSpeed } : {}),
-      },
+      nodeType: item.nodeType,
+      media,
       title: item.title,
       sourceNodeId: item.nodeId,
     })
@@ -1119,7 +1121,7 @@ const rootClass = computed(() =>
         ><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <div v-if="deliveryExpanded" class="delivery-strip" data-test="delivery-strip">
-        <!-- 文本 / 音频类产物：复刻截图的圆角长条卡（左类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
+        <!-- 文本 / 音频 / 图片 / 视频产物：复刻截图的圆角长条卡（左类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
         <AgentDeliveryLongCard
           v-for="item in deliveryItems.filter(isLongCardDeliveryItem)"
           :key="item.nodeId"
@@ -1130,7 +1132,7 @@ const rootClass = computed(() =>
           @edit="onDeliveryLongCardEdit(item)"
           @add-to-canvas="onDeliveryLongCardAdd(item)"
         />
-        <!-- 图片/视频/总览产物：既有 96px 横滑磁贴零回归 -->
+        <!-- 画布总览：既有 96px 横滑磁贴零回归 -->
         <div
           v-if="deliveryItems.some((item) => !isLongCardDeliveryItem(item))"
           class="delivery-media-strip"

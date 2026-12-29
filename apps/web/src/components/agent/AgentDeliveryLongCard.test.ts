@@ -172,3 +172,71 @@ describe('AgentDeliveryLongCard — 音频产物同步长条卡', () => {
     w.unmount()
   })
 })
+
+describe('AgentDeliveryLongCard — 图片 / 视频产物同步长条卡', () => {
+  it('图片：图片图标 + 分辨率副标题 + 图片语义 aria/title，定位常驻右中', () => {
+    const w = mountCard(
+      textItem({ nodeId: 'i1', nodeType: 'image', title: '主视觉' }),
+      { id: 'i1', type: 'image', data: { url: 'https://x/a.png', imageResolution: '1K' } },
+    )
+    const card = w.find('[data-test="delivery-tile-i1"]')
+    expect(card.classes()).toContain('delivery-text-card')
+    expect(card.find('[data-testid="delivery-tile-icon-image"]').exists()).toBe(true)
+    expect(card.find('.delivery-text-card__subtitle').text()).toBe('1K')
+    expect(card.attributes('aria-label')).toBe('图片 主视觉')
+    expect(card.find('[data-test="delivery-edit-i1"]').attributes('title')).toBe('编辑图片')
+    expect(card.find('[data-test="delivery-add-i1"]').attributes('title')).toBe('添加图片节点到当前画布')
+    expect(card.find('[data-test="delivery-locate-i1"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('图片无分辨率时副标题回退「图片」', () => {
+    const w = mountCard(
+      textItem({ nodeId: 'i1', nodeType: 'image', title: '主视觉' }),
+      { id: 'i1', type: 'image', data: { url: 'https://x/a.png' } },
+    )
+    expect(w.find('.delivery-text-card__subtitle').text()).toBe('图片')
+    w.unmount()
+  })
+
+  it('视频：摄像机图标 + 时长副标题 + 视频语义 aria/title，定位常驻右中', () => {
+    const w = mountCard(
+      textItem({ nodeId: 'v1', nodeType: 'video', title: '镜头一 · 成片' }),
+      { id: 'v1', type: 'video', data: { url: 'https://x/v.mp4', durationMs: 12000 } },
+    )
+    const card = w.find('[data-test="delivery-tile-v1"]')
+    expect(card.classes()).toContain('delivery-text-card')
+    expect(card.find('[data-testid="delivery-tile-icon-video"]').exists()).toBe(true)
+    expect(card.find('.delivery-text-card__subtitle').text()).toBe('0:12')
+    expect(card.attributes('aria-label')).toBe('视频 镜头一 · 成片')
+    expect(card.find('[data-test="delivery-edit-v1"]').attributes('title')).toBe('编辑视频')
+    expect(card.find('[data-test="delivery-add-v1"]').attributes('title')).toBe('添加视频节点到当前画布')
+    expect(card.find('[data-test="delivery-locate-v1"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('视频无时长时副标题回退「视频」', () => {
+    const w = mountCard(
+      textItem({ nodeId: 'v1', nodeType: 'video', title: '镜头一 · 成片' }),
+      { id: 'v1', type: 'video', data: { url: 'https://x/v.mp4' } },
+    )
+    expect(w.find('.delivery-text-card__subtitle').text()).toBe('视频')
+    w.unmount()
+  })
+
+  it('图片 / 视频卡同样遵循 hover / 长按显现与单击打开阅读器', async () => {
+    for (const [nodeId, nodeType] of [['i1', 'image'], ['v1', 'video']] as const) {
+      const w = mountCard(
+        textItem({ nodeId, nodeType, title: '产物' }),
+        { id: nodeId, type: nodeType, data: { url: 'https://x/f' } },
+      )
+      const card = w.find('.delivery-text-card')
+      await card.trigger('pointerenter', { pointerType: 'mouse' })
+      expect(card.classes()).toContain('is-actions-visible')
+      await card.trigger('pointerleave', { pointerType: 'mouse' })
+      await card.trigger('click')
+      expect(w.emitted('open')).toHaveLength(1)
+      w.unmount()
+    }
+  })
+})

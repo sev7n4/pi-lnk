@@ -112,13 +112,18 @@ export const MOBILE_NODE_OPEN_VIEWER_KEY: InjectionKey<MobileNodeOpenViewerFn> =
 )
 
 /**
- * SSE 产物长条卡「圆形＋号」⇒ 把产物复制为当前画布上的新节点（文本 / 音频）。
+ * SSE 产物长条卡「圆形＋号」⇒ 把产物复制为当前画布上的新节点（文本 / 音频 / 图片 / 视频）。
  * 与画布新建保持同一落库通道（由 CanvasPage 调 addNode + persistUserEdit + focus）。
  * ⭐ 键名保留 `CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY` 防止消费方契约 churn。
  */
 export type CanvasCreateNodeFromDeliveryPayload =
   | { nodeType?: 'text'; content: string; format?: string; title?: string; sourceNodeId?: string }
-  | { nodeType: 'audio'; media: Record<string, unknown>; title?: string; sourceNodeId?: string }
+  | {
+      nodeType: 'audio' | 'image' | 'video'
+      media: Record<string, unknown>
+      title?: string
+      sourceNodeId?: string
+    }
 export type CanvasCreateTextNodeFromDeliveryFn = (
   payload: CanvasCreateNodeFromDeliveryPayload,
 ) => void

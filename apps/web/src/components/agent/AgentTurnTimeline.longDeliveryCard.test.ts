@@ -9,9 +9,9 @@ import {
 import type { TimelinePart } from './turnTimeline'
 
 /**
- * SSE 文本 / 音频类产物长条卡接线判据（2026-12-29）：
- * 单击 ⇒ 既有阅读器；定位 ⇒ 既有 focusNode；编辑 ⇒ 文本同阅读器 + initialEdit / 音频既有编辑浮层；
- * 圆形＋号 ⇒ 文本复制正文为新文本节点 / 音频复制产物 url 等为新音频节点。
+ * SSE 文本 / 音频 / 图片 / 视频产物长条卡接线判据（2026-12-29）：
+ * 单击 ⇒ 既有阅读器；定位 ⇒ 既有 focusNode；编辑 ⇒ 文本同阅读器 + initialEdit / 媒体既有编辑浮层；
+ * 圆形＋号 ⇒ 文本复制正文为新文本节点 / 媒体复制产物 url 等为同类型新节点。
  */
 const artifact = (over: Partial<Extract<TimelinePart, { kind: 'artifact' }>> = {}): TimelinePart => ({
   kind: 'artifact',
@@ -31,6 +31,7 @@ function mountTimeline(opts: {
   createTextNode?: ReturnType<typeof vi.fn>
   nodes?: unknown[]
   withAudio?: boolean
+  withVideo?: boolean
 } = {}) {
   const provide: Record<symbol, unknown> = {}
   if (opts.viewer) provide[MOBILE_NODE_OPEN_VIEWER_KEY as symbol] = opts.viewer
@@ -44,6 +45,7 @@ function mountTimeline(opts: {
         artifact({ nodeId: 't1', title: '分镜表 v1' }),
         ...(opts.withAudio ? [artifact({ nodeId: 'a1', nodeType: 'audio', title: '旁白 · 第 1 场' })] : []),
         artifact({ nodeId: 'i1', nodeType: 'image', title: '主视觉', url: 'https://x/a.png' }),
+        ...(opts.withVideo ? [artifact({ nodeId: 'v1', nodeType: 'video', title: '镜头一 · 成片' })] : []),
       ],
       canvasNodes: (opts.nodes ?? [
         canvasNode('t1', 'text', { content: '镜头一：撞杯泼酒', format: 'plain' }),
@@ -55,7 +57,23 @@ function mountTimeline(opts: {
               audioModel: 'seed-audio-1.0',
             })]
           : []),
-        canvasNode('i1', 'image', { url: 'https://x/a.png' }),
+        canvasNode('i1', 'image', {
+          url: 'https://x/a.png',
+          prompt: '霓虹街角',
+          imageModel: 'seed-image-1.0',
+          imageAspect: '16:9',
+          imageResolution: '1K',
+          imageCount: 1,
+        }),
+        ...(opts.withVideo
+          ? [canvasNode('v1', 'video', {
+              url: 'https://x/v.mp4',
+              durationMs: 12000,
+              prompt: '镜头缓缓推进',
+              videoModel: 'seed-video-1.0',
+              videoSettings: { aspectRatio: '16:9', duration: 5 },
+            })]
+          : []),
       ]) as never,
     },
     global: { provide },
@@ -64,12 +82,13 @@ function mountTimeline(opts: {
 }
 
 describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
-  it('文本产物走长条卡，媒体产物仍走 96px 磁贴（零回归）', async () => {
+  it('文本与图片产物都走长条卡，定位按钮落在卡内', async () => {
     const w = mountTimeline()
     await w.find('[data-test="delivery-toggle"]').trigger('click')
     expect(w.find('[data-test="delivery-tile-t1"]').classes()).toContain('delivery-text-card')
-    expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-tile')
+    expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-locate-t1"]').exists()).toBe(true)
+    expect(w.find('[data-test="delivery-locate-i1"]').exists()).toBe(true)
     w.unmount()
   })
 
@@ -130,12 +149,11 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
 })
 
 describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）', () => {
-  it('音频产物走长条卡，图片仍走 96px 磁贴，定位按钮在卡内', async () => {
+  it('音频产物走长条卡，定位按钮在卡内', async () => {
     const w = mountTimeline({ withAudio: true })
     await w.find('[data-test="delivery-toggle"]').trigger('click')
     expect(w.find('[data-test="delivery-tile-a1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-locate-a1"]').exists()).toBe(true)
-    expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-tile')
     w.unmount()
   })
 
@@ -202,6 +220,75 @@ describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）
       },
       title: '旁白 · 第 1 场',
       sourceNodeId: 'a1',
+    })
+    w.unmount()
+  })
+})
+
+describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
+  it('图片卡：单击阅读器、定位、编辑浮层、＋号复制图片产物字段', async () => {
+    const viewer = vi.fn()
+    const editor = vi.fn()
+    const createTextNode = vi.fn()
+    const w = mountTimeline({ viewer, editor, createTextNode })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+
+    expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-text-card')
+    await w.find('[data-test="delivery-tile-i1"]').trigger('click')
+    expect(viewer).toHaveBeenCalledWith(expect.objectContaining({ id: 'i1', type: 'image' }))
+
+    await w.find('[data-test="delivery-locate-i1"]').trigger('click')
+    expect(w.emitted('focusNode')).toEqual([['i1']])
+
+    await w.find('[data-test="delivery-edit-i1"]').trigger('click')
+    expect(editor).toHaveBeenCalledWith(expect.objectContaining({ id: 'i1', type: 'image' }))
+
+    await w.find('[data-test="delivery-add-i1"]').trigger('click')
+    expect(createTextNode).toHaveBeenCalledWith({
+      nodeType: 'image',
+      media: {
+        url: 'https://x/a.png',
+        prompt: '霓虹街角',
+        imageModel: 'seed-image-1.0',
+        imageAspect: '16:9',
+        imageResolution: '1K',
+        imageCount: 1,
+      },
+      title: '主视觉',
+      sourceNodeId: 'i1',
+    })
+    w.unmount()
+  })
+
+  it('视频卡：单击阅读器、定位、编辑浮层、＋号复制视频产物字段', async () => {
+    const viewer = vi.fn()
+    const editor = vi.fn()
+    const createTextNode = vi.fn()
+    const w = mountTimeline({ viewer, editor, createTextNode, withVideo: true })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+
+    expect(w.find('[data-test="delivery-tile-v1"]').classes()).toContain('delivery-text-card')
+    await w.find('[data-test="delivery-tile-v1"]').trigger('click')
+    expect(viewer).toHaveBeenCalledWith(expect.objectContaining({ id: 'v1', type: 'video' }))
+
+    await w.find('[data-test="delivery-locate-v1"]').trigger('click')
+    expect(w.emitted('focusNode')).toEqual([['v1']])
+
+    await w.find('[data-test="delivery-edit-v1"]').trigger('click')
+    expect(editor).toHaveBeenCalledWith(expect.objectContaining({ id: 'v1', type: 'video' }))
+
+    await w.find('[data-test="delivery-add-v1"]').trigger('click')
+    expect(createTextNode).toHaveBeenCalledWith({
+      nodeType: 'video',
+      media: {
+        url: 'https://x/v.mp4',
+        durationMs: 12000,
+        prompt: '镜头缓缓推进',
+        videoModel: 'seed-video-1.0',
+        videoSettings: { aspectRatio: '16:9', duration: 5 },
+      },
+      title: '镜头一 · 成片',
+      sourceNodeId: 'v1',
     })
     w.unmount()
   })

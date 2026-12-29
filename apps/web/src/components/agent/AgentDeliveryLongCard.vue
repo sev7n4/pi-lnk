@@ -1,18 +1,28 @@
 <script setup lang="ts">
 /**
- * SSE 对话「本轮产物」里的**文本 / 音频类产物长条卡**（2026-12-29 截图复刻）。
+ * SSE 对话「本轮产物」里的**文本 / 音频 / 图片 / 视频产物长条卡**（2026-12-29 截图复刻）。
  *
  * 基础态（截图紫色虚线框，即下方无按钮那张）：圆角长条矩形框 + 左侧类型图标盒
- * （HTML / T / 音频波形）+ 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
+ * （HTML / T / 音频波形 / 图片 / 视频）+ 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
  * 显现态（截图橙色虚线框，即上方带按钮那张）：PC hover / 移动端长按后，在定位
  * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」——文本进入就地编辑态、复制为新文本
- * 节点；音频进入节点编辑浮层、复制为新音频节点。
+ * 节点；其余三类进入节点编辑浮层、复制为同类型新节点。
  *
  * 单击语义不变：任何端都走父级既有的阅读器打开路径（open）。
  */
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { stripHtmlTags } from '@lnkpi/shared'
 import type { DeliveryItem } from '@/components/agent/deliverySummary'
+
+/** 与既有 deliveryDurationLabel 同口径：节点实况 durationMs → m:ss，缺省返回空串。 */
+function durationLabelOf(data?: Record<string, unknown> | null): string {
+  const ms = data?.durationMs
+  if (typeof ms !== 'number' || ms <= 0) return ''
+  const totalSec = Math.round(ms / 1000)
+  const min = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  return `${min}:${String(sec).padStart(2, '0')}`
+}
 
 const props = defineProps<{
   item: DeliveryItem
@@ -36,22 +46,29 @@ let pressTimer: number | null = null
 
 const actionsVisible = computed(() => hovered.value || longPressed.value)
 const isAudio = computed(() => props.item.nodeType === 'audio')
+const isImage = computed(() => props.item.nodeType === 'image')
+const isVideo = computed(() => props.item.nodeType === 'video')
 const isHtml = computed(() => props.item.format === 'html')
+/** 动作文案实体名（按钮 aria/title 用）。 */
+const entityLabel = computed(() => {
+  if (isAudio.value) return '音频'
+  if (isImage.value) return '图片'
+  if (isVideo.value) return '视频'
+  return '文本'
+})
 /** 可及性/气泡类型名（与既有 deliveryTypeLabel 同源口径）。 */
-const typeLabel = computed(() => (isAudio.value ? '音频' : isHtml.value ? 'HTML 文本' : '文本'))
+const typeLabel = computed(() => (isHtml.value && !isAudio.value && !isImage.value && !isVideo.value
+  ? 'HTML 文本'
+  : entityLabel.value))
 
-/** 副标题：音频取音频节点实况 durationMs（与既有 video 时长徽标同口径）；文本取可见字数。 */
+/** 副标题：媒体取节点实况元数据（时长 / 分辨率），文本取可见字数；不造数、不嗅探。 */
 const subtitle = computed(() => {
   const data = props.node?.data
-  if (isAudio.value) {
-    const ms = data?.durationMs
-    if (typeof ms === 'number' && ms > 0) {
-      const totalSec = Math.round(ms / 1000)
-      const min = Math.floor(totalSec / 60)
-      const sec = totalSec % 60
-      return `${min}:${String(sec).padStart(2, '0')}`
-    }
-    return '音频'
+  if (isAudio.value) return durationLabelOf(data) || '音频'
+  if (isVideo.value) return durationLabelOf(data) || '视频'
+  if (isImage.value) {
+    const resolution = typeof data?.imageResolution === 'string' ? data.imageResolution.trim() : ''
+    return resolution || '图片'
   }
   const raw = typeof data?.content === 'string' ? data.content : ''
   if (!raw) return isHtml.value ? 'HTML 文本' : '纯文本'
@@ -144,6 +161,28 @@ onBeforeUnmount(clearPressTimer)
         aria-hidden="true"
         data-testid="delivery-tile-icon-audio"
       ><path d="M4 12v0M8 8v8M12 5v14M16 9v6M20 11v2" /></svg>
+      <!-- 图片产物：与 NodeTileView 同源的图片图标 -->
+      <svg
+        v-else-if="isImage"
+        class="delivery-text-card__icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        aria-hidden="true"
+        data-testid="delivery-tile-icon-image"
+      ><rect x="2.5" y="3" width="19" height="18" rx="3" /><circle cx="8" cy="9" r="2" /><path d="M21.5 15.5l-5-5L4 21" /></svg>
+      <!-- 视频产物：与 NodeTileView 同源的摄像机图标 -->
+      <svg
+        v-else-if="isVideo"
+        class="delivery-text-card__icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
+        data-testid="delivery-tile-icon-video"
+      ><polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" /></svg>
       <!-- HTML 产物：代码图标（与既有 delivery-tile-icon-html 同源） -->
       <svg
         v-else-if="isHtml"
@@ -178,8 +217,8 @@ onBeforeUnmount(clearPressTimer)
           type="button"
           class="delivery-text-card__edit"
           :data-test="'delivery-edit-' + item.nodeId"
-          :aria-label="'编辑' + (isAudio ? '音频' : '文本') + ' ' + item.title"
-          :title="isAudio ? '编辑音频' : '编辑文本'"
+          :aria-label="'编辑' + entityLabel + ' ' + item.title"
+          :title="'编辑' + entityLabel"
           @click.stop="emit('edit')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
@@ -188,8 +227,8 @@ onBeforeUnmount(clearPressTimer)
           type="button"
           class="delivery-text-card__plus"
           :data-test="'delivery-add-' + item.nodeId"
-          :aria-label="'添加' + (isAudio ? '音频' : '文本') + '节点到画布：' + item.title"
-          :title="isAudio ? '添加音频节点到当前画布' : '添加文本节点到当前画布'"
+          :aria-label="'添加' + entityLabel + '节点到画布：' + item.title"
+          :title="'添加' + entityLabel + '节点到当前画布'"
           @click.stop="emit('addToCanvas')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>

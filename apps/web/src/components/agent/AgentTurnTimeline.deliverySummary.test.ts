@@ -277,9 +277,9 @@ describe('AgentTurnTimeline — 交付条文本系产物可区分', () => {
   })
 })
 
-// ── 2026-11-22：v2 媒体卡改造（D-d 修订：64px 圆 tile → 96px 媒体卡 + 名称行）──
-describe('AgentTurnTimeline — 交付条媒体卡 v2', () => {
-  it('video tile 恒显 ▶（首帧在场即出，不依赖时长元数据）；image tile 无 ▶', async () => {
+// ── 2026-11-22：v2 媒体卡改造；2026-12-29：四类产物统一长条卡（96px 样式仅作未知类型兜底）──
+describe('AgentTurnTimeline — 交付条媒体卡 v2 / 长条卡统一', () => {
+  it('视频/图片产物统一长条卡：视频出摄像机图标、图片出图片图标，不再用 96px ▶ 角标', async () => {
     const w = mountTimeline(
       [
         artifact({ nodeId: 'v1', nodeType: 'video', title: '宣传片', url: 'https://x/v.mp4' }),
@@ -293,8 +293,13 @@ describe('AgentTurnTimeline — 交付条媒体卡 v2', () => {
       },
     )
     await w.find('[data-test="delivery-toggle"]').trigger('click')
-    expect(w.find('[data-test="delivery-tile-v1"] [data-testid="delivery-tile-play"]').exists()).toBe(true)
-    expect(w.find('[data-test="delivery-tile-i1"] [data-testid="delivery-tile-play"]').exists()).toBe(false)
+    const video = w.find('[data-test="delivery-tile-v1"]')
+    const image = w.find('[data-test="delivery-tile-i1"]')
+    expect(video.classes()).toContain('delivery-text-card')
+    expect(image.classes()).toContain('delivery-text-card')
+    expect(video.find('[data-testid="delivery-tile-icon-video"]').exists()).toBe(true)
+    expect(image.find('[data-testid="delivery-tile-icon-image"]').exists()).toBe(true)
+    expect(video.find('[data-testid="delivery-tile-play"]').exists()).toBe(false)
     w.unmount()
   })
 
