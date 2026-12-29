@@ -316,16 +316,11 @@ function onDeliveryLocate(nodeId: string): void {
   observeDeliveryCard('locate', { nodeId })
 }
 
-/** 四类可查看产物（文本/音频/图片/视频）走长条卡，画布总览保持既有 96px 磁贴。 */
-function isLongCardDeliveryItem(item: DeliveryItem): boolean {
-  return !item.digest && isViewableNodeType(item.nodeType)
-}
-
-/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；媒体 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）。 */
+/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；媒体 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）；未知类型 ⇒ 定位兜底。 */
 const deliveryEditor = inject(MOBILE_NODE_OPEN_EDITOR_KEY, null)
 function onDeliveryLongCardEdit(item: DeliveryItem): void {
   const node = deliveryViewerNodeOf(item.nodeId)
-  if (!node) {
+  if (!node || !isViewableNodeType(item.nodeType)) {
     onDeliveryLocate(item.nodeId)
     return
   }
@@ -351,9 +346,16 @@ const DELIVERY_MEDIA_COPY_KEYS = [
 /** 长条卡「圆形＋号」：文本复制正文为新文本节点；媒体复制产物 url/元数据为同类型新节点。 */
 const createTextNodeFromDelivery = inject(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, null)
 function onDeliveryLongCardAdd(item: DeliveryItem): void {
+  if (!isViewableNodeType(item.nodeType) || !createTextNodeFromDelivery) {
+    onDeliveryLocate(item.nodeId)
+    return
+  }
   const node = deliveryViewerNodeOf(item.nodeId)
   const data = node?.data
-  if (!createTextNodeFromDelivery || !data) return
+  if (!data) {
+    onDeliveryLocate(item.nodeId)
+    return
+  }
   if (item.nodeType === 'audio' || item.nodeType === 'image' || item.nodeType === 'video') {
     const url = String(data.url ?? '').trim() || deliveryThumbOf(item.nodeId)
     if (!url) return
@@ -369,8 +371,15 @@ function onDeliveryLongCardAdd(item: DeliveryItem): void {
     })
     return
   }
+  if (item.nodeType !== 'text') {
+    onDeliveryLocate(item.nodeId)
+    return
+  }
   const content = typeof data.content === 'string' ? data.content : ''
-  if (!content) return
+  if (!content) {
+    onDeliveryLocate(item.nodeId)
+    return
+  }
   createTextNodeFromDelivery({
     content,
     format: typeof data.format === 'string' ? data.format : undefined,
@@ -379,39 +388,7 @@ function onDeliveryLongCardAdd(item: DeliveryItem): void {
   })
 }
 
-/** video 时长徽标（节点实况 durationMs，缺省隐藏——D-d）。 */
-function deliveryDurationLabel(nodeId: string): string {
-  const data = deliveryViewerNodeOf(nodeId)?.data
-  const ms = data && typeof data.durationMs === 'number' ? data.durationMs : undefined
-  if (!ms || ms <= 0) return ''
-  const totalSec = Math.round(ms / 1000)
-  const min = Math.floor(totalSec / 60)
-  const sec = totalSec % 60
-  return min > 0 ? `${min}:${String(sec).padStart(2, '0')}` : `0:${String(sec).padStart(2, '0')}`
-}
-
-/**
- * 可读类型名（2026-11-06 补齐；v2 2026-11-22 转用途）：左下类型小字已退役，
- * 现供 aria-label / title（见 deliveryTileAria）——类型字退役后的可及性载体。
- * 纯文本 / HTML 产物 / 画布总览三者图标语义靠媒体区表达，读屏走本派生。
- * ⚠️ 纯派生自 DeliveryItem，不读节点正文、不做内容嗅探（文本节点规格 §4.2）。
- */
-function deliveryTypeLabel(item: DeliveryItem): string {
-  if (item.digest) return '总览'
-  if (item.nodeType === 'text') return item.format === 'html' ? 'HTML' : '文本'
-  if (item.nodeType === 'audio') return '音频'
-  if (item.nodeType === 'video') return '视频'
-  if (item.nodeType === 'image') return '图片'
-  return ''
-}
-
-/** v2 媒体卡：类型字退役后的可及性载体——aria-label / title = 「类型 · 名称」。 */
-function deliveryTileAria(item: DeliveryItem): string {
-  const type = deliveryTypeLabel(item)
-  return type ? `${type} · ${item.title}` : item.title
-}
-
-/** tile 缩略图地址：复用 artifactUrl（part.url 优先、resolveNodeUrl 兜底）。 */
+/** 长条卡缩略图地址：复用 artifactUrl（part.url 优先、resolveNodeUrl 兜底）。 */
 function deliveryThumbOf(nodeId: string): string | undefined {
   const part = (props.parts ?? []).find(
     (p): p is Extract<TimelinePart, { kind: 'artifact' }> => p.kind === 'artifact' && p.nodeId === nodeId,
@@ -1095,10 +1072,9 @@ const rootClass = computed(() =>
       <span class="turn-current-state__text">{{ currentStateText }}</span>
     </div>
 
-    <!-- E2-a 回合产物幽灵摘要（规格 2026-11-04-e2a-ghost-delivery-summary §3）：
-         收起 = tint 文本行 + chevron；展开 = 横向 96px 媒体卡条（v2 2026-11-22：媒体区 64px + 名称行；
-         D-d 横滑，不推走对话流）。tile tap：viewer 解析+inject 命中 ⇒ 直开（一跳）；否则定位兜底（D-c）。
-         定位角标独立命中区（::after 外扩 44px，E-d）。 -->
+    <!-- E2-a 回合产物幽灵摘要（规格 2026-11-04-e2a-ghost-delivery-summary §3；2026-12-29 统一长条卡）：
+         收起 = tint 文本行 + chevron；展开 = 单列产物长条卡（所有类型同款样式，按事件到达序）。
+         tile tap：viewer 解析+inject 命中 ⇒ 直开（一跳）；否则定位兜底（D-c）。 -->
     <div v-if="!deliveryHidden" class="delivery-summary" data-test="delivery-summary">
       <button
         type="button"
@@ -1121,128 +1097,18 @@ const rootClass = computed(() =>
         ><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <div v-if="deliveryExpanded" class="delivery-strip" data-test="delivery-strip">
-        <!-- 文本 / 音频 / 图片 / 视频产物：复刻截图的圆角长条卡（左类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
+        <!-- 所有产物（含未知类型）：复刻截图的圆角长条卡（左缩略图/类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
         <AgentDeliveryLongCard
-          v-for="item in deliveryItems.filter(isLongCardDeliveryItem)"
+          v-for="item in deliveryItems"
           :key="item.nodeId"
           :item="item"
           :node="deliveryViewerNodeOf(item.nodeId) ?? null"
+          :thumb-url="deliveryThumbOf(item.nodeId)"
           @open="onDeliveryTileOpen(item)"
           @locate="onDeliveryLocate(item.nodeId)"
           @edit="onDeliveryLongCardEdit(item)"
           @add-to-canvas="onDeliveryLongCardAdd(item)"
         />
-        <!-- 画布总览：既有 96px 横滑磁贴零回归 -->
-        <div
-          v-if="deliveryItems.some((item) => !isLongCardDeliveryItem(item))"
-          class="delivery-media-strip"
-        >
-        <div v-for="item in deliveryItems.filter((i) => !isLongCardDeliveryItem(i))" :key="item.nodeId" class="delivery-tile-wrap">
-          <button
-            type="button"
-            class="delivery-tile"
-            :data-test="'delivery-tile-' + item.nodeId"
-            :aria-label="deliveryTileAria(item)"
-            :title="deliveryTileAria(item)"
-            @click="onDeliveryTileOpen(item)"
-          >
-            <span class="tile-media-box">
-            <video
-              v-if="deliveryThumbOf(item.nodeId) && item.nodeType === 'video'"
-              :src="`${deliveryThumbOf(item.nodeId)}#t=0.1`"
-              muted
-              preload="metadata"
-              class="tile-media"
-            />
-            <img
-              v-else-if="deliveryThumbOf(item.nodeId)"
-              :src="deliveryThumbOf(item.nodeId)"
-              :alt="item.title"
-              loading="lazy"
-              class="tile-media"
-            />
-            <svg
-              v-else-if="item.nodeType === 'audio'"
-              class="tile-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              aria-hidden="true"
-            ><path d="M4 12v0M8 8v8M12 5v14M16 9v6M20 11v2" /></svg>
-            <!-- HTML 产物换网页/代码图标：与纯文本文档图标分叉（文本节点规格 §4.7 的入口提示） -->
-            <svg
-              v-else-if="item.nodeType === 'text' && item.format === 'html' && !item.digest"
-              class="tile-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-              data-testid="delivery-tile-icon-html"
-            ><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" /></svg>
-            <!-- 画布总览：系统产物单独一枚网格图标 -->
-            <svg
-              v-else-if="item.nodeType === 'text' && item.digest"
-              class="tile-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-              data-testid="delivery-tile-icon-digest"
-            ><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>
-            <svg
-              v-else-if="item.nodeType === 'text'"
-              class="tile-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            ><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4" /><path d="M9 12h6M9 16h6" /></svg>
-            <svg
-              v-else
-              class="tile-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            ><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M4.5 18.5 10 13l4 4 2.5-2.5 3 3" /></svg>
-              <!-- v2 恒显 ▶（2026-11-22 媒体卡改造）：首帧与图片同貌，▶ 是视频唯一稳定区分器；
-                   不依赖时长元数据（时长徽标缺省隐藏口径不变）。glyph 形态同 AgentCanvasOutputs。 -->
-              <span
-                v-if="item.nodeType === 'video' && deliveryThumbOf(item.nodeId)"
-                class="tile-play"
-                data-testid="delivery-tile-play"
-                aria-hidden="true"
-              ><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg></span>
-              <span v-if="deliveryDurationLabel(item.nodeId)" class="duration">{{ deliveryDurationLabel(item.nodeId) }}</span>
-            </span>
-            <!-- v2 名称行（2026-11-22 媒体卡改造）：D-a 派生 title 从 aria 提升为可见层 -->
-            <span class="tile-name" data-testid="delivery-tile-name">{{ item.title }}</span>
-          </button>
-          <button
-            type="button"
-            class="delivery-locate"
-            :data-test="'delivery-locate-' + item.nodeId"
-            :aria-label="'在画布中定位 ' + item.title"
-            @click.stop="onDeliveryLocate(item.nodeId)"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
-          </button>
-        </div>
-        </div>
       </div>
     </div>
 
@@ -1733,8 +1599,7 @@ const rootClass = computed(() =>
   .tether:hover svg.chain { animation: none; }
 }
 
-/* E2-A-DELIVERY-BEGIN — 回合产物幽灵摘要（E-d：仅 --lnk-* 令牌，零 hex；
-   展开过渡 --lnk-duration-fast，reduced-motion 降级直切） */
+/* E2-A-DELIVERY-BEGIN — 回合产物幽灵摘要（仅 --lnk-* 令牌，零 hex；2026-12-29 统一长条卡，旧 96px 磁贴已清理） */
 .delivery-summary {
   margin-top: 6px;
 }
@@ -1765,119 +1630,8 @@ const rootClass = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* Q3 裁切修复（2026-11-05）：横滑媒体区 overflow-x:auto 令 overflow-y 同为 auto，
-     定位角标 top:-5px 上溢出 tile 会被滚动容器上沿裁掉——用头部 padding 预留
-     角标空间（margin 换 padding：padding 在滚动内容盒内，不会被裁）。 */
   margin-top: 0;
-  padding-top: 11px;
   padding-bottom: 2px;
-}
-.delivery-media-strip {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-}
-.delivery-tile-wrap {
-  position: relative;
-  flex-shrink: 0;
-}
-.delivery-tile {
-  position: relative;
-  display: block;
-  width: 96px;
-  padding: 0;
-  border: 0.5px solid var(--lnk-border-default);
-  border-radius: var(--lnk-radius-md);
-  background: var(--lnk-surface-raised);
-  overflow: hidden;
-  cursor: pointer;
-}
-/* v2 媒体区（2026-11-22）：64px 高保持预览辨识力；媒体自明元素（▶/时长）锚定此盒 */
-.delivery-tile .tile-media-box {
-  position: relative;
-  display: block;
-  height: 64px;
-  background: var(--lnk-surface-sunken);
-  border-bottom: 0.5px solid var(--lnk-border-default);
-}
-.delivery-tile .tile-media {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.delivery-tile .tile-icon {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  width: 26px;
-  height: 26px;
-  color: var(--lnk-text-muted);
-}
-.delivery-tile .duration {
-  position: absolute;
-  right: 4px;
-  bottom: 3px;
-  padding: 0 3px;
-  border-radius: 4px;
-  background: var(--lnk-hi-bg);
-  font-size: 10px;
-  color: var(--lnk-hi-text);
-}
-/* v2 名称行（2026-11-22）：D-a 派生 title 提升为可见层；text-primary 实色 + 单行截断 */
-.delivery-tile .tile-name {
-  display: block;
-  padding: 4px 6px;
-  font-size: 11px;
-  line-height: 1.3;
-  text-align: left;
-  color: var(--lnk-text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* v2 恒显 ▶（2026-11-22）：视频类型自明符号；hi 底 hi 字令牌同源（禁硬编码色） */
-.delivery-tile .tile-play {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  width: 22px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--lnk-hi-bg);
-  color: var(--lnk-hi-text);
-}
-.delivery-tile .tile-play svg {
-  width: 10px;
-  height: 10px;
-}
-.delivery-locate {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0.5px solid var(--lnk-border-strong);
-  border-radius: 50%;
-  background: var(--lnk-hi-bg);
-  color: var(--lnk-accent-text);
-  cursor: pointer;
-}
-/* 命中区外扩 20px→44px（AgentSideRail mic 同款手法；只纵向收敛防压邻 tile） */
-.delivery-locate::after {
-  content: '';
-  position: absolute;
-  inset: -12px;
-}
-.delivery-locate svg {
-  width: 11px;
-  height: 11px;
 }
 @media (prefers-reduced-motion: reduce) {
   .delivery-toggle .chevron { transition: none; }

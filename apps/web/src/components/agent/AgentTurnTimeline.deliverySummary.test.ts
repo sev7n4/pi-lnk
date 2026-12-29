@@ -199,13 +199,12 @@ describe('AgentTurnTimeline — 令牌纪律（E-d）', () => {
   })
 })
 
-describe('AgentTurnTimeline — 交付条裁切防回归（2026-11-05 Q3）', () => {
-  it('.delivery-strip 为上溢定位角标（top:-5px）预留头部 padding，防 overflow-x 滚动容器裁切', () => {
+describe('AgentTurnTimeline — 交付条裁切防回归（2026-12-29 定位按钮入卡后）', () => {
+  it('.delivery-strip 无横向滚动容器，定位按钮落在长条卡内，无需上溢 padding 预留', () => {
     const rule = readSelf().match(/\.delivery-strip \{[^}]*\}/)
     expect(rule, '.delivery-strip 规则必须在位').toBeTruthy()
-    const pt = rule![0].match(/padding-top\s*:\s*(\d+)px/)
-    expect(pt, '必须以 px 显式设置 padding-top').toBeTruthy()
-    expect(Number(pt![1]), '头部预留须 ≥6px（角标上溢 5px + 1px 余量）').toBeGreaterThanOrEqual(6)
+    expect(rule![0]).not.toContain('overflow-x: auto')
+    expect(rule![0]).toContain('flex-direction: column;')
   })
 })
 
@@ -277,9 +276,9 @@ describe('AgentTurnTimeline — 交付条文本系产物可区分', () => {
   })
 })
 
-// ── 2026-11-22：v2 媒体卡改造；2026-12-29：四类产物统一长条卡（96px 样式仅作未知类型兜底）──
-describe('AgentTurnTimeline — 交付条媒体卡 v2 / 长条卡统一', () => {
-  it('视频/图片产物统一长条卡：视频出摄像机图标、图片出图片图标，不再用 96px ▶ 角标', async () => {
+// ── 2026-12-29：所有产物统一长条卡；旧 96px 磁贴样式彻底清理 ──
+describe('AgentTurnTimeline — 交付条产物长条卡统一', () => {
+  it('视频/图片产物统一缩略图长条卡：视频首帧 + ▶，图片缩略图无 ▶', async () => {
     const w = mountTimeline(
       [
         artifact({ nodeId: 'v1', nodeType: 'video', title: '宣传片', url: 'https://x/v.mp4' }),
@@ -297,9 +296,10 @@ describe('AgentTurnTimeline — 交付条媒体卡 v2 / 长条卡统一', () => 
     const image = w.find('[data-test="delivery-tile-i1"]')
     expect(video.classes()).toContain('delivery-text-card')
     expect(image.classes()).toContain('delivery-text-card')
-    expect(video.find('[data-testid="delivery-tile-icon-video"]').exists()).toBe(true)
-    expect(image.find('[data-testid="delivery-tile-icon-image"]').exists()).toBe(true)
-    expect(video.find('[data-testid="delivery-tile-play"]').exists()).toBe(false)
+    expect(video.find('[data-testid="delivery-tile-thumb"]').element.tagName.toLowerCase()).toBe('video')
+    expect(video.find('[data-testid="delivery-tile-play"]').exists()).toBe(true)
+    expect(image.find('[data-testid="delivery-tile-thumb"]').element.tagName.toLowerCase()).toBe('img')
+    expect(image.find('[data-testid="delivery-tile-play"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -315,19 +315,29 @@ describe('AgentTurnTimeline — 交付条媒体卡 v2 / 长条卡统一', () => 
     w.unmount()
   })
 
-  it('静态契约：圆角回归 --lnk-radius-md（control-sm 32px 误用致正圆的修复）、卡宽 96px、名称行/▶ 样式在位、类型字样式退役', () => {
+  it('未知类型产物与已知类型同 UI，无 96px 兜底磁贴', async () => {
+    const w = mountTimeline(
+      [artifact({ nodeId: 'u1', nodeType: 'unknown-kind', title: '未知产物' })],
+      { nodes: [canvasNode('u1', 'unknown-kind', {})] },
+    )
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    const tile = w.find('[data-test="delivery-tile-u1"]')
+    expect(tile.classes()).toContain('delivery-text-card')
+    expect(tile.find('[data-testid="delivery-tile-icon-unknown"]').exists()).toBe(true)
+    expect(tile.find('[data-test="delivery-locate-u1"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('静态契约：旧 96px 磁贴模板与样式完全清理，交付条为单列长条卡容器', () => {
     const src = readSelf()
-    const rule = src.match(/\.delivery-tile \{[^}]*\}/)
-    expect(rule, '.delivery-tile 规则必须在位').toBeTruthy()
-    expect(rule![0]).toContain('width: 96px')
-    expect(rule![0]).toContain('var(--lnk-radius-md)')
-    expect(rule![0], 'control-sm 在 64~96px 方块上=正圆/胶囊，禁再用于 tile').not.toContain('control-sm')
-    expect(src).toContain('.tile-media-box')
-    expect(src).toContain('.tile-play')
-    expect(src).not.toContain('.tile-type')
-    const nameRule = src.match(/\.delivery-tile \.tile-name \{[^}]*\}/)
-    expect(nameRule, '.tile-name 规则必须在位').toBeTruthy()
-    expect(nameRule![0]).toContain('var(--lnk-text-primary)')
-    expect(nameRule![0]).toContain('text-overflow: ellipsis')
+    expect(src).not.toContain('delivery-media-strip')
+    expect(src).not.toContain('delivery-tile-wrap')
+    expect(src).not.toContain('.delivery-tile {')
+    expect(src).not.toContain('.tile-media-box')
+    expect(src).not.toContain('.tile-play')
+    expect(src).not.toContain('width: 96px')
+    expect(src).not.toContain('.delivery-locate {')
+    expect(src).toContain('.delivery-strip {')
+    expect(src).toContain('flex-direction: column;')
   })
 })

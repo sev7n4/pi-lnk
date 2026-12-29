@@ -1,16 +1,16 @@
 <script setup lang="ts">
 /**
- * SSE 对话「本轮产物」里的**文本 / 音频 / 图片 / 视频产物长条卡**（2026-12-29 截图复刻）。
+ * SSE 对话「本轮产物」里的**产物长条卡**（2026-12-29 截图复刻；所有产物统一此 UI）。
  *
  * 基础态（截图紫色虚线框，即下方无按钮那张）：圆角长条矩形框 + 左侧类型图标盒
- * （HTML / T / 音频波形 / 图片 / 视频）+ 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
+ * （HTML / T / 音频波形 / 图片缩略图 / 视频首帧缩略图 + ▶ / 未知类型通用图标）
+ * + 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
  * 显现态（截图橙色虚线框，即上方带按钮那张）：PC hover / 移动端长按后，在定位
- * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」——文本进入就地编辑态、复制为新文本
- * 节点；其余三类进入节点编辑浮层、复制为同类型新节点。
+ * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」。
  *
  * 单击语义不变：任何端都走父级既有的阅读器打开路径（open）。
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { stripHtmlTags } from '@lnkpi/shared'
 import type { DeliveryItem } from '@/components/agent/deliverySummary'
 
@@ -28,6 +28,8 @@ const props = defineProps<{
   item: DeliveryItem
   /** 画布节点本体（与画布同源，提供正文与 format） */
   node?: { id: string; type: string; data?: Record<string, unknown> | null } | null
+  /** 产物缩略图地址：与既有 tile 同源，优先 part.url、resolveNodeUrl 兜底 */
+  thumbUrl?: string
 }>()
 
 const emit = defineEmits<{
@@ -54,14 +56,16 @@ const entityLabel = computed(() => {
   if (isAudio.value) return '音频'
   if (isImage.value) return '图片'
   if (isVideo.value) return '视频'
-  return '文本'
+  if (props.item.nodeType === 'text') return '文本'
+  return '产物'
 })
-/** 可及性/气泡类型名（与既有 deliveryTypeLabel 同源口径）。 */
-const typeLabel = computed(() => (isHtml.value && !isAudio.value && !isImage.value && !isVideo.value
-  ? 'HTML 文本'
-  : entityLabel.value))
+/** 可及性/气泡类型名（未知类型一律「产物」，不暴露内部 nodeType）。 */
+const typeLabel = computed(() => {
+  if (props.item.nodeType !== 'text') return entityLabel.value
+  return isHtml.value ? 'HTML 文本' : '文本'
+})
 
-/** 副标题：媒体取节点实况元数据（时长 / 分辨率），文本取可见字数；不造数、不嗅探。 */
+/** 副标题：媒体取节点实况元数据（时长 / 分辨率），文本取可见字数；未知类型不造数。 */
 const subtitle = computed(() => {
   const data = props.node?.data
   if (isAudio.value) return durationLabelOf(data) || '音频'
@@ -70,11 +74,40 @@ const subtitle = computed(() => {
     const resolution = typeof data?.imageResolution === 'string' ? data.imageResolution.trim() : ''
     return resolution || '图片'
   }
-  const raw = typeof data?.content === 'string' ? data.content : ''
-  if (!raw) return isHtml.value ? 'HTML 文本' : '纯文本'
-  const count = isHtml.value ? stripHtmlTags(raw).length : raw.length
-  return `共 ${count} 字`
+  if (props.item.nodeType === 'text') {
+    const raw = typeof data?.content === 'string' ? data.content : ''
+    if (!raw) return isHtml.value ? 'HTML 文本' : '纯文本'
+    const count = isHtml.value ? stripHtmlTags(raw).length : raw.length
+    return `共 ${count} 字`
+  }
+  return '产物'
 })
+
+/** 缩略图：优先 part.url / resolveNodeUrl，其次节点本体 url；图片加载失败回退类型图标。 */
+const thumbSrc = computed(() => {
+  if (!isImage.value && !isVideo.value) return ''
+  const fromPart = typeof props.thumbUrl === 'string' ? props.thumbUrl.trim() : ''
+  const fromNode = typeof props.node?.data?.url === 'string' ? props.node.data.url.trim() : ''
+  return fromPart || fromNode
+})
+const posterSrc = computed(() => {
+  const poster = props.node?.data?.poster
+  return typeof poster === 'string' && poster.trim() ? poster.trim() : undefined
+})
+const thumbFailed = ref(false)
+watch(thumbSrc, () => { thumbFailed.value = false })
+const hasThumb = computed(() => Boolean(thumbSrc.value) && !thumbFailed.value)
+
+/** 与 NodeTileView 同口径：无海报时主动取首帧（preload=metadata 已解码首帧），避免纯黑框。 */
+const videoThumbRef = ref<HTMLVideoElement | null>(null)
+function onVideoMeta() {
+  if (!videoThumbRef.value) return
+  try {
+    videoThumbRef.value.currentTime = 0.1
+  } catch {
+    /* 个别浏览器 metadata 阶段不允许 seek，忽略即可 */
+  }
+}
 
 function clearPressTimer() {
   if (pressTimer !== null) {
@@ -148,10 +181,37 @@ onBeforeUnmount(clearPressTimer)
     @keydown.enter.prevent="onCardKeydown"
     @keydown.space.prevent="onCardKeydown"
   >
-    <span class="delivery-text-card__icon-box" aria-hidden="true">
+    <span
+      class="delivery-text-card__icon-box"
+      :class="{ 'is-media-thumb': hasThumb }"
+      aria-hidden="true"
+    >
+      <!-- 图片产物：图片缩略图（与既有 tile 同源 url，加载失败回退图标） -->
+      <img
+        v-if="isImage && hasThumb"
+        class="delivery-text-card__thumb"
+        :src="thumbSrc"
+        :alt="item.title"
+        loading="lazy"
+        data-testid="delivery-tile-thumb"
+        @error="thumbFailed = true"
+      />
+      <!-- 视频产物：首帧缩略图（poster 优先，否则 metadata 阶段 seek 0.1s） -->
+      <video
+        v-else-if="isVideo && hasThumb"
+        ref="videoThumbRef"
+        class="delivery-text-card__thumb"
+        :src="thumbSrc"
+        :poster="posterSrc"
+        muted
+        preload="metadata"
+        data-testid="delivery-tile-thumb"
+        @loadedmetadata="onVideoMeta"
+        @error="thumbFailed = true"
+      />
       <!-- 音频产物：与既有媒体磁贴同源的波形图标 -->
       <svg
-        v-if="isAudio"
+        v-else-if="isAudio"
         class="delivery-text-card__icon"
         viewBox="0 0 24 24"
         fill="none"
@@ -161,7 +221,7 @@ onBeforeUnmount(clearPressTimer)
         aria-hidden="true"
         data-testid="delivery-tile-icon-audio"
       ><path d="M4 12v0M8 8v8M12 5v14M16 9v6M20 11v2" /></svg>
-      <!-- 图片产物：与 NodeTileView 同源的图片图标 -->
+      <!-- 图片无缩略图时的图标回退 -->
       <svg
         v-else-if="isImage"
         class="delivery-text-card__icon"
@@ -172,7 +232,7 @@ onBeforeUnmount(clearPressTimer)
         aria-hidden="true"
         data-testid="delivery-tile-icon-image"
       ><rect x="2.5" y="3" width="19" height="18" rx="3" /><circle cx="8" cy="9" r="2" /><path d="M21.5 15.5l-5-5L4 21" /></svg>
-      <!-- 视频产物：与 NodeTileView 同源的摄像机图标 -->
+      <!-- 视频无首帧时的摄像机图标回退 -->
       <svg
         v-else-if="isVideo"
         class="delivery-text-card__icon"
@@ -185,7 +245,7 @@ onBeforeUnmount(clearPressTimer)
       ><polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" /></svg>
       <!-- HTML 产物：代码图标（与既有 delivery-tile-icon-html 同源） -->
       <svg
-        v-else-if="isHtml"
+        v-else-if="item.nodeType === 'text' && isHtml"
         class="delivery-text-card__icon"
         viewBox="0 0 24 24"
         fill="none"
@@ -197,7 +257,7 @@ onBeforeUnmount(clearPressTimer)
       ><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" /></svg>
       <!-- 纯文本 / markdown：文档 + T 字形 -->
       <svg
-        v-else
+        v-else-if="item.nodeType === 'text'"
         class="delivery-text-card__icon"
         viewBox="0 0 24 24"
         fill="none"
@@ -206,6 +266,24 @@ onBeforeUnmount(clearPressTimer)
         stroke-linecap="round"
         stroke-linejoin="round"
       ><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4" /><path d="M8.5 12h7M12 12v6" /></svg>
+      <!-- 未知类型：通用产物图标（与已知类型同一张长条卡，零 96px 兜底样式） -->
+      <svg
+        v-else
+        class="delivery-text-card__icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        data-testid="delivery-tile-icon-unknown"
+      ><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M8 12h8M12 8v8" /></svg>
+      <!-- 视频恒显 ▶：首帧缩略图与图片同貌时唯一稳定区分器 -->
+      <span
+        v-if="isVideo"
+        class="delivery-text-card__play"
+        data-testid="delivery-tile-play"
+      ><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg></span>
     </span>
     <span class="delivery-text-card__body">
       <span class="delivery-text-card__title" data-testid="delivery-tile-name">{{ item.title }}</span>
@@ -285,8 +363,8 @@ onBeforeUnmount(clearPressTimer)
   background: var(--lnk-surface-sunken);
   color: var(--lnk-text-secondary);
 }
-/* 截图右上角折角（文档感） */
-.delivery-text-card__icon-box::after {
+/* 截图右上角折角（文档感）：只用于文档/音频图标盒，缩略图盒不折角 */
+.delivery-text-card__icon-box:not(.is-media-thumb)::after {
   content: '';
   position: absolute;
   top: 0;
@@ -297,6 +375,29 @@ onBeforeUnmount(clearPressTimer)
 .delivery-text-card__icon {
   width: 22px;
   height: 22px;
+}
+.delivery-text-card__thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.delivery-text-card__play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--lnk-radius-full);
+  background: var(--lnk-hi-bg);
+  color: var(--lnk-hi-text);
+}
+.delivery-text-card__play svg {
+  width: 11px;
+  height: 11px;
 }
 .delivery-text-card__body {
   display: flex;

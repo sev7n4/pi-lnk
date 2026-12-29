@@ -234,6 +234,8 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
     await w.find('[data-test="delivery-toggle"]').trigger('click')
 
     expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-text-card')
+    expect(w.find('[data-test="delivery-tile-i1"] [data-testid="delivery-tile-thumb"]').attributes('src')).toBe('https://x/a.png')
+    expect(w.find('[data-test="delivery-tile-i1"] [data-testid="delivery-tile-play"]').exists()).toBe(false)
     await w.find('[data-test="delivery-tile-i1"]').trigger('click')
     expect(viewer).toHaveBeenCalledWith(expect.objectContaining({ id: 'i1', type: 'image' }))
 
@@ -268,6 +270,8 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
     await w.find('[data-test="delivery-toggle"]').trigger('click')
 
     expect(w.find('[data-test="delivery-tile-v1"]').classes()).toContain('delivery-text-card')
+    expect(w.find('[data-test="delivery-tile-v1"] [data-testid="delivery-tile-thumb"]').attributes('src')).toBe('https://x/v.mp4')
+    expect(w.find('[data-test="delivery-tile-v1"] [data-testid="delivery-tile-play"]').exists()).toBe(true)
     await w.find('[data-test="delivery-tile-v1"]').trigger('click')
     expect(viewer).toHaveBeenCalledWith(expect.objectContaining({ id: 'v1', type: 'video' }))
 
@@ -290,6 +294,37 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
       title: '镜头一 · 成片',
       sourceNodeId: 'v1',
     })
+    w.unmount()
+  })
+})
+
+describe('AgentTurnTimeline — 未知类型产物接线兜底', () => {
+  it('未知类型与已知产物同款长条卡，编辑与＋号均降级为定位（无死按钮）', async () => {
+    const viewer = vi.fn()
+    const editor = vi.fn()
+    const createTextNode = vi.fn()
+    const w = mount(AgentTurnTimeline, {
+      props: {
+        parts: [artifact({ nodeId: 'u1', nodeType: 'mystery', title: '未知产物' })],
+        canvasNodes: [canvasNode('u1', 'mystery', {})] as never,
+      },
+      global: {
+        provide: {
+          [MOBILE_NODE_OPEN_VIEWER_KEY as symbol]: viewer,
+          [MOBILE_NODE_OPEN_EDITOR_KEY as symbol]: editor,
+          [CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY as symbol]: createTextNode,
+        },
+      },
+      attachTo: document.body,
+    })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    expect(w.find('[data-test="delivery-tile-u1"]').classes()).toContain('delivery-text-card')
+    await w.find('[data-test="delivery-edit-u1"]').trigger('click')
+    await w.find('[data-test="delivery-add-u1"]').trigger('click')
+    expect(w.emitted('focusNode')).toEqual([['u1'], ['u1']])
+    expect(viewer).not.toHaveBeenCalled()
+    expect(editor).not.toHaveBeenCalled()
+    expect(createTextNode).not.toHaveBeenCalled()
     w.unmount()
   })
 })

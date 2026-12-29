@@ -17,9 +17,10 @@ function mountCard(
     type: 'text',
     data: { content: '镜头一，共 34 个分镜', format: 'plain' },
   },
+  thumbUrl?: string,
 ) {
   return mount(AgentDeliveryLongCard, {
-    props: { item, node },
+    props: { item, node, thumbUrl },
     attachTo: document.body,
   })
 }
@@ -173,15 +174,21 @@ describe('AgentDeliveryLongCard — 音频产物同步长条卡', () => {
   })
 })
 
-describe('AgentDeliveryLongCard — 图片 / 视频产物同步长条卡', () => {
-  it('图片：图片图标 + 分辨率副标题 + 图片语义 aria/title，定位常驻右中', () => {
+describe('AgentDeliveryLongCard — 图片 / 视频缩略图长条卡', () => {
+  it('图片：用图片缩略图（非图标）+ 分辨率副标题 + 图片语义 aria/title，无 ▶', () => {
     const w = mountCard(
       textItem({ nodeId: 'i1', nodeType: 'image', title: '主视觉' }),
       { id: 'i1', type: 'image', data: { url: 'https://x/a.png', imageResolution: '1K' } },
+      'https://x/a.png',
     )
     const card = w.find('[data-test="delivery-tile-i1"]')
     expect(card.classes()).toContain('delivery-text-card')
-    expect(card.find('[data-testid="delivery-tile-icon-image"]').exists()).toBe(true)
+    const thumb = card.find('[data-testid="delivery-tile-thumb"]')
+    expect(thumb.exists()).toBe(true)
+    expect(thumb.element.tagName.toLowerCase()).toBe('img')
+    expect(thumb.attributes('src')).toBe('https://x/a.png')
+    expect(card.find('.delivery-text-card__icon-box').classes()).toContain('is-media-thumb')
+    expect(card.find('[data-testid="delivery-tile-play"]').exists()).toBe(false)
     expect(card.find('.delivery-text-card__subtitle').text()).toBe('1K')
     expect(card.attributes('aria-label')).toBe('图片 主视觉')
     expect(card.find('[data-test="delivery-edit-i1"]').attributes('title')).toBe('编辑图片')
@@ -190,23 +197,41 @@ describe('AgentDeliveryLongCard — 图片 / 视频产物同步长条卡', () =>
     w.unmount()
   })
 
-  it('图片无分辨率时副标题回退「图片」', () => {
+  it('图片无缩略图/加载失败时回退类型图标，保持同一长条卡 UI', async () => {
     const w = mountCard(
       textItem({ nodeId: 'i1', nodeType: 'image', title: '主视觉' }),
-      { id: 'i1', type: 'image', data: { url: 'https://x/a.png' } },
+      { id: 'i1', type: 'image', data: {} },
     )
+    expect(w.find('[data-testid="delivery-tile-icon-image"]').exists()).toBe(true)
+    expect(w.find('[data-testid="delivery-tile-thumb"]').exists()).toBe(false)
     expect(w.find('.delivery-text-card__subtitle').text()).toBe('图片')
+
+    const failed = mountCard(
+      textItem({ nodeId: 'i1', nodeType: 'image', title: '主视觉' }),
+      { id: 'i1', type: 'image', data: { url: 'https://x/broken.png' } },
+      'https://x/broken.png',
+    )
+    await failed.find('[data-testid="delivery-tile-thumb"]').trigger('error')
+    expect(failed.find('[data-testid="delivery-tile-icon-image"]').exists()).toBe(true)
+    expect(failed.find('.delivery-text-card__icon-box').classes()).not.toContain('is-media-thumb')
+    failed.unmount()
     w.unmount()
   })
 
-  it('视频：摄像机图标 + 时长副标题 + 视频语义 aria/title，定位常驻右中', () => {
+  it('视频：用首帧缩略图 + 恒显 ▶ 按钮 + 时长副标题 + 视频语义 aria/title', () => {
     const w = mountCard(
       textItem({ nodeId: 'v1', nodeType: 'video', title: '镜头一 · 成片' }),
-      { id: 'v1', type: 'video', data: { url: 'https://x/v.mp4', durationMs: 12000 } },
+      { id: 'v1', type: 'video', data: { url: 'https://x/v.mp4', durationMs: 12000, poster: 'https://x/p.png' } },
+      'https://x/v.mp4',
     )
     const card = w.find('[data-test="delivery-tile-v1"]')
     expect(card.classes()).toContain('delivery-text-card')
-    expect(card.find('[data-testid="delivery-tile-icon-video"]').exists()).toBe(true)
+    const thumb = card.find('[data-testid="delivery-tile-thumb"]')
+    expect(thumb.exists()).toBe(true)
+    expect(thumb.element.tagName.toLowerCase()).toBe('video')
+    expect(thumb.attributes('src')).toBe('https://x/v.mp4')
+    expect(thumb.attributes('poster')).toBe('https://x/p.png')
+    expect(card.find('[data-testid="delivery-tile-play"]').exists()).toBe(true)
     expect(card.find('.delivery-text-card__subtitle').text()).toBe('0:12')
     expect(card.attributes('aria-label')).toBe('视频 镜头一 · 成片')
     expect(card.find('[data-test="delivery-edit-v1"]').attributes('title')).toBe('编辑视频')
@@ -215,11 +240,13 @@ describe('AgentDeliveryLongCard — 图片 / 视频产物同步长条卡', () =>
     w.unmount()
   })
 
-  it('视频无时长时副标题回退「视频」', () => {
+  it('视频无首帧时回退摄像机图标，仍保留 ▶ 以区分图片', () => {
     const w = mountCard(
       textItem({ nodeId: 'v1', nodeType: 'video', title: '镜头一 · 成片' }),
-      { id: 'v1', type: 'video', data: { url: 'https://x/v.mp4' } },
+      { id: 'v1', type: 'video', data: {} },
     )
+    expect(w.find('[data-testid="delivery-tile-icon-video"]').exists()).toBe(true)
+    expect(w.find('[data-testid="delivery-tile-play"]').exists()).toBe(true)
     expect(w.find('.delivery-text-card__subtitle').text()).toBe('视频')
     w.unmount()
   })
@@ -229,6 +256,7 @@ describe('AgentDeliveryLongCard — 图片 / 视频产物同步长条卡', () =>
       const w = mountCard(
         textItem({ nodeId, nodeType, title: '产物' }),
         { id: nodeId, type: nodeType, data: { url: 'https://x/f' } },
+        'https://x/f',
       )
       const card = w.find('.delivery-text-card')
       await card.trigger('pointerenter', { pointerType: 'mouse' })
@@ -238,5 +266,24 @@ describe('AgentDeliveryLongCard — 图片 / 视频产物同步长条卡', () =>
       expect(w.emitted('open')).toHaveLength(1)
       w.unmount()
     }
+  })
+})
+
+describe('AgentDeliveryLongCard — 未知类型产物零兜底样式', () => {
+  it('未知 nodeType 仍渲染同款长条卡：通用图标 + 产物副标题 + 右中定位 + hover 动作', async () => {
+    const w = mountCard(
+      textItem({ nodeId: 'u1', nodeType: 'mystery', title: '未知产物' }),
+      null,
+    )
+    const card = w.find('[data-test="delivery-tile-u1"]')
+    expect(card.classes()).toContain('delivery-text-card')
+    expect(card.classes()).not.toContain('delivery-tile')
+    expect(card.find('[data-testid="delivery-tile-icon-unknown"]').exists()).toBe(true)
+    expect(card.find('.delivery-text-card__subtitle').text()).toBe('产物')
+    expect(card.attributes('aria-label')).toBe('产物 未知产物')
+    expect(card.find('[data-test="delivery-locate-u1"]').exists()).toBe(true)
+    await card.trigger('pointerenter', { pointerType: 'mouse' })
+    expect(card.classes()).toContain('is-actions-visible')
+    w.unmount()
   })
 })
