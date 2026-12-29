@@ -34,9 +34,15 @@ import { resolveModelDisplayName } from '@/utils/model-display'
 import type { DeliveryReceipt } from '@lnkpi/shared'
 import { tuneSheetOpen, tuneNodeId, openProposeTuneSheet } from './proposeWaitActions'
 import { useAutoApproveGeneration } from '@/composables/useAutoApproveGeneration'
-import { CANVAS_NODE_CANCEL_KEY, isViewableNodeType, MOBILE_NODE_OPEN_VIEWER_KEY } from '@/composables/canvasNodeActions'
+import {
+  CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
+  CANVAS_NODE_CANCEL_KEY,
+  isViewableNodeType,
+  MOBILE_NODE_OPEN_VIEWER_KEY,
+} from '@/composables/canvasNodeActions'
 import { deliveryCountLabel, hasRunningGeneration, turnDeliveryItems, type DeliveryItem } from '@/components/agent/deliverySummary'
 import { observeDeliveryCard } from '@/components/agent/deliveryMetrics'
+import AgentTextDeliveryCard from '@/components/agent/AgentTextDeliveryCard.vue'
 import ProposeTuneSheet from './ProposeTuneSheet.vue'
 import type { AgentTaskProgressState } from './agentTaskProgress'
 import { turnLiveStatus } from './activityLine'
@@ -307,6 +313,37 @@ function onDeliveryTileOpen(item: { nodeId: string; digest?: true }): void {
 function onDeliveryLocate(nodeId: string): void {
   onLocate(nodeId)
   observeDeliveryCard('locate', { nodeId })
+}
+
+/** 文本类产物走复刻截图的长条卡，媒体类保持既有 96px 磁贴。 */
+function isTextDeliveryItem(item: DeliveryItem): boolean {
+  return item.nodeType === 'text' && !item.digest
+}
+
+/** 文本产物「编辑」⇒ 复用既有文本阅读器，但直接进入就地编辑态（PC/移动同源）。 */
+function onDeliveryTextEdit(item: DeliveryItem): void {
+  const node = deliveryViewerNodeOf(item.nodeId)
+  if (node && deliveryViewer) {
+    deliveryViewer({ ...node, initialEdit: true })
+    observeDeliveryCard('viewer_open', { nodeId: item.nodeId })
+  } else {
+    onDeliveryLocate(item.nodeId)
+  }
+}
+
+/** 文本产物「圆形＋号」⇒ 把该产物文本复制到当前画布的新文本节点。 */
+const createTextNodeFromDelivery = inject(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, null)
+function onDeliveryTextAdd(item: DeliveryItem): void {
+  const node = deliveryViewerNodeOf(item.nodeId)
+  const data = node?.data
+  const content = typeof data?.content === 'string' ? data.content : ''
+  if (!createTextNodeFromDelivery || !content) return
+  createTextNodeFromDelivery({
+    content,
+    format: typeof data?.format === 'string' ? data.format : undefined,
+    title: item.title,
+    sourceNodeId: item.nodeId,
+  })
 }
 
 /** video 时长徽标（节点实况 durationMs，缺省隐藏——D-d）。 */
@@ -1051,7 +1088,23 @@ const rootClass = computed(() =>
         ><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <div v-if="deliveryExpanded" class="delivery-strip" data-test="delivery-strip">
-        <div v-for="item in deliveryItems" :key="item.nodeId" class="delivery-tile-wrap">
+        <!-- 文本类产物：复刻截图的圆角长条卡（左类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
+        <AgentTextDeliveryCard
+          v-for="item in deliveryItems.filter(isTextDeliveryItem)"
+          :key="item.nodeId"
+          :item="item"
+          :node="deliveryViewerNodeOf(item.nodeId) ?? null"
+          @open="onDeliveryTileOpen(item)"
+          @locate="onDeliveryLocate(item.nodeId)"
+          @edit="onDeliveryTextEdit(item)"
+          @add-to-canvas="onDeliveryTextAdd(item)"
+        />
+        <!-- 媒体类产物：既有 96px 横滑磁贴零回归 -->
+        <div
+          v-if="deliveryItems.some((item) => !isTextDeliveryItem(item))"
+          class="delivery-media-strip"
+        >
+        <div v-for="item in deliveryItems.filter((i) => !isTextDeliveryItem(i))" :key="item.nodeId" class="delivery-tile-wrap">
           <button
             type="button"
             class="delivery-tile"
@@ -1155,6 +1208,7 @@ const rootClass = computed(() =>
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
           </button>
+        </div>
         </div>
       </div>
     </div>
@@ -1676,13 +1730,18 @@ const rootClass = computed(() =>
 }
 .delivery-strip {
   display: flex;
+  flex-direction: column;
   gap: 8px;
-  /* Q3 裁切修复（2026-11-05）：overflow-x:auto 令 overflow-y 同为 auto，
+  /* Q3 裁切修复（2026-11-05）：横滑媒体区 overflow-x:auto 令 overflow-y 同为 auto，
      定位角标 top:-5px 上溢出 tile 会被滚动容器上沿裁掉——用头部 padding 预留
      角标空间（margin 换 padding：padding 在滚动内容盒内，不会被裁）。 */
   margin-top: 0;
   padding-top: 11px;
   padding-bottom: 2px;
+}
+.delivery-media-strip {
+  display: flex;
+  gap: 8px;
   overflow-x: auto;
 }
 .delivery-tile-wrap {

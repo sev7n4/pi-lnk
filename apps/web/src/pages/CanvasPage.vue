@@ -186,6 +186,7 @@ import {
   MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY,
   MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
+  CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
 } from '@/composables/canvasNodeActions'
@@ -3093,10 +3094,34 @@ const mobileViewerNode = ref<{
   id?: string
   type: 'image' | 'video' | 'audio' | 'text'
   data?: any
+  initialEdit?: boolean
 } | null>(null)
 
-provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any }) => {
+provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any; initialEdit?: boolean }) => {
   mobileViewerNode.value = node
+})
+
+/** SSE 文本产物「圆形＋号」⇒ 复制其内容到当前画布的新文本节点并选中聚焦。 */
+provide(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, (payload: {
+  content: string
+  format?: string
+  title?: string
+  sourceNodeId?: string
+}) => {
+  const src = payload.sourceNodeId ? findNodeById(payload.sourceNodeId) : undefined
+  const position = src
+    ? { x: src.position.x + 48, y: src.position.y + 48 }
+    : screenToFlowPoint(window.innerWidth / 2, window.innerHeight / 2)
+  const id = addNode('text', {
+    content: payload.content,
+    ...(payload.format ? { format: payload.format } : {}),
+    ...(payload.title ? { label: payload.title } : {}),
+    status: 'idle',
+    textModel: getProviderConfig('text').model,
+  }, { position })
+  selectOnlyNode(id)
+  persistUserEdit()
+  void focusNodeById(id)
 })
 
 /** 移动端时间线 ⤢ → 1:1 编辑浮层（复用同一 VideoTimelineCard，壳层单一拥有）。 */
@@ -6918,7 +6943,9 @@ onUnmounted(() => {
       v-if="!isMobileLayout && mobileViewerNode"
       :type="mobileViewerNode.type"
       :data="mobileViewerNode.data"
+      :initial-edit="mobileViewerNode.initialEdit"
       @close="closeMobileViewer"
+      @content-save="(content: string) => mobileViewerNode?.id && handleMobileViewerContentSave(mobileViewerNode.id, content)"
     />
 
     <MembershipModal v-model="showMembership" />

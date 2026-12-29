@@ -1,0 +1,133 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import AgentTextDeliveryCard from './AgentTextDeliveryCard.vue'
+import type { DeliveryItem } from './deliverySummary'
+
+const textItem = (over: Partial<DeliveryItem> = {}): DeliveryItem => ({
+  nodeId: 't1',
+  nodeType: 'text',
+  title: '分镜表 v1',
+  ...over,
+})
+
+function mountCard(
+  item: DeliveryItem = textItem(),
+  node: { id: string; type: string; data?: Record<string, unknown> } | null = {
+    id: 't1',
+    type: 'text',
+    data: { content: '镜头一，共 34 个分镜', format: 'plain' },
+  },
+) {
+  return mount(AgentTextDeliveryCard, {
+    props: { item, node },
+    attachTo: document.body,
+  })
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('AgentTextDeliveryCard — 截图复刻基础态（紫色框）', () => {
+  it('圆角长条卡：左类型图标盒 + 标题 + 字数副标题，右中定位按钮落在卡片内', () => {
+    const w = mountCard()
+    const card = w.find('[data-test="delivery-tile-t1"]')
+    expect(card.classes()).toContain('delivery-text-card')
+    expect(card.find('.delivery-text-card__icon-box').exists()).toBe(true)
+    expect(card.find('[data-testid="delivery-tile-name"]').text()).toBe('分镜表 v1')
+    expect(card.find('.delivery-text-card__subtitle').text()).toBe('共 12 字')
+    const locate = card.find('[data-test="delivery-locate-t1"]')
+    expect(locate.exists(), '定位常驻且是卡片的子节点（不是卡片外角标）').toBe(true)
+    expect(locate.attributes('aria-label')).toBe('在画布中定位 分镜表 v1')
+    w.unmount()
+  })
+
+  it('HTML 产物出代码图标；纯文本出 T 文档图标，副标题剥标签计可见字数', () => {
+    const html = mountCard(
+      textItem({ format: 'html' }),
+      { id: 't1', type: 'text', data: { format: 'html', content: '<style>.a{}</style><p>正文</p>' } },
+    )
+    expect(html.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(true)
+    expect(html.find('.delivery-text-card__subtitle').text()).toBe('共 2 字')
+    html.unmount()
+
+    const plain = mountCard()
+    expect(plain.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(false)
+    expect(plain.find('.delivery-text-card__icon').exists()).toBe(true)
+    plain.unmount()
+  })
+
+  it('基础态编辑/＋号不可见；单击 emit open（阅读器路径不变）', async () => {
+    const w = mountCard()
+    expect(w.find('[data-test="delivery-edit-t1"]').exists()).toBe(true)
+    expect(w.find('.delivery-text-card').classes()).not.toContain('is-actions-visible')
+    await w.find('[data-test="delivery-tile-t1"]').trigger('click')
+    expect(w.emitted('open')).toHaveLength(1)
+    expect(w.emitted('locate')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('定位按钮 click.stop，只 emit locate 不触发 open', async () => {
+    const w = mountCard()
+    await w.find('[data-test="delivery-locate-t1"]').trigger('click')
+    expect(w.emitted('locate')).toHaveLength(1)
+    expect(w.emitted('open')).toBeUndefined()
+    w.unmount()
+  })
+})
+
+describe('AgentTextDeliveryCard — hover / 长按显现态（橙色框）', () => {
+  it('PC 鼠标 hover 出编辑与＋号，离开收起', async () => {
+    const w = mountCard()
+    const card = w.find('.delivery-text-card')
+    await card.trigger('pointerenter', { pointerType: 'mouse' })
+    expect(card.classes()).toContain('is-actions-visible')
+    await card.trigger('pointerleave', { pointerType: 'mouse' })
+    expect(card.classes()).not.toContain('is-actions-visible')
+    w.unmount()
+  })
+
+  it('触屏 pointerenter 不触发 hover（避免移动端误显）', async () => {
+    const w = mountCard()
+    await w.find('.delivery-text-card').trigger('pointerenter', { pointerType: 'touch' })
+    expect(w.find('.delivery-text-card').classes()).not.toContain('is-actions-visible')
+    w.unmount()
+  })
+
+  it('移动端长按 420ms 出编辑与＋号，且吞掉紧随的合成 click（不误开阅读器）', async () => {
+    vi.useFakeTimers()
+    const w = mountCard()
+    const card = w.find('.delivery-text-card')
+    await card.trigger('touchstart')
+    vi.advanceTimersByTime(419)
+    expect(card.classes()).not.toContain('is-actions-visible')
+    vi.advanceTimersByTime(1)
+    await w.vm.$nextTick()
+    expect(card.classes()).toContain('is-actions-visible')
+    await card.trigger('click')
+    expect(w.emitted('open')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('短按不触发长按：抬手后单击仍打开阅读器', async () => {
+    vi.useFakeTimers()
+    const w = mountCard()
+    const card = w.find('.delivery-text-card')
+    await card.trigger('touchstart')
+    vi.advanceTimersByTime(100)
+    await card.trigger('touchend')
+    await card.trigger('click')
+    expect(w.emitted('open')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('编辑与＋号各自 click.stop，不触发 open', async () => {
+    const w = mountCard()
+    await w.find('[data-test="delivery-edit-t1"]').trigger('click')
+    await w.find('[data-test="delivery-add-t1"]').trigger('click')
+    expect(w.emitted('edit')).toHaveLength(1)
+    expect(w.emitted('addToCanvas')).toHaveLength(1)
+    expect(w.emitted('open')).toBeUndefined()
+    w.unmount()
+  })
+})

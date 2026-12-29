@@ -154,7 +154,12 @@ const props = defineProps<{
    */
   onNodeEditorSendToAgent: (payload: { prompt: string; opinion: string }) => void
   /** 移动端全屏查看器（R1-T4/T6）：图灯箱/视频播放/音频波形/文本阅读器；null = 未打开 */
-  viewerNode: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any } | null
+  viewerNode: {
+    id?: string
+    type: 'image' | 'video' | 'audio' | 'text'
+    data?: any
+    initialEdit?: boolean
+  } | null
   /** 时间线 1:1 编辑浮层（A+B+C）：由 CanvasPage 状态驱动，壳层拥有呈现与关闭 */
   timelineEditorNode?: { id?: string; type?: string; data?: any } | null
   onTimelineEditorClose?: () => void
@@ -542,6 +547,7 @@ watch(
     :type="viewerNode.type"
     :data="viewerNode.data"
     :bottom-actions="viewerBottomActions"
+    :initial-edit="viewerNode.initialEdit"
     :menu-open="mobileActionNode?.context === 'viewer'"
     @close="props.onViewerClose"
     @annotate="props.onViewerAnnotate"

@@ -104,10 +104,25 @@ export type MobileNodeOpenViewerFn = (node: {
   id?: string
   type: MobileNodeViewableType
   data?: any
+  /** 打开文本阅读器时直接进入就地编辑态（SSE 文本产物「编辑」入口；PC/移动共用） */
+  initialEdit?: boolean
 }) => void
 export const MOBILE_NODE_OPEN_VIEWER_KEY: InjectionKey<MobileNodeOpenViewerFn> = Symbol(
   'mobileNodeOpenViewer',
 )
+
+/**
+ * SSE 文本产物「圆形＋号」⇒ 把产物文本复制为当前画布上的新文本节点。
+ * 与画布新建保持同一落库通道（由 CanvasPage 调 addNode + persistUserEdit + focus）。
+ */
+export type CanvasCreateTextNodeFromDeliveryFn = (payload: {
+  content: string
+  format?: string
+  title?: string
+  sourceNodeId?: string
+}) => void
+export const CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY: InjectionKey<CanvasCreateTextNodeFromDeliveryFn> =
+  Symbol('canvasCreateTextNodeFromDelivery')
 
 /**
  * 移动端磁贴提示词 chips → 打开**轻量编辑器**（规格 v1.5 §4.12.7，拍板项 P）。
