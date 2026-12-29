@@ -59,11 +59,24 @@ function mountStrip() {
 	return mount(CreationChainStrip, { props: { chainId: '', sessionId: 'session-1' } })
 }
 
+/**
+ * ⭐⭐ M4 生产取证（2026-12-29）**真实传输形状**：NestJS 对 controller 的 `return null`
+ * 发 **HTTP 200 + Content-Length: 0**（**不是** JSON `null`）⇒ axios 的 `transformResponse`
+ * 因 `data &&` 短路而**原样返回空串** ⇒ web 拿到的是 `''`，不是 `null`。
+ *
+ * ⚠️ **本判据原先 mock 的是理想契约 `{data:null}` ⇒ 假绿**：真实生产里 `''` 会让
+ * `hasChain = (chainView.value !== null)` 判成「有链」⇒ `chainView.value?.stages.find(...)`
+ * 抛 TypeError ⇒ **渲染中断** ⇒ 「启动剧情七步链路」入口在生产真实 UI 上**永不出现**
+ * （实测：`GET /api/creation-chains/:sid` 无链 ⇒ 200 + size=0；页面 console 实录 TypeError）。
+ * ⇒ mock 必须用**真实形状**，否则判据就验不到缺陷真实发生的代码路径。
+ */
+const REAL_EMPTY_BODY = '' as unknown as null
+
 /** 无链（商业 / 剧情画布在未启动时都返回 null）。 */
 function mockNoChain(storyList: unknown = STORY_LIST) {
 	apiGet.mockImplementation((url: string) => {
 		if (url === STORY_FILTER_URL) return Promise.resolve({ data: storyList })
-		return Promise.resolve({ data: null })
+		return Promise.resolve({ data: REAL_EMPTY_BODY })
 	})
 }
 
@@ -130,6 +143,30 @@ describe('P3-M1 C5 · 剧情画布的启动入口与篇幅二选一', () => {
 		await wrapper.find('[data-testid="creation-chain-start"]').trigger('click')
 		await flushPromises()
 		expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1?create=true&format=drama_short')
+	})
+})
+
+describe('⭐ M4 生产取证（2026-12-29）· 真实传输形状下的启动入口', () => {
+	// ⛔ 这条判据是 M4「真实 UI 驱动」发现的**生产致命缺陷**的回归护栏：
+	//   缺陷 = 服务端无链时返回 200 + 空 body ⇒ web 拿到 `''` ⇒ 误判「有链」⇒ TypeError ⇒
+	//          「启动剧情七步链路」入口在生产真实 UI 上**100% 不可见**（用户永远无法建链）。
+	//   ⇒ 判据必须用**真实形状**（空 body），否则就是假绿。
+	it('服务端回 200 + 空 body（NestJS return null）⇒ 仍必须渲染启动入口与篇幅选择器', async () => {
+		mockNoChain(STORY_LIST)
+		const wrapper = mountStrip()
+		await flushPromises()
+		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists(), '剧情画布必须渲染 strip').toBe(true)
+		expect(wrapper.find('[data-testid="creation-chain-start"]').exists(),
+			'空 body 必须被归一为「无链」⇒ 启动入口必须出现（真实生产缺陷的回归护栏）').toBe(true)
+		expect(wrapper.find('[data-testid="creation-chain-format"]').exists()).toBe(true)
+	})
+
+	it('空 body ⇒ 不得被误判成「有链」（不得渲染 7 个阶段行 / 不得显示链路状态）', async () => {
+		mockNoChain(STORY_LIST)
+		const wrapper = mountStrip()
+		await flushPromises()
+		expect(wrapper.findAll('[data-testid="creation-chain-step"]'), '空 body 不得被误判成有链').toHaveLength(0)
+		expect(wrapper.find('[data-testid="creation-chain-state"]').exists(), '空 body 不得显示链路状态').toBe(false)
 	})
 })
 

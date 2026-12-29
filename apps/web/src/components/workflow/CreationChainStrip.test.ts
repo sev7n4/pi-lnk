@@ -185,6 +185,9 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
 
   it('调用路径与 fromStage 请求体正确，preview/confirm 仅允许 S1..S6', () => {
     apiGet.mockReset()
+    // ⚠️ M4：mock 必须像真 axios 一样返回 **promise**（`vi.fn()` 的空实现返回 undefined
+    //    ⇒ `await api.get(...)` 拿不到响应体）。真 axios 永远返回 promise ⇒ mock 应对齐真实契约。
+    apiGet.mockResolvedValue({ data: null })
     apiPost.mockReset()
     void creationChainApi.get('sess-1')
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-1')
@@ -197,6 +200,7 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
 
   it('默认只读 GET 零参数；仅 { create: true } 发 ?create=true；controller 默认零写库', () => {
     apiGet.mockReset()
+    apiGet.mockResolvedValue({ data: null })
     void creationChainApi.get('sess-1')
     void creationChainApi.get('sess-2', { create: true })
     expect(apiGet).toHaveBeenNthCalledWith(1, '/creation-chains/sess-1')
@@ -213,6 +217,7 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
 
   it('P3-M1：建链 format 是闭集参数，非法值服务端 400（reason=invalid_chain_format）', () => {
     apiGet.mockReset()
+    apiGet.mockResolvedValue({ data: null })
     void creationChainApi.get('sess-2', { create: true, format: 'drama_long' })
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-2?create=true&format=drama_long')
     expect(CONTROLLER).toContain('invalid_chain_format')

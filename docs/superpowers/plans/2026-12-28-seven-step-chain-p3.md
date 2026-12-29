@@ -4,6 +4,12 @@
 
 **Goal:** 让 `drama_long` 不再是死分支（篇幅参数成为计划内字段）、把「入口硬分流」落成机器判据（商业画布绝不建链）、让阶段产物在**生产**上可被发现与推进（闭环 P2 遗留 I-6），并交付一条能在生产跑通 S1→S7 的取证链路。满足 P3-AC-1..11。
 
+> ⭐ **2026-12-29 状态注（Goal 的后半句已按用户裁决收窄；原文保留，不篡改历史记录）**：
+> 「跑通 S1→S7」在当前代码下**不可达** —— S6/S7 是 `not_discoverable` 阶段且**零生产调用方**
+> （`setStageDirective` 仅定义本身）⇒ 无阶段执行器 ⇒ M4 取证上限 = **S1→S5**；
+> **S6/S7 执行器另立 P3-B**。规格 AC-9 已同步收窄（见 spec §7 待裁决 7）。
+> ⇒ 「闭环 P2 遗留 I-6」只对 **S2–S5** 成立。
+
 **Architecture:** 判定继续全下沉 shared（`ChainLengthProfile` / `CHAIN_LENGTH_PROFILES` / `validateChainPlan`），server 只做事实组装与合规画布写入；篇幅约束的**散文 SSOT 是 skill**，shared 常量是机读镜像，由**新门禁双向钉死**防漂移；入口硬分流的判据是**结构化归属**（session 是否归属某个 `Story` 项目），不是关键词猜测；生产接线走**画布发现**（从画布真实节点回读阶段产物，服务端只核验不代写），既有进程内 directive 路径保留 ⇒ P0–P2 的 101 个测试零重写。
 
 **Tech Stack:** TypeScript、NestJS、Vue 3、Vitest、`@lnkpi/shared`；墨流 Ink Flow L2/L3 设计令牌；`tsx` 静态门禁。
