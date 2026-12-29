@@ -39,6 +39,28 @@ export interface CreationChainFactsView {
   pendingScriptFreezeApproved: boolean
 }
 
+/**
+ * 计划契约里的阶段契约（`GET` 返回体的 `plan.stages[]`）。
+ *
+ * ⭐ P3-D16：**`stages[].artifactNodeId` 是多态字段** —— 服务端对 S2–S7 写的是**画布节点 id**，
+ *   而 S1 的产出是 **Story 行**（不是画布节点）⇒ 服务端把该阶段的**产物类型名**
+ *   （= 计划契约里的 `outputAnchor`）写进了同一个字段。
+ *   ⇒ web 侧判「锚点是不是画布节点」必须读**服务端下发的计划契约**，
+ *     禁硬编码 `'story_row'` 之类字面量（那是字面量凑合，不是语义判据）。
+ */
+export interface CreationChainPlanStageContractView {
+  stageId: CreationChainStageId
+  /** 该阶段的**产物类型名**（S1 = Story 行类型；S2 = 大纲文本类型……）。 */
+  outputAnchor?: string
+  /** 该阶段的**输入**产物类型名闭集。 */
+  inputAnchor?: string[]
+}
+
+/** 链计划（服务端 `compileChainPlan` 的编译结果，controller 直返）。 */
+export interface CreationChainPlanView {
+  stages?: CreationChainPlanStageContractView[]
+}
+
 /** `GET /api/creation-chains/:sessionId` 的直返对象。 */
 export interface CreationChainView {
   id: string
@@ -48,9 +70,49 @@ export interface CreationChainView {
   state: CreationChainExecutionState
   currentStage: CreationChainStageId
   planDigest: string
-  plan?: unknown
+  plan?: CreationChainPlanView
   stages: CreationChainStageView[]
   facts: CreationChainFactsView
+}
+
+/**
+ * 收集计划契约声明的**产物类型名**词表（各阶段的 `outputAnchor` + `inputAnchor`）。
+ *
+ * ⚠️ 词表来自**服务端下发的计划**（不是 web 自造常量、不是硬编码字面量）：
+ * 服务端把产物类型名写进 `artifactNodeId` 时，写进去的必然是这份词表里的一个值。
+ */
+export function collectChainArtifactTypeIds(plan?: CreationChainPlanView | null): Set<string> {
+  const ids = new Set<string>()
+  const stages = plan?.stages
+  if (!Array.isArray(stages)) return ids
+  for (const stage of stages) {
+    const output = stage?.outputAnchor
+    if (typeof output === 'string' && output.length > 0) ids.add(output)
+    const inputs = stage?.inputAnchor
+    if (!Array.isArray(inputs)) continue
+    for (const input of inputs) {
+      if (typeof input === 'string' && input.length > 0) ids.add(input)
+    }
+  }
+  return ids
+}
+
+/**
+ * 锚点 id 是否是**真实画布节点 id**（决定能否渲染「定位产物」按钮）。
+ *
+ * 判据（语义级，不是字面量凑合）：
+ * - 画布节点 id 由画布侧生成，**绝不会等于**计划契约声明的产物类型名；
+ * - 反之，服务端把**产物类型名**写进 `artifactNodeId`（S1 = Story 行）时，
+ *   该值必然命中类型名词表 ⇒ 判定为「非画布锚点」⇒ **不得**渲染定位按钮（否则是死链：
+ *   点了定位不到任何节点）。
+ *
+ * ⚠️ **无计划契约时（老服务端 / 响应缺字段）保持既有行为**（视为画布节点 id）：
+ *   S2–S7 的定位入口零回归（既有 S2/S3/S4 行为一字不改）；生产链路 GET 恒带 `plan`
+ *   （controller 直返 `plan`）⇒ 生产上 S1 必然被正确识别为非画布锚点。
+ */
+export function isCanvasNodeAnchorId(plan: CreationChainPlanView | undefined | null, nodeId?: string): boolean {
+  if (typeof nodeId !== 'string' || nodeId.length === 0) return false
+  return !collectChainArtifactTypeIds(plan).has(nodeId)
 }
 
 /** `POST /api/creation-chains/:chainId/impact/preview|confirm` 直返的 `ChainImpact`。 */
