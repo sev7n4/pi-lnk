@@ -32,10 +32,19 @@ interface FakeStageRow {
 	detail: string | null
 }
 
+/** 剧情项目行（P3-M1 入口硬分流的机器判据：session 归属某个 Story 项目）。 */
+interface FakeStoryRow {
+	id: string
+	sessionId: string | null
+	title: string
+	episodeCount: number
+}
+
 interface Harness {
 	prisma: Record<string, unknown>
 	ctrl: CreationChainController
 	chains: FakeChainRow[]
+	stories: FakeStoryRow[]
 	stages: FakeStageRow[]
 	runner: { register: ReturnType<typeof vi.fn> }
 	createChain: ReturnType<typeof vi.fn>
@@ -45,7 +54,11 @@ interface Harness {
 }
 
 /** 单链内存假 Prisma：写操作仅由 spy 记账，绝不静默落库；支持 $transaction 与硬门确认。 */
-function makeHarness(sessions: Array<{ id: string; userId: string }>, chains: FakeChainRow[] = []): Harness {
+function makeHarness(
+	sessions: Array<{ id: string; userId: string }>,
+	chains: FakeChainRow[] = [],
+	stories: FakeStoryRow[] = [],
+): Harness {
 	const stages: FakeStageRow[] = []
 	const runner = { register: vi.fn() }
 	const h = {} as Harness
@@ -118,8 +131,10 @@ function makeHarness(sessions: Array<{ id: string; userId: string }>, chains: Fa
 		},
 		pendingInterruption: { findFirst: vi.fn(async () => h.gate) },
 		story: {
-			findUnique: vi.fn(async () => null),
-			findFirst: vi.fn(async () => null),
+			findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+				stories.find((s) => s.id === where.id) ?? null),
+			findFirst: vi.fn(async ({ where }: { where: { sessionId?: string } }) =>
+				stories.find((s) => s.sessionId === where.sessionId) ?? null),
 		},
 		session: { findUnique: vi.fn() },
 	}
@@ -137,6 +152,7 @@ function makeHarness(sessions: Array<{ id: string; userId: string }>, chains: Fa
 		prisma,
 		ctrl: new CreationChainController(prisma as never, svc, runner as never),
 		chains,
+		stories,
 		stages,
 		runner,
 		createChain: tx.creationChain.create,
@@ -202,7 +218,11 @@ describe('CreationChainController · GET 默认只读 / ?create=true 显式建�
 	})
 
 	it('?create=true 才在 $transaction 内建链 + 7 阶段 + runner.register，重复请求幂等复用', async () => {
-		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		const h = makeHarness(
+			[{ id: 'session-1', userId: 'owner-1' }],
+			[],
+			[{ id: 'story-1', sessionId: 'session-1', title: '某剧', episodeCount: 1 }],
+		)
 		const first = await h.ctrl.getBySession('session-1', owner, 'true')
 		expect(first?.id).toBe('chain-session-1')
 		expect(h.chains).toHaveLength(1)
@@ -211,13 +231,19 @@ describe('CreationChainController · GET 默认只读 / ?create=true 显式建�
 		expect(h.createStages).toHaveBeenCalledTimes(1)
 		expect(h.prisma.$transaction).toHaveBeenCalledTimes(1)
 		expect(h.runner.register).toHaveBeenCalledWith('chain-session-1')
+		// P3-M1 C2：建链行落 storyId（Story 项目归属）
+		expect(h.createChain.mock.calls[0]![0].data.storyId).toBe('story-1')
 		const second = await h.ctrl.getBySession('session-1', owner, 'true')
 		expect(second?.id).toBe('chain-session-1')
 		expect(h.createChain).toHaveBeenCalledTimes(1)
 	})
 
 	it('并发建链撞 sessionId 唯一索引 ⇒ 幂等复用胜出者（P2002）', async () => {
-		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		const h = makeHarness(
+			[{ id: 'session-1', userId: 'owner-1' }],
+			[],
+			[{ id: 'story-1', sessionId: 'session-1', title: '某剧', episodeCount: 1 }],
+		)
 		const winner: FakeChainRow = {
 			id: 'chain-winner',
 			sessionId: 'session-1',

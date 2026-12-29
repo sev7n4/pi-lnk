@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, NotFoundException, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common'
-import { CHAIN_STAGE_IDS, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
+import { CHAIN_STAGE_IDS, type ChainFormat, type ChainImpact, type ChainStageId } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
@@ -12,9 +12,53 @@ const CONFIRM_STAGES = ['S4', 'S7'] as const
 type ConfirmStageId = (typeof CONFIRM_STAGES)[number]
 
 /**
+ * 建链 `format` 闭集（spec P3 D4）：篇幅参数**不是题材策略**，只有短剧 / 长剧集两档。
+ * ⛔ 闭集外一律 400（`invalid_chain_format`）+ 零写库 —— 不做「就近归一化」，
+ *    也不接受空串（`?format=` 视为非法，避免调用方以为已显式指定）。
+ */
+const CHAIN_FORMATS: readonly ChainFormat[] = ['drama_short', 'drama_long']
+
+/**
+ * 解析建链请求的 `format` 参数。
+ * - 缺省（undefined / null）⇒ `drama_short`；
+ * - 闭集内 ⇒ 原值；
+ * - 其余（空串 / 其它字面量）⇒ `BadRequestException`（HTTP 400，reason=`invalid_chain_format`）。
+ */
+function parseChainFormat(raw: unknown): ChainFormat {
+	if (raw === undefined || raw === null) return 'drama_short'
+	if (typeof raw === 'string' && (CHAIN_FORMATS as readonly string[]).includes(raw)) {
+		return raw as ChainFormat
+	}
+	throw new BadRequestException({
+		reason: 'invalid_chain_format',
+		message: `invalid_chain_format：format 必须是 ${CHAIN_FORMATS.join(' / ')}`,
+	})
+}
+
+/**
+ * 剧情项目门的**唯一拒绝原因**（单一来源）：
+ * 事务内建链门与 P2002 兜底门（事务外）必须口径完全一致 ⇒ 同一工厂函数产出。
+ */
+function storyProjectGateError(): BadRequestException {
+	return new BadRequestException({
+		reason: 'session_not_story_project',
+		message: 'session_not_story_project：当前画布不属于任何剧情项目（Story），不得建立七步链路',
+	})
+}
+
+/**
  * 七步链读/确认/回溯端点（spec §6.2 / AC-9 / G-3）：
  * - `GET /api/creation-chains/:sessionId`：**默认只读**，无链返回 `null`（HTTP 200）且零写库；
- *   仅 `?create=true` 才在 `$transaction` 内建链 + 7 阶段 + `runner.register`（商业/纯生成画布绝不静默建链）；
+ *   仅 `?create=true` 才在 `$transaction` 内建链 + 7 阶段 + `runner.register`；
+ * - ⭐ **P3-M1 入口硬分流**（spec P3 D3/D4/D8、AC-4/5/6/8）：
+ *   - 建链的唯一合法入口 = 「该 session 归属某个 `Story` 项目」⇒ 判据落在**事务内、
+ *     `creationChain.create` 之前**，查不到 ⇒ HTTP 400（reason=`session_not_story_project`）
+ *     且**零 `CreationChain` 行**（商业 / 纯生成画布绝不建链）；
+ *   - `?format=` 是**闭集**篇幅参数（`drama_short` / `drama_long`，缺省 `drama_short`），
+ *     非法值 ⇒ 400（reason=`invalid_chain_format`）+ 零建链；
+ *     ⚠️ **该校验只发生在建链路径上**（P3-M1 复审 F1）：纯读请求带非法 `?format=` 仍 200，
+ *       已存在的链也**完全忽略** `?format=`（链内不可切换 ⇒ 取库里的 format）；
+ *   - **已存在的链一律取库里的 `format`**（链内不可切换），读路径不因「当前查不到 Story」而 400；
  * - `POST /api/creation-chains/:chainId/impact/preview`：纯 `chainImpact` + `affectedNodeIds` 映射，零写库；
  *   旧 `POST /impact` 指向同一 preview，杜绝误调用写库；
  * - `POST /api/creation-chains/:chainId/impact/confirm`：用户显式确认后调用 `applyImpact` + `runner.register`；
@@ -34,6 +78,7 @@ export class CreationChainController {
 		@Param('sessionId') sessionId: string,
 		@Req() req: { user: { sub: string } },
 		@Query('create') create?: string | boolean | { create?: boolean },
+		@Query('format') format?: string,
 	) {
 		if (!sessionId) throw new BadRequestException('sessionId required')
 		// 只读模式也必须先做会话归属校验（404/403 与建链模式一致），绝不泄漏他人链路存在性
@@ -44,7 +89,11 @@ export class CreationChainController {
 			orderBy: { createdAt: 'desc' },
 		})
 		if (!chain && createRequested) {
-			const plan = this.service.compilePlan('drama_short')
+			// ⚠️ P3-M1 复审 F1：`format` 闭集校验**只在建链路径上**执行。
+			//    读路径（无 create / 已有链）完全不看 `format` ⇒ 纯读请求带非法 format 不再 400。
+			//    门仍在 create 之前 ⇒ 非法 format ⇒ 400 + 零 `creationChain.create`。
+			const requestedFormat = parseChainFormat(format)
+			const plan = this.service.compilePlan(requestedFormat)
 			try {
 				chain = await this.prisma.$transaction(async (tx) => {
 					const existing = await tx.creationChain.findFirst({ where: { sessionId } })
@@ -52,10 +101,21 @@ export class CreationChainController {
 						this.runner?.register(existing.id)
 						return existing
 					}
+					// ⭐ P3-M1 C1 入口硬分流（唯一防线）：建链入口 = 「session 归属某个 Story 项目」。
+					//    判据落在**事务内、create 之前** ⇒ 拒绝时事务回滚，零 CreationChain 行（并发也不漏行）。
+					//    判据是**结构性归属**，不是关键词猜测，也不让模型判断「这是不是剧情」。
+					// ⚠️ P3-M1 复审 F3：判据 = 「**本用户的** Story 归属本 session」（带 userId 过滤），
+					//    与 web 的 `GET /api/stories`（服务端同样带 userId 过滤）口径一致 ⇒ 判据同源。
+					const story = await tx.story.findFirst({ where: { sessionId, userId: req.user.sub } })
+					if (!story) {
+						throw storyProjectGateError()
+					}
 					const created = await tx.creationChain.create({
 						data: {
 							sessionId,
-							format: 'drama_short',
+							// P3-M1 C2：storyId 落库（消掉「CreationChain.storyId 从不写入」的空字段缺陷）。
+							storyId: story.id,
+							format: requestedFormat,
 							planJson: JSON.stringify(plan),
 							planDigest: chainPlanDigest(plan),
 							state: 'running',
@@ -73,12 +133,17 @@ export class CreationChainController {
 				if (!this.isUniqueViolation(err)) throw err
 				chain = await this.prisma.creationChain.findFirst({ where: { sessionId } })
 				if (!chain) throw err
+				// ⭐ P3-M1 复审 F2：P2002 兜底分支**也必须过剧情项目门**（纵深防御）。
+				//    事务已回滚 ⇒ 校验必须在**事务外**做（this.prisma），口径与事务内建链门完全一致
+				//    （含 F3 的 userId 过滤）⇒ 查不到 ⇒ 400，且**不返回那条链**。
+				await this.assertStoryProjectOwner(sessionId, req.user.sub)
 				this.runner?.register(chain.id)
 			}
 		}
 		if (!chain) return null
 		this.runner?.register(chain.id)
-		const plan = this.service.compilePlan(chain.format as 'drama_short' | 'drama_long')
+		// 已存在的链：**一律取库里的 format**（请求里的 ?format= 不改写既有链 ⇒ 链内不可切换）。
+		const plan = this.service.compilePlan(chain.format as ChainFormat)
 		const facts = await this.service.readFacts(chain.id, plan, chain.planDigest)
 		return {
 			id: chain.id,
@@ -204,6 +269,16 @@ export class CreationChainController {
 		})
 		if (!session) throw new NotFoundException('会话不存在')
 		if (session.userId !== userId) throw new ForbiddenException('此画布不属于当前账号')
+	}
+
+	/**
+	 * 剧情项目门（**事务外**版本）：判据与事务内建链门**完全一致**（含 userId 过滤）——
+	 * 「本用户的 Story 归属本 session」。查不到 ⇒ 400（reason=`session_not_story_project`）。
+	 * ⛔ 绝不返回任何链（纵深防御：P2002 兜底路径也不得绕过门）。
+	 */
+	private async assertStoryProjectOwner(sessionId: string, userId: string): Promise<void> {
+		const story = await this.prisma.story.findFirst({ where: { sessionId, userId } })
+		if (!story) throw storyProjectGateError()
 	}
 
 	private isUniqueViolation(err: unknown): boolean {

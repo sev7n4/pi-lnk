@@ -6,20 +6,29 @@ import {
   creationChainApi,
   type CreationChainConfirmation,
   type CreationChainExecutionState,
+  type CreationChainFormat,
   type CreationChainImpactView,
   type CreationChainStageId,
   type CreationChainStageStatus,
   type CreationChainView,
 } from '@/services/creation-chain-api'
+import { storiesApi } from '@/services/stories-api'
 
 /**
- * 七步创作链路进度条（P1/P2：S1–S7 全阶段真实状态 + 回溯影响面入口）。
+ * 七步创作链路进度条（P1/P2：S1–S7 全阶段真实状态 + 回溯影响面入口；P3-M1：入口硬分流）。
  *
  * 诚实性纪律：
  * - S1 标「立项确认（可跳过）」（软门，绝不暗示必经审批）；
  * - S4 标「剧本冻结硬门」（hard_freeze，冻结后才允许下游推进）；
  * - S7 标「降级交付：逐镜素材 + timeline 草稿 + 说明单」（hard_execute 且付费），
  *   渲染能力位关闭时明示「未出片」，绝不声称已出片。
+ *
+ * ⭐ P3-M1 入口硬分流（spec D3/D4/D8）：**无剧情项目（Story）就不给「启动」入口**。
+ *   判据 = 「该 session 归属某个 Story 项目」（结构性归属，不是关键词猜测）；
+ *   服务端仍是唯一防线，UI 只是不给无效入口。
+ *   ⚠️ 复审 F6：门控的**不只是**「启动」按钮 —— 商业画布（无链且非剧情项目）**整条 strip 都不渲染**
+ *   （否则用户会看到「创作链路 + 7 步待开始」的视觉噪音，误以为存在链路）；
+ *   剧情项目（无论是否已有链）⇒ 照常渲染（有链 ⇒ 进度条；无链 ⇒ 启动入口 + 篇幅二选一）。
  *
  * 移动端不自造 isMobileLayout 分支或 767px 补丁，编排归 MobileCanvasShell（AGENTS.md 移动端规则）；
  * 色值只消费 design-tokens.css 的 L2/L3 令牌（无裸色值、透明度字面量或深色专用类）。
@@ -68,6 +77,19 @@ const impactError = ref<string | null>(null)
 const impactPreview = ref<CreationChainImpactView | null>(null)
 const impactFromStage = ref<Exclude<CreationChainStageId, 'S7'> | null>(null)
 
+/** 篇幅参数（P3-M1 C5）：闭集二选一，缺省短剧。 */
+const selectedFormat = ref<CreationChainFormat>('drama_short')
+
+/**
+ * 剧情项目归属判定（P3-M1 C4）：该 session 是否归属某个 Story 项目。
+ * - `loading`：判定中（不给入口）；
+ * - `ready`：判定完成（`hasStoryProject` 决定是否给入口）；
+ * - `error`：判定失败 ⇒ **fail-closed 不给入口**（服务端仍是最终防线）。
+ */
+type StoryProjectState = 'loading' | 'ready' | 'error'
+const storyProjectState = ref<StoryProjectState>('loading')
+const hasStoryProject = ref(false)
+
 /** chainId 为空时由 GET 响应给出权威 id；非空时优先用服务端 id。 */
 const resolvedChainId = computed(() => chainView.value?.id || props.chainId)
 const isTerminal = computed(
@@ -105,9 +127,41 @@ const stageRows = computed(() =>
   }),
 )
 
+/**
+ * 「启动」入口的门控（P3-M1 C4）：**只有归属剧情项目（Story）的画布**才给启动入口与篇幅选择器。
+ * fail-closed：判定未完成或失败都不给入口（服务端仍是唯一防线）。
+ */
+const canStart = computed(() => storyProjectState.value === 'ready' && hasStoryProject.value)
+
+/**
+ * strip 是否渲染（P3-M1 复审 F6 / Minor 3：**商业画布不渲染整条 strip**）。
+ *
+ * - 有链 ⇒ 渲染（剧情链的进度条 + 诚实性提示）；
+ * - 无链 + 判定为剧情项目 ⇒ 渲染（启动入口 + 篇幅二选一；**不渲染** 7 个「待开始」阶段）；
+ * - 无链 + **非**剧情项目 ⇒ **整体不渲染**（商业画布不得出现「创作链路 + 7 步待开始」的视觉噪音，
+ *   更不能让用户误以为存在链路）；
+ * - 无链 + 判定失败 / 链路加载失败 ⇒ 渲染「失败 + 重试」（fail-closed 不给启动入口，但保留恢复入口）。
+ *
+ * ⚠️ 时序（加载中 = 判定未知）：初始 `load()` 未回来前既不知道有没有链、也不知道是不是剧情项目
+ *   ⇒ **不渲染 strip**（未知态不假装有链路）；判定完成后按上面的规则渲染。
+ */
+const stripVisible = computed(
+  () =>
+    hasChain.value
+    || canStart.value
+    || loadError.value !== null
+    || storyProjectState.value === 'error',
+)
+
 /** 默认只读：无链时不建链，由用户显式点击「启动剧情七步链路」才传 create=true。 */
 async function load() {
-  if (!props.sessionId) return
+  if (!props.sessionId) {
+    // 无会话 ⇒ 无入口（**不谎报「加载中」**，也不给无效按钮）。
+    chainView.value = null
+    storyProjectState.value = 'ready'
+    hasStoryProject.value = false
+    return
+  }
   loading.value = true
   loadError.value = null
   try {
@@ -116,6 +170,8 @@ async function load() {
     impactPreview.value = null
     impactFromStage.value = null
     impactError.value = null
+    // 只有「准备给启动入口」时才需要判定剧情项目归属 ⇒ 有链时不发这轮查询。
+    if (!data) await loadStoryProject()
   } catch {
     chainView.value = null
     loadError.value = '链路状态加载失败'
@@ -124,12 +180,39 @@ async function load() {
   }
 }
 
+/**
+ * 判定当前 session 是否归属某个剧情项目（P3-M1 C4 的机器判据）。
+ *
+ * ⚠️ 复用既有只读端点 `storiesApi.listBySession()`（= `GET /api/stories?sessionId=`，P3-M1 复审 F3）：
+ *   - **过滤查询**（不是全量拉取）：每次开画布只取该 session 的 Story，避免拉该用户全部 Story；
+ *   - **判据同源**：服务端过滤条件是 `where = { userId, sessionId }`（只看**本用户的** Story），
+ *     与建链门（服务端 `where = { sessionId, userId }`）口径**完全一致** ⇒ UI 与服务端结论不会打架；
+ *   - 本仓**没有** session→story 的现成映射（`useProjectWorkspace` 管的是画布项目，不是 Story），
+ *     `GET /api/stories/:id` 又要先知道 storyId ⇒ 列表端点是唯一零新增后端接口的读法。
+ */
+async function loadStoryProject() {
+  storyProjectState.value = 'loading'
+  try {
+    const { data } = await storiesApi.listBySession(props.sessionId)
+    const list = data?.data ?? []
+    hasStoryProject.value = list.some((s) => s.sessionId === props.sessionId)
+    storyProjectState.value = 'ready'
+  } catch {
+    // fail-closed：判定失败时不给无效入口（服务端仍会拒绝建链）。
+    hasStoryProject.value = false
+    storyProjectState.value = 'error'
+  }
+}
+
 async function startChain() {
   if (!props.sessionId || loading.value) return
   loading.value = true
   loadError.value = null
   try {
-    const { data } = await creationChainApi.get(props.sessionId, { create: true })
+    const { data } = await creationChainApi.get(props.sessionId, {
+      create: true,
+      format: selectedFormat.value,
+    })
     chainView.value = data
     impactPreview.value = null
     impactError.value = null
@@ -207,12 +290,21 @@ onMounted(() => {
 })
 
 watch(() => props.sessionId, () => {
+  // 换会话 ⇒ 剧情项目归属判定作废重来（fail-closed：先关掉入口）。
+  storyProjectState.value = 'loading'
+  hasStoryProject.value = false
   void load()
 })
 </script>
 
 <template>
-  <section class="creation-chain-strip" data-testid="creation-chain-strip" aria-label="七步创作链路进度">
+  <!-- ⭐ P3-M1 复审 F6：非剧情项目（且无链）⇒ 整条 strip 不渲染（商业画布无「创作链路」视觉噪音）。 -->
+  <section
+    v-if="stripVisible"
+    class="creation-chain-strip"
+    data-testid="creation-chain-strip"
+    aria-label="七步创作链路进度"
+  >
     <header class="creation-chain-strip__head">
       <span class="creation-chain-strip__brand">创作链路</span>
       <span v-if="chainView" class="creation-chain-strip__state" data-testid="creation-chain-state">
@@ -224,14 +316,37 @@ watch(() => props.sessionId, () => {
         class="creation-chain-strip__link"
         @click="load"
       >{{ loadError }}，重试</button>
-      <span v-else-if="loading" class="creation-chain-strip__muted">加载中…</span>
-      <button
-        v-else-if="!hasChain"
-        type="button"
-        class="creation-chain-strip__link"
-        data-testid="creation-chain-start"
-        @click="startChain"
-      >启动剧情七步链路</button>
+      <span v-else-if="loading || (!hasChain && storyProjectState === 'loading')" class="creation-chain-strip__muted">加载中…</span>
+      <template v-else-if="!hasChain">
+        <!-- P3-M1 C5：篇幅参数二选一（闭集，缺省短剧）；仅剧情项目可见（C4）。 -->
+        <label v-if="canStart" class="creation-chain-strip__format">
+          <span class="creation-chain-strip__muted">篇幅</span>
+          <select
+            v-model="selectedFormat"
+            class="creation-chain-strip__select"
+            data-testid="creation-chain-format"
+          >
+            <option value="drama_short">短剧</option>
+            <option value="drama_long">长剧集</option>
+          </select>
+        </label>
+        <!-- P3-M1 C4：无剧情项目 ⇒ 不渲染启动入口（服务端仍是最终防线）。 -->
+        <button
+          v-if="canStart"
+          type="button"
+          class="creation-chain-strip__link"
+          data-testid="creation-chain-start"
+          @click="startChain"
+        >启动剧情七步链路</button>
+        <!-- ⚠️ 判定失败 ⇒ fail-closed 不给启动入口，但保留恢复入口（重试）。 -->
+        <button
+          v-else-if="storyProjectState === 'error'"
+          type="button"
+          class="creation-chain-strip__link"
+          data-testid="creation-chain-story-retry"
+          @click="loadStoryProject"
+        >剧情项目状态加载失败，重试</button>
+      </template>
     </header>
 
     <p v-if="needsGateConfirm" class="creation-chain-strip__preview" data-testid="creation-chain-gate-confirm">
@@ -244,7 +359,8 @@ watch(() => props.sessionId, () => {
       >确认硬门</button>
     </p>
 
-    <ol class="creation-chain-strip__steps">
+    <!-- ⭐ 阶段列表只在**真的有链**时渲染：无链时 7 个「待开始」阶段是编造的视觉噪音（且会让人误以为存在链路）。 -->
+    <ol v-if="hasChain" class="creation-chain-strip__steps">
       <li
         v-for="stage in stageRows"
         :key="stage.stageId"
@@ -352,6 +468,27 @@ watch(() => props.sessionId, () => {
 
 .creation-chain-strip__muted {
   color: var(--lnk-text-muted);
+}
+
+/* P3-M1：篇幅参数二选一（篇幅 = 闭集参数，不是题材策略）。 */
+.creation-chain-strip__format {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lnk-space-1);
+  font-size: var(--lnk-text-2xs);
+  line-height: var(--lnk-lh-2xs);
+}
+
+.creation-chain-strip__select {
+  min-height: var(--lnk-control-sm);
+  padding: 0 var(--lnk-space-1);
+  border: 1px solid var(--lnk-border-default);
+  border-radius: var(--lnk-radius-sm);
+  background: var(--lnk-surface-sunken);
+  color: var(--lnk-text-primary);
+  font-size: var(--lnk-text-2xs);
+  line-height: var(--lnk-lh-2xs);
+  cursor: pointer;
 }
 
 .creation-chain-strip__steps {

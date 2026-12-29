@@ -19,10 +19,45 @@ export interface ChainStageContract {
 	dependsOn: readonly ChainStageId[]
 }
 
+/** 篇幅参数（spec P3 D1）：**skill 散文是 SSOT**，这里是机读镜像；
+ *  双向钉死由门禁 `scripts/verify-drama-length-profile-contract.ts` 负责（skill 改 ⇒ 门禁红）。 */
+export interface ChainLengthProfile {
+	/** 单集时长目标区间（秒）；长片侧不约束单集时长 ⇒ 缺省 */
+	episodeDurationSec?: { min: number; max: number }
+	/** 单集字数目标区间（中文字）；短剧侧约束 */
+	episodeChars?: { min: number; max: number }
+	/** 三幕占比（长片侧）；缺省 = 不约束 */
+	actRatios?: readonly number[]
+	/** 全剧最少可视化 beat（长片侧） */
+	minVisualBeats?: number
+}
+
+/** 篇幅参数常量（数值逐字取自 `skills/drama-script-writing/SKILL.md` 散文，禁造数）：
+ *  - 短剧：单集 60–90 秒 / 单集 150–220 字；
+ *  - 长剧集：三幕 25% / 50% / 25% / 全剧至少 9 个可视化 beat。
+ *  ⛔ 卡点集数（一卡 8–12 集 / 二卡 26–30 集）是**卡点位置**不是单剧总集数 ⇒ 不进本表；
+ *  ⛔ 实际集数是 `Story.episodeCount` 既有列的实例值 ⇒ 不进本表（禁造数 + 禁双真值）。 */
+export const CHAIN_LENGTH_PROFILES: Record<ChainFormat, ChainLengthProfile> = {
+	drama_short: {
+		episodeDurationSec: { min: 60, max: 90 },
+		episodeChars: { min: 150, max: 220 },
+	},
+	drama_long: {
+		actRatios: [0.25, 0.5, 0.25],
+		minVisualBeats: 9,
+	},
+}
+
 export interface ChainPlan {
 	format: ChainFormat
 	stages: ChainStageContract[]
 	gates: { soft: 'S1'; hardFreeze: 'S4'; hardExecute: 'S7' }
+	/** 篇幅参数（约束区间，来自 skill 散文 SSOT）：进计划 ⇒ 进摘要 ⇒ 链内不可切换（AC-2a）。
+	 *  ⚠️ **类型面可选**（可选 ⇒ 诚实）：既有链（落库 `planJson` 无 `length`）在运行时**确实缺** length，
+	 *  若这里写成必填就是「类型谎报」⇒ 将来消费方写 `plan.length.episodeDurationSec.min` 会在旧链上拿到
+	 *  `undefined` 而 TS 不拦 ⇒ 运行时崩。
+	 *  ⛔ 消费方**不得**直接读 `plan.length` ⇒ 一律走 `resolveChainLength(plan)`（唯一安全读入口，见下）。 */
+	length?: ChainLengthProfile
 }
 
 export interface ChainStageFact {
@@ -84,6 +119,86 @@ const CHAIN_STAGE_INPUT_ANCHOR: Record<ChainStageId, readonly ChainArtifactKind[
 }
 const CHAIN_STAGE_INDEX = new Map<string, number>(CHAIN_STAGE_IDS.map((id, i) => [id, i]))
 
+/** 编译链计划（spec P3 D2 / C7）：**两个 format 的阶段契约逐字段完全相同**，只差 `length`
+ *  ⇒ 长片仅调篇幅参数（AC-1）。服务端 `CreationChainService.compilePlan` 委托本函数，
+ *  避免阶段契约在两处各写一份（双真值）。
+ *  ⚠️ 返回类型收窄为 `ChainPlan & { length: ChainLengthProfile }` ⇒ **新编译出来的计划在类型面
+ *  必须带 length**（生产侧唯一构造器 ⇒ 新链不会缺）；而 `ChainPlan` 本身仍把 length 标成可选
+ *  （既有链落库无 length ⇒ 类型面诚实）。 */
+export function compileChainPlan(format: ChainFormat): ChainPlan & { length: ChainLengthProfile } {
+	const length = CHAIN_LENGTH_PROFILES[format]
+	if (!length) throw new Error(`invalid chain format: ${String(format)}`)
+	const plan: ChainPlan & { length: ChainLengthProfile } = {
+		format,
+		stages: CHAIN_STAGE_IDS.map((stageId, idx) => ({
+			stageId,
+			inputAnchor: idx === 0 ? ['brief'] : [CHAIN_STAGE_OUTPUT_ANCHOR[CHAIN_STAGE_IDS[idx - 1]]],
+			outputAnchor: CHAIN_STAGE_OUTPUT_ANCHOR[stageId],
+			confirmation: stageId === 'S1' ? 'soft' : stageId === 'S4' ? 'hard_freeze' : stageId === 'S7' ? 'hard_execute' : 'none',
+			paid: stageId === 'S7',
+			dependsOn: idx === 0 ? [] : [CHAIN_STAGE_IDS[idx - 1]],
+		})),
+		gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+		length,
+	}
+	return plan
+}
+
+/** 篇幅参数（`length`）的**唯一安全读入口**：消费方**不得**直接读 `plan.length`
+ *  （`ChainPlan.length` 类型面可选 ⇒ 直接解引用会拿到 `undefined`）。
+ *  - **有** `length`（新链）⇒ 原样返回（计划自带的约束优先）；
+ *  - **无** `length`（既有链：落库 `planJson` 无该字段）⇒ 回落到 `CHAIN_LENGTH_PROFILES[plan.format]`
+ *    （同 format 的 skill 散文 SSOT ⇒ 旧链也能拿到正确篇幅约束；**禁造数**：不新造常量、不硬编码单一值）；
+ *  - `plan.format` 非法（不是 `drama_short` / `drama_long`）⇒ **抛错**（不返回 undefined、不瞎猜默认）。
+ *  ⛔ 本函数**只读不写**：绝不把回落值写回 plan —— 写入会改摘要 ⇒ 既有链全部变 `needs_repair`
+ *  （`validateChainPlan` 同理：不得补齐 length）。 */
+export function resolveChainLength(plan: ChainPlan): ChainLengthProfile {
+	const fallback = CHAIN_LENGTH_PROFILES[plan.format]
+	if (!fallback) throw new Error(`resolveChainLength: invalid chain format: ${String(plan.format)}`)
+	return plan.length ?? fallback
+}
+
+/** 结构化等值（不依赖键序）：用于 `length` 的逐字段等价判定。 */
+function sameStructure(a: unknown, b: unknown): boolean {
+	if (a === b) return true
+	if (Array.isArray(a) && Array.isArray(b)) {
+		if (a.length !== b.length) return false
+		return a.every((x, i) => sameStructure(x, b[i]))
+	}
+	if (a && b && typeof a === 'object' && typeof b === 'object') {
+		const ka = Object.keys(a as object).sort()
+		const kb = Object.keys(b as object).sort()
+		if (ka.join(',') !== kb.join(',')) return false
+		return ka.every((k) => sameStructure(
+			(a as Record<string, unknown>)[k],
+			(b as Record<string, unknown>)[k],
+		))
+	}
+	return false
+}
+
+/** `length` 必须是 `CHAIN_LENGTH_PROFILES[format]` 的**等价物**（逐字段 + 键存在性）：
+ *  不接受自造区间，也不接受混入别的 format 的约束（spec D2 / C8）。 */
+function lengthProfileErrors(actual: unknown, expected: ChainLengthProfile): string[] {
+	if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return ['length must be object']
+	const a = actual as Record<string, unknown>
+	const e = expected as unknown as Record<string, unknown>
+	const errors: string[] = []
+	for (const key of Object.keys(e)) {
+		if (!(key in a)) {
+			errors.push(`length.${key} missing`)
+			continue
+		}
+		if (!sameStructure(a[key], e[key])) {
+			errors.push(`length.${key} must equal ${JSON.stringify(e[key])}`)
+		}
+	}
+	for (const key of Object.keys(a)) {
+		if (!(key in e)) errors.push(`length.${key} is not allowed for this format`)
+	}
+	return errors
+}
+
 export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } | { ok: false; errors: string[] } {
 	const errors: string[] = []
 	if (!raw || typeof raw !== 'object') return { ok: false, errors: ['plan must be object'] }
@@ -95,6 +210,12 @@ export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } |
 	const gates = p.gates
 	if (gates?.soft !== 'S1' || gates?.hardFreeze !== 'S4' || gates?.hardExecute !== 'S7') {
 		errors.push('gates must be S1 soft + S4 hardFreeze + S7 hardExecute')
+	}
+	// 篇幅参数校验：**只在 length 存在时比对** ⇒ 既有链（落库 planJson 无 length）保持放行（兼容）。
+	// ⛔ **不得**在这里补齐/填充 `length`（哪怕回落值）⇒ 补齐会改掉摘要 ⇒ 既有链全部变 `needs_repair`。
+	//    需要篇幅参数的消费方走 `resolveChainLength(plan)`（读取侧回落，零写入）。
+	if (p.length !== undefined && (p.format === 'drama_short' || p.format === 'drama_long')) {
+		errors.push(...lengthProfileErrors(p.length, CHAIN_LENGTH_PROFILES[p.format]))
 	}
 	for (const s of Array.isArray(p.stages) ? p.stages : []) {
 		const expected = s?.stageId === 'S1' ? 'soft'

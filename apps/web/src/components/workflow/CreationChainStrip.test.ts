@@ -205,7 +205,57 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
     expect(CONTROLLER).toContain('if (!chain && createRequested)')
     expect(CONTROLLER).toContain('if (!chain) return null')
     expect(COMPONENT).toContain('启动剧情七步链路')
-    expect(COMPONENT).toContain('{ create: true }')
+    // P3-M1：建链请求带闭集篇幅参数（短剧 / 长剧集）
+    expect(COMPONENT).toContain('create: true')
+    expect(COMPONENT).toContain('format: selectedFormat.value')
+    expect(API_CLIENT).toContain('CreationChainFormat')
+  })
+
+  it('P3-M1：建链 format 是闭集参数，非法值服务端 400（reason=invalid_chain_format）', () => {
+    apiGet.mockReset()
+    void creationChainApi.get('sess-2', { create: true, format: 'drama_long' })
+    expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-2?create=true&format=drama_long')
+    expect(CONTROLLER).toContain('invalid_chain_format')
+    expect(CONTROLLER).toContain('session_not_story_project')
+  })
+})
+
+describe('P3-M1 · 入口硬分流（UI 门控 + 篇幅二选一）', () => {
+  // ⚠️ 源码形状守卫（防回归漂移）：本组断言只验**源码形状**（脆弱、易被重构漂移）。
+  //    **行为判据由 `CreationChainStrip.entry-gate.test.ts` 承担**（真挂载、真断言 DOM）：
+  //    - 商业画布整条 strip 不渲染 ⇒ entry-gate「无剧情项目（Story）且无链 ⇒ 整条 strip 不渲染」；
+  //    - 剧情画布渲染启动入口 + 篇幅二选一 ⇒ entry-gate「有剧情项目 ⇒ 渲染启动按钮 + 篇幅二选一」；
+  //    - 判定未知（加载中）不渲染 ⇒ entry-gate「判定未知（加载中）⇒ strip 不渲染」。
+  it('启动按钮与篇幅选择器都挂在 canStart 门控下（无剧情项目不给入口）', () => {
+    expect(COMPONENT).toContain('canStart')
+    expect(COMPONENT).toContain('hasStoryProject')
+    // ⚠️ F3-2：判据走**过滤查询**（`listBySession`），不再全量 `storiesApi.list()`。
+    expect(COMPONENT).toContain('storiesApi.listBySession(')
+    expect(COMPONENT).not.toContain('storiesApi.list()')
+    // 门控位置：启动按钮前的 v-if="canStart"
+    const startIdx = COMPONENT.indexOf('data-testid="creation-chain-start"')
+    expect(startIdx, '必须找得到启动按钮').toBeGreaterThan(0)
+    expect(COMPONENT.slice(Math.max(0, startIdx - 400), startIdx)).toContain('v-if="canStart"')
+    // 篇幅选择器同样受门控
+    const formatIdx = COMPONENT.indexOf('data-testid="creation-chain-format"')
+    expect(formatIdx, '必须找得到篇幅选择器').toBeGreaterThan(0)
+    expect(COMPONENT.slice(Math.max(0, formatIdx - 400), formatIdx)).toContain('v-if="canStart"')
+    // 篇幅二选一（闭集）
+    expect(COMPONENT).toContain('<option value="drama_short">短剧</option>')
+    expect(COMPONENT).toContain('<option value="drama_long">长剧集</option>')
+  })
+
+  it('⭐ F6：strip 根元素与阶段列表都有形状守卫（商业画布不渲染整条 strip / 无链不渲染 7 阶段）', () => {
+    // 根 section 挂 v-if="stripVisible"（stripVisible 的**行为**由 entry-gate 承担）
+    const rootIdx = COMPONENT.indexOf('data-testid="creation-chain-strip"')
+    expect(rootIdx, '必须找得到 strip 根元素').toBeGreaterThan(0)
+    expect(COMPONENT.slice(Math.max(0, rootIdx - 400), rootIdx)).toContain('v-if="stripVisible"')
+    // stripVisible 的计算式必须同时考虑「有链」与「剧情项目」
+    expect(COMPONENT).toContain('const stripVisible = computed(')
+    // 阶段列表只在有链时渲染（无链 ⇒ 不编造 7 个「待开始」阶段）
+    const stepsIdx = COMPONENT.indexOf('creation-chain-strip__steps')
+    expect(stepsIdx, '必须找得到阶段列表').toBeGreaterThan(0)
+    expect(COMPONENT.slice(Math.max(0, stepsIdx - 200), stepsIdx)).toContain('v-if="hasChain"')
   })
 })
 

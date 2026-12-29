@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+	CHAIN_LENGTH_PROFILES,
 	CHAIN_STAGE_IDS,
 	chainImpact,
 	validateChainPlan,
@@ -40,6 +41,7 @@ const validPlan: ChainPlan = {
 		dependsOn: stageId === 'S1' ? [] : [CHAIN_STAGE_IDS[CHAIN_STAGE_IDS.indexOf(stageId) - 1]],
 	})),
 	gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+	length: CHAIN_LENGTH_PROFILES.drama_short,
 }
 
 describe('validateChainPlan', () => {

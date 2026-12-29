@@ -11,13 +11,20 @@ function makeModule() {
     canvasData: data.canvasData as string,
   }))
   const storyCreate = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'st1', ...data }))
+  const storyFindMany = vi.fn(async () => [] as unknown[])
   const moduleRef = Test.createTestingModule({
     providers: [
       StoriesService,
-      { provide: PrismaService, useValue: { session: { create: sessionCreate }, story: { create: storyCreate } } },
+      {
+        provide: PrismaService,
+        useValue: {
+          session: { create: sessionCreate },
+          story: { create: storyCreate, findMany: storyFindMany },
+        },
+      },
     ],
   })
-  return { sessionCreate, storyCreate, moduleRef }
+  return { sessionCreate, storyCreate, storyFindMany, moduleRef }
 }
 
 describe('StoriesService.create —— 剧集画布仍种开篇文本节点（spec 场景 C，回归锁）', () => {
@@ -44,5 +51,41 @@ describe('StoriesService.create —— 剧集画布仍种开篇文本节点（sp
       nodes: Array<{ data: { prompt: string } }>
     }
     expect(parsed.nodes[0].data.prompt).toBe('仅标题')
+  })
+})
+
+describe('StoriesService.list —— P3-M1 复审 F3：`sessionId` 是**可选**过滤（StoriesPage 零回归）', () => {
+  it('缺省（不传 sessionId）⇒ where 只有 userId（与改动前逐字段一致）', async () => {
+    const { storyFindMany, moduleRef } = makeModule()
+    const svc = (await moduleRef.compile()).get(StoriesService)
+
+    await svc.list('u1')
+
+    expect(storyFindMany).toHaveBeenCalledTimes(1)
+    const arg = storyFindMany.mock.calls[0]![0] as { where: Record<string, unknown>; orderBy: unknown }
+    // ⚠️ StoriesPage 走的就是这条路径 ⇒ where 必须**恰好**只有 userId（不多不少）。
+    expect(arg.where).toEqual({ userId: 'u1' })
+    expect(Object.keys(arg.where)).toEqual(['userId'])
+    expect(arg.orderBy).toEqual({ updatedAt: 'desc' })
+  })
+
+  it('传 sessionId ⇒ where 追加 sessionId（判据同源：只看本用户的、归属该 session 的 Story）', async () => {
+    const { storyFindMany, moduleRef } = makeModule()
+    const svc = (await moduleRef.compile()).get(StoriesService)
+
+    await svc.list('u1', { sessionId: 'session-1' })
+
+    const arg = storyFindMany.mock.calls[0]![0] as { where: Record<string, unknown> }
+    expect(arg.where).toEqual({ userId: 'u1', sessionId: 'session-1' })
+  })
+
+  it('空白 sessionId ⇒ 退化为「只按 userId」（不产生空串过滤）', async () => {
+    const { storyFindMany, moduleRef } = makeModule()
+    const svc = (await moduleRef.compile()).get(StoriesService)
+
+    await svc.list('u1', { sessionId: '   ' })
+
+    const arg = storyFindMany.mock.calls[0]![0] as { where: Record<string, unknown> }
+    expect(arg.where).toEqual({ userId: 'u1' })
   })
 })
