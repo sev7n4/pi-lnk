@@ -235,6 +235,7 @@ import {
 } from '@/utils/duplicateCanvasSubgraph'
 import PublishNeoTVDialog from '@/components/works/PublishNeoTVDialog.vue'
 import AgentSideRail from '@/components/agent/AgentSideRail.vue'
+import CharacterCardBindingBar from '@/components/canvas/CharacterCardBindingBar.vue'
 import AgentNodeGraph from '@/components/agent/presentation/AgentNodeGraph.vue'
 import { useAgentStore } from '@/stores/agent'
 import { dedupeNodesById, mergeCanvasNodesFromServer } from '@/pages/canvas/canvasNodeMerge'
@@ -6848,6 +6849,12 @@ onUnmounted(() => {
              `loadHistory()` / `bootstrapThread()` 都在 **AgentSideRail 的 onMounted** 里
              ⇒ `v-if` 会让侧栏**根本不挂载** ⇒ 历史数据永不加载 ⇒ 图为空。
            ✅ 用 CSS `hidden`（保持挂载与数据加载，只是不占布局），图表数据照常复原。 -->
+      <!-- 角色卡 P2：节点级锁定绑定条（只读服务端绑定事实；不新增页面级移动端分支） -->
+      <CharacterCardBindingBar
+        v-if="!graphOnly"
+        :session-id="sessionId ?? undefined"
+        :node-id="selectedNodeId ?? undefined"
+      />
       <AgentSideRail
         :class="graphOnly ? 'hidden' : (isMobileLayout && (mobileAppTab === 'discover' || mobileAppTab === 'mine') ? 'hidden' : '')"
         ref="agentRailRef"
