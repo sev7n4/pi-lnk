@@ -19,6 +19,20 @@
   M-O：发现路径 catch 里的 `ChainFreezeProjectionError` 映射被去掉（落到 `stage_execution_failed`）
        ⇒ reason 精确性用例必红
 
+P3-M3 补全波（缺口 A 等待语义 + 缺口 B S1 建链即完成）新增：
+  M-P：把「发现不到 ⇒ 等待」改回「发现不到 ⇒ `markRepair`」⇒ **D15 判据 1**（等待语义）必红
+  M-Q：把 S1 建链时的 `done` 改回 `pending`（且 `currentStage` 改回 S1）⇒ **D16 判据 5**（建链即完成）必红
+  M-R：把「有 directive 但不完整 ⇒ repair」改成「也等待」⇒ **D15 判据 3b**（真异常不放过）必红
+
+P3-M3 第三波（等待**上界**：等待超时 ⇒ 交回 `needs_repair`）新增：
+  M-S：把「等待超时」判定整段去掉 ⇒ **上界判据 1**（超过上界 ⇒ repair）必红
+  M-T：把超时判定的 `>` 改成 `>=`（边界提前一拍）⇒ **上界判据 3**（恰好等于上界 ⇒ 不超时）必红
+  M-U：把「缺省 `opts.nowMs` ⇒ 不判超时」的守卫改成「缺省 ⇒ 判超时」⇒ **上界判据 4**（缺省即不判超时）必红
+  ⚠️ M-U 的**形态说明（与任务书措辞的偏差，如实登记）**：任务书写的是「把缺省时的行为改成『用 0 当 now』」，
+     但在 `elapsed = now - since` 的口径下 `now = 0` ⇒ `elapsed` 恒为负 ⇒ **恒不超时** ⇒ 该形态
+     **咬不住**判据 4（判据 4 不会红）。故改为**同守卫的等价可咬形态**（缺省 ⇒ 直接判超时），
+     咬住的**同一条**不变量：「缺省时钟 ⇒ 不判超时」。
+
 用法：
     python3 scripts/creation-chain-p3-m3-mutation.py            # 跑全部变异点
     python3 scripts/creation-chain-p3-m3-mutation.py M-J M-K    # 只跑指定变异点
@@ -43,7 +57,9 @@ SHARED = ROOT / "packages/shared"
 SERVER = ROOT / "apps/server"
 
 DISCOVERY = SHARED / "src/creationChainDiscovery.ts"
+CHAIN_STEP = SHARED / "src/creationChainStep.ts"
 CHAIN_SERVICE = SERVER / "src/agent/creation-chain.service.ts"
+CHAIN_CONTROLLER = SERVER / "src/agent/creation-chain.controller.ts"
 
 VITEST_SHARED = str(SHARED / "node_modules/.bin/vitest")
 VITEST_SERVER = str(SERVER / "node_modules/.bin/vitest")
@@ -63,6 +79,26 @@ T_FREEZE_PROJECTION = (
 )
 T_FREEZE_REASON = (
     "F-2 / F-3：projectOnTextWrite 返回 false ⇒ S4 不标 done + reason 精确 script_freeze_projection_failed + 阶段事实零写"
+)
+# P3-M3 补全波：D15 等待语义 / D16 S1 建链即完成
+T_WAIT = (
+    "D15 判据 1：S2 画布上没有大纲节点 ⇒ 等待（链仍 running / S2 仍 pending / currentStage 不变 / 零 needs_repair）"
+)
+T_S1_DONE = (
+    "D16 判据 5：建链后 S1 行 done（锚点 = story_row + hash 非空）+ currentStage = S2，其余 6 阶段仍 pending"
+)
+T_DIRECTIVE_INCOMPLETE = (
+    "D15 判据 3b：有 directive 但内容不完整 ⇒ 仍 needs_repair + reason 精确 missing_stage_directive（真异常不放过）"
+)
+# P3-M3 第三波：等待**上界**（等待超时 ⇒ 交回 needs_repair）
+T_WAIT_TIMEOUT = (
+    "上界判据 1：pending 阶段等待超过上界 ⇒ repair + reason 精确 stage_artifact_timeout"
+)
+T_WAIT_TIMEOUT_EDGE = (
+    "上界判据 3（边界）：等待差值恰好等于上界 ⇒ 不超时（严格 > 而非 >=）"
+)
+T_WAIT_NO_CLOCK = (
+    "上界判据 4（向后兼容）：opts.nowMs 缺省 ⇒ 不判超时（仍 dispatch）"
 )
 
 
@@ -328,6 +364,121 @@ MUTATIONS: dict[str, dict] = {
         "expect": "fail",
         "must_contain": ["script_freeze_projection_failed"],
         "first_fail_test": T_FREEZE_REASON,
+    },
+    # M-P：把「发现不到 ⇒ 等待」改回「发现不到 ⇒ markRepair」⇒ D15 判据 1（等待语义）必红
+    "M-P": {
+        "desc": "把「发现不到 ⇒ 等待」改回「发现不到 ⇒ `markRepair`」（缺口 A 的缺陷形态）",
+        "target": "D15 判据 1：S2 画布上没有大纲节点 ⇒ 等待（链仍 running / S2 仍 pending / currentStage 不变 / 零 needs_repair）",
+        "files": [(CHAIN_SERVICE, [
+            (
+                "\t\t\t//    ⇒ 返回 `{ kind: 'noop' }`（`tick()` 的 `case 'noop'` 直接返回）⇒ 下一 tick 再试。\n"
+                "\t\t\t// ⛔ 仅限**可发现阶段**（S2 / S3 / S4 / S5）：S1 / S6 / S7 已按 `not_discoverable` 分流。\n"
+                "\t\t\treturn { kind: 'noop' }\n",
+                "\t\t\t//    ⇒ 返回 `{ kind: 'noop' }`（`tick()` 的 `case 'noop'` 直接返回）⇒ 下一 tick 再试。\n"
+                "\t\t\t// ⛔ 仅限**可发现阶段**（S2 / S3 / S4 / S5）：S1 / S6 / S7 已按 `not_discoverable` 分流。\n"
+                "\t\t\treturn this.markRepair(chainId, stageId, 'missing_stage_directive')\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.discovery.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["noop"],
+        "first_fail_test": T_WAIT,
+    },
+    # M-Q：把 S1 建链时的 done 改回 pending（且 currentStage 改回 S1）⇒ D16 判据 5 必红
+    "M-Q": {
+        "desc": "把 S1 建链时的 `done` 改回 `pending`（且 `currentStage` 改回 `'S1'`）（缺口 B 的缺陷形态）",
+        "target": "D16 判据 5：建链后 S1 行 done（锚点 = story_row + hash 非空）+ currentStage = S2，其余 6 阶段仍 pending",
+        "files": [(CHAIN_CONTROLLER, [
+            (
+                "\t\t\t\t\t\t\tcurrentStage: S1_NEXT_STAGE_ID,\n",
+                "\t\t\t\t\t\t\tcurrentStage: S1_STAGE_ID,\n",
+            ),
+            (
+                "\t\t\t\t\t\t\t\tstatus: 'done',\n"
+                "\t\t\t\t\t\t\t\tartifactNodeId: s1Contract.outputAnchor,\n",
+                "\t\t\t\t\t\t\t\tstatus: 'pending',\n"
+                "\t\t\t\t\t\t\t\tartifactNodeId: s1Contract.outputAnchor,\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.controller.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["'pending' to be 'done'"],
+        "first_fail_test": T_S1_DONE,
+    },
+    # M-R：把「有 directive 但不完整 ⇒ repair」改成「也等待」⇒ D15 判据 3b 必红
+    "M-R": {
+        "desc": "把「有 directive 但不完整 ⇒ repair」改成「也等待」（真异常被放过 ⇒ 判据失效）",
+        "target": "D15 判据 3b：有 directive 但内容不完整 ⇒ 仍 needs_repair + reason 精确 missing_stage_directive（真异常不放过）",
+        "files": [(CHAIN_SERVICE, [
+            (
+                "\t\t\tif (directive) {\n"
+                "\t\t\t\treturn this.markRepair(chainId, stageId, 'missing_stage_directive')\n"
+                "\t\t\t}\n",
+                "\t\t\tif (directive) {\n"
+                "\t\t\t\treturn { kind: 'noop' }\n"
+                "\t\t\t}\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.discovery.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["missing_stage_directive"],
+        "first_fail_test": T_DIRECTIVE_INCOMPLETE,
+    },
+    # M-S：把「等待超时」判定整段去掉 ⇒ 上界判据 1（超过上界 ⇒ repair）必红
+    "M-S": {
+        "desc": "把「等待超时」判定整段去掉（等待永不交回 ⇒ 链可永久悬挂）",
+        "target": "上界判据 1：pending 阶段等待超过上界 ⇒ repair + reason 精确 stage_artifact_timeout",
+        "files": [(CHAIN_STEP, [
+            (
+                "\tif (stage.status === 'pending' && stageArtifactWaitTimedOut(facts, opts?.nowMs)) {\n"
+                "\t\treturn { kind: 'repair', stageId: stage.stageId, reason: 'stage_artifact_timeout' }\n"
+                "\t}\n",
+                "",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SHARED, "src/creationChainStep.test.ts"),
+        "cwd": SHARED,
+        "expect": "fail",
+        "must_contain": ["stage_artifact_timeout"],
+        "first_fail_test": T_WAIT_TIMEOUT,
+    },
+    # M-T：把超时判定的 `>` 改成 `>=`（边界提前一拍）⇒ 上界判据 3（恰好等于上界 ⇒ 不超时）必红
+    "M-T": {
+        "desc": "把等待超时判定的 `>` 改成 `>=`（边界提前一拍 ⇒ 恰好等于上界就判超时）",
+        "target": "上界判据 3（边界）：等待差值恰好等于上界 ⇒ 不超时（严格 > 而非 >=）",
+        "files": [(CHAIN_STEP, [
+            (
+                "\treturn nowMs - since > CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS\n",
+                "\treturn nowMs - since >= CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SHARED, "src/creationChainStep.test.ts"),
+        "cwd": SHARED,
+        "expect": "fail",
+        # ⚠️ vitest 的 `toMatchObject` 失败信息会把 received 对象截断成 `…(N)`
+        #    ⇒ reason 字面量可能**不出现**在信息里 ⇒ marker 取「收到的 kind」。
+        "must_contain": ["kind: 'repair'"],
+        "first_fail_test": T_WAIT_TIMEOUT_EDGE,
+    },
+    # M-U：把「缺省 opts.nowMs ⇒ 不判超时」的守卫改成「缺省 ⇒ 判超时」⇒ 上界判据 4（缺省即不判超时）必红
+    "M-U": {
+        "desc": "把「缺省 `opts.nowMs` ⇒ 不判超时」的守卫改成「缺省 ⇒ 判超时」（缺省时钟也咬住超时）",
+        "target": "上界判据 4（向后兼容）：opts.nowMs 缺省 ⇒ 不判超时（仍 dispatch）",
+        "files": [(CHAIN_STEP, [
+            (
+                "\tif (nowMs === undefined) return false\n",
+                "\tif (nowMs === undefined) return true\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SHARED, "src/creationChainStep.test.ts"),
+        "cwd": SHARED,
+        "expect": "fail",
+        # ⚠️ 同上：received 被截断 ⇒ marker 取「收到的 kind」。
+        "must_contain": ["kind: 'repair'"],
+        "first_fail_test": T_WAIT_NO_CLOCK,
     },
 }
 

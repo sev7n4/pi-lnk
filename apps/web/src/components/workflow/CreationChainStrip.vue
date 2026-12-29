@@ -4,6 +4,7 @@ import { CHAIN_REENTRY_PRECONDITIONS } from '@lnkpi/shared'
 import { useCapabilities } from '@/composables/useCapabilities'
 import {
   creationChainApi,
+  isCanvasNodeAnchorId,
   type CreationChainConfirmation,
   type CreationChainExecutionState,
   type CreationChainFormat,
@@ -32,6 +33,12 @@ import { storiesApi } from '@/services/stories-api'
  *
  * 移动端不自造 isMobileLayout 分支或 767px 补丁，编排归 MobileCanvasShell（AGENTS.md 移动端规则）；
  * 色值只消费 design-tokens.css 的 L2/L3 令牌（无裸色值、透明度字面量或深色专用类）。
+ *
+ * ⭐ P3-D16（S1 建链即完成）：「定位产物」按钮**只对真实画布节点 id 渲染**。
+ *   S1 的产出是 **Story 行**（不是画布节点）⇒ 服务端把该阶段的**产物类型名**写进了
+ *   `stages[].artifactNodeId` ⇒ 照单渲染就是**死链**（点了定位不到任何节点）。
+ *   判据 = 服务端下发的**计划契约**（`plan.stages[].outputAnchor/inputAnchor` 组成的产物类型名词表），
+ *   **不是**硬编码 `'story_row'` 字面量；S2–S7 的定位入口行为一字未改。
  */
 const props = defineProps<{ chainId: string; sessionId: string }>()
 const emit = defineEmits<{ 'locate-node': [nodeId: string] }>()
@@ -113,19 +120,24 @@ const s7DeliveryHint = computed(() =>
     : '渲染开关未启用 · 仅交付逐镜素材 + timeline 草稿 + 说明单（未出片）',
 )
 
-const stageRows = computed(() =>
-  STAGE_META.map((meta) => {
+const stageRows = computed(() => {
+  // ⭐ P3-D16：「定位产物」只对**真实画布节点 id** 渲染。
+  //   S1 的产出是 **Story 行**（不是画布节点）⇒ 服务端把该阶段的**产物类型名**写进了
+  //   `artifactNodeId` ⇒ 若照单渲染就是一个指向不存在节点的**死链**（点了定位不到任何东西）。
+  //   判据 = 服务端下发的**计划契约**（产物类型名词表）⇒ 不是硬编码字面量。
+  const plan = chainView.value?.plan
+  return STAGE_META.map((meta) => {
     const fact = chainView.value?.stages.find((s) => s.stageId === meta.stageId)
     return {
       ...meta,
       status: fact?.status ?? 'pending',
-      artifactNodeId: fact?.artifactNodeId,
-      artifactNodeIds: fact?.artifactNodeIds ?? [],
+      artifactNodeId: isCanvasNodeAnchorId(plan, fact?.artifactNodeId) ? fact?.artifactNodeId : undefined,
+      artifactNodeIds: (fact?.artifactNodeIds ?? []).filter((id) => isCanvasNodeAnchorId(plan, id)),
       isCurrent: chainView.value?.currentStage === meta.stageId,
       canPreviewImpact: meta.stageId !== 'S7',
     }
-  }),
-)
+  })
+})
 
 /**
  * 「启动」入口的门控（P3-M1 C4）：**只有归属剧情项目（Story）的画布**才给启动入口与篇幅选择器。

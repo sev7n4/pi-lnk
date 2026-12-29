@@ -434,13 +434,22 @@ describe('CreationChainService (S1-S4)', () => {
 		expect(runSpy).not.toHaveBeenCalled()
 	})
 
-	it('tick：缺执行器指令 ⇒ needs_repair 不写画布（fail-closed / 无自造正文）', async () => {
+	it('tick：缺执行器指令且画布无产物 ⇒ 等待（不判死）+ 不写画布（fail-closed / 无自造正文）', async () => {
+		// ⚠️ P3-M3 补全 D15：产物**尚未沉淀** ⇒ **等待**（链仍 running / 阶段仍 pending），
+		//    **不是** needs_repair（真异常 = 有 directive 但不完整 ⇒ 见 discovery 判据 3b）。
+		//    fail-closed 不变：绝不代写正文、绝不写画布。
 		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.currentStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'missing_stage_directive' })
-		expect(s.chain.state).toBe('needs_repair')
+		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S2')
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
+		expect(prisma.creationChain.update).not.toHaveBeenCalledWith(
+			expect.objectContaining({ data: expect.objectContaining({ state: 'needs_repair' }) }),
+		)
 		expect(s.sessionUpdates).toBe(0)
 	})
 

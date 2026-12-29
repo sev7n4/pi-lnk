@@ -123,6 +123,27 @@ export function parseArtifactNodeIds(raw: unknown): string[] | undefined {
 	}
 }
 
+/**
+ * 容错取 epoch ms（等待超时的计时基准 = **链级** `CreationChain.updatedAt`）：
+ * - `Date` 实例（Prisma `DateTime` 真值）⇒ `getTime()`；
+ * - 字符串（测试 fake / 序列化形态）⇒ `Date.parse()`；
+ * - 其它（缺字段 / 非法值）⇒ `undefined`（⇒ **不判超时**，不误杀）。
+ *
+ * ⛔ **不得**直接 `chain.updatedAt.getTime()`：测试替身里 `updatedAt` 可能是字符串 ⇒ 会抛 TypeError。
+ */
+export function toEpochMs(value: unknown): number | undefined {
+	if (value instanceof Date) {
+		const t = value.getTime()
+		return Number.isFinite(t) ? t : undefined
+	}
+	if (typeof value === 'string') {
+		const t = Date.parse(value)
+		return Number.isFinite(t) ? t : undefined
+	}
+	if (typeof value === 'number' && Number.isFinite(value)) return value
+	return undefined
+}
+
 class ChainCanvasWriteError extends Error {
 	constructor(readonly outcome: string) {
 		super(`governed canvas write not applied: ${outcome}`)
@@ -233,6 +254,12 @@ export class CreationChainService {
 			storyContentHash: story?.contentHash ?? undefined,
 			storyLockedVersion: story?.lockedVersion ?? undefined,
 			pendingScriptFreezeApproved,
+			// ⭐ 等待超时的**计时基准**（D15 补充裁决）：**链级** `CreationChain.updatedAt`
+			//    （≈ 当前阶段进入等待的时刻；等待态零状态改动 ⇒ 等待期间该值不变 ⇒ 计时稳定）。
+			//    ⚠️ **零新字段 / 零迁移**（既有列）；⛔ **不得**改用 stage 级 `updatedAt`
+			//    （S3 完成后 S4 那一行仍是建链时刻 ⇒ 会误判超时）。
+			//    ⚠️ **复用上方已查到的 `chain` 行** ⇒ 不额外查库。
+			chainUpdatedAtMs: toEpochMs(chain?.updatedAt),
 		}
 	}
 
@@ -354,7 +381,9 @@ export class CreationChainService {
 		if (!v.ok) return this.markRepair(chainId, 'S1', 'invalid_plan')
 
 		const facts = await this.readFacts(chainId, v.plan, chain.planDigest)
-		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan))
+		// ⚠️ **时钟只在服务端边界取**（`Date.now()`）⇒ shared 判定保持**纯函数**（可测）。
+		//    `opts.nowMs` 缺省时 shared 侧**不判超时** ⇒ 向后兼容（既有调用点无需改）。
+		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan), { nowMs: Date.now() })
 		switch (decision.kind) {
 			case 'noop':
 				return decision
@@ -391,9 +420,16 @@ export class CreationChainService {
 				? [{ nodeId: directive.nodeId, content: directive.content ?? '' }]
 				: []
 		if (!targets.length) {
-			// P3-M3（D5 / D11 / D14）：**没有进程内 directive** ⇒ 走画布发现路径。
+			// ⭐ D15（等待语义）：这里有**两种**「没有 targets」，判据**不同**：
+			// ① `directive` **存在**但内容不完整（nodeId / content 缺一）⇒ **真异常** ⇒ 判死
+			//    （reason 沿用 `missing_stage_directive`：执行器已被派发却给不出完整产物 ⇒ 不可自愈）；
+			// ② `directive` **不存在**（生产常态：阶段产物由**用户在真实对话里产出到画布上**，
+			//    服务端没有进程内 directive）⇒ 走画布发现路径（M3）⇒ 发现不到 ⇒ **等待**（不是判死）。
 			// ⚠️ 发现路径**只核验、不代写**：零画布 op（build 返回 null ⇒ skipped_no_ops）。
 			//    既有 directive 路径**完全保留**（上方分支不动 ⇒ P0–P2 回归红线）。
+			if (directive) {
+				return this.markRepair(chainId, stageId, 'missing_stage_directive')
+			}
 			return this.executeDiscoveredStage(chainId, sessionId, plan, facts, decision)
 		}
 		// S4 冻结唯一 producer 守卫：未冻结不得写定稿正文（AC-3 / AC-11）。
@@ -687,6 +723,10 @@ export class CreationChainService {
 	 * - **画布快照走既有治理通道**（`transactGovernedCanvasOps` 的 build 回调拿快照）
 	 *   ⇒ 不新造「只读旁路」（改服务端画布读 ⇒ 必须走治理合规通道）。
 	 * - **发现不是重跑** ⇒ 绝不推进 `autoRerunCount`。
+	 * - ⭐⭐ **D15 等待语义**：产物**尚未沉淀**（画布上发现不到）⇒ **等待**（链保持 `running` +
+	 *   阶段保持 `pending` + `currentStage` 不变 ⇒ 返回 `noop` ⇒ 零状态改动），
+	 *   **不是** `needs_repair`；只有**真异常**（旧形态 / 集数不符 / S5 缺机检输入 /
+	 *   快照不可用 / S6·S7 无执行器）才判死。
 	 * - **旧形态 fail-closed**（D14）：发现到 `EP(\d{2}) <集标题> · <剧名>` ⇒
 	 *   `stage_artifact_legacy_ep_title`（**不得**静默当 S3/S4：旧形态只有一层分集节点 ⇒
 	 *   结构上也分不出 S3/S4 ⇒ 误分类会把「剧本」当「梗概」⇒ S4 冻结锚到梗概节点）。
@@ -725,9 +765,16 @@ export class CreationChainService {
 		const canvas = snapshot.canvas
 		// ③ 纯发现（shared）：产物锚点与正文**只来自画布真实节点**。
 		const discovery = discoverStageArtifacts(canvas, stageId)
-		// S1 / S6 / S7 不需发现 ⇒ 沿用既有「无指令」语义（回归红线）。
+		// S1 / S6 / S7 不需发现 ⇒ 「不需发现」与「发现不到」必须**区分开**（D14 三态）。
 		if (discovery.outcome === 'not_discoverable') {
-			return this.markRepair(chainId, stageId, 'missing_stage_directive')
+			// - **S6 / S7**：真缺执行器（既无 directive 也无「可发现」的产物形态）⇒ 判死；
+			// - **S1**：建链时即完成（D16）⇒ **不应**走到这里；仍走到 ⇒ 只能是**既有链**
+			//   （S1 未在建链时标完成）⇒ 判死并给**明确 reason**（便于定位「这条链是旧链」）。
+			return this.markRepair(
+				chainId,
+				stageId,
+				stageId === 'S1' ? 's1_not_completed_at_creation' : 'missing_stage_directive',
+			)
 		}
 		if (discovery.legacyEpisodeTitles.length) {
 			return this.markRepair(chainId, stageId, 'stage_artifact_legacy_ep_title')
@@ -736,7 +783,21 @@ export class CreationChainService {
 			return this.markRepair(chainId, stageId, 'missing_storyboard_anchor')
 		}
 		if (!discovery.found.length) {
-			return this.markRepair(chainId, stageId, 'missing_stage_directive')
+			// ⭐⭐ D15（等待语义）：产物**尚未沉淀** ⇒ **等待**（**不判死**）。
+			// ⚠️ **与上位规格 §5.3 图 2 的逐字差异（如实登记，勿假装一致）**：
+			//    上位规格图 2 的「G 否 → C」中 `C` = `needs_repair 交回`
+			//    （原文：`B -->|否| C["needs_repair 交回"]`、`G -->|否| C`）
+			//    ⇒ 上位规格在「**服务端派发阶段执行器**」的模型下，把「产物未沉淀」判为 needs_repair。
+			//    本包取的是「**画布发现**」模型（服务端**没有**派发执行器这一步）⇒
+			//    「产物未沉淀」的真实含义是「**用户尚未产出**」⇒ 判死会让链在用户产出产物**之前**
+			//    就落终态（`needs_repair` 不自动重试 ⇒ 用户产出后链也不会自己恢复）⇒ 生产上
+			//    「画布发现路径」几乎永远用不上 ⇒ 故改为**等待**。
+			//    ⚠️ 这是**对上位规格 §5.3 图 2 的有意偏离**（架构模型不同），**待用户裁决**
+			//    （登记在 P3 规格 D15 与 §7 待裁决项）；未裁决前本分支不合并到 master。
+			// 等待态 = **零状态改动**：`state` 仍 `running`、阶段仍 `pending`、`currentStage` 不变
+			//    ⇒ 返回 `{ kind: 'noop' }`（`tick()` 的 `case 'noop'` 直接返回）⇒ 下一 tick 再试。
+			// ⛔ 仅限**可发现阶段**（S2 / S3 / S4 / S5）：S1 / S6 / S7 已按 `not_discoverable` 分流。
+			return { kind: 'noop' }
 		}
 		// ④ 集数核验（S3 / S4）：SSOT = `Story.episodeCount`（既有列，零迁移）。
 		//    `episodeCount <= 1` ⇒ **不核验**（Prisma default 1 不得造成假红）。

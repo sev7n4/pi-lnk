@@ -45,6 +45,49 @@ const CHAIN = {
   facts: { planDigest: 'digest-1', state: 'running', stages: [], pendingScriptFreezeApproved: false },
 }
 
+/**
+ * ⭐ P3-D16 建链即完成后的链形态（S1 已 `done` + 锚点是**产物类型名** + 链从 S2 推进）。
+ *
+ * ⚠️ 这里的 `'story_row'` 是**服务端事实的形态**（S1 的产物 = Story 行 ⇒ 服务端把计划契约里的
+ *    `outputAnchor` 原样写进 `artifactNodeId`），**不是** web 侧的判据字面量 ——
+ *    web 侧只认「计划契约声明的产物类型名词表」这个语义判据。
+ */
+const D16_PLAN = {
+  format: 'drama_short',
+  stages: [
+    { stageId: 'S1', inputAnchor: ['brief'], outputAnchor: 'story_row' },
+    { stageId: 'S2', inputAnchor: ['story_row'], outputAnchor: 'outline_text' },
+    { stageId: 'S3', inputAnchor: ['outline_text'], outputAnchor: 'episode_synopsis_text' },
+    { stageId: 'S4', inputAnchor: ['episode_synopsis_text'], outputAnchor: 'script_text_frozen' },
+    { stageId: 'S5', inputAnchor: ['script_text_frozen'], outputAnchor: 'storyboard_table' },
+    { stageId: 'S6', inputAnchor: ['storyboard_table'], outputAnchor: 'delivery_plan' },
+    { stageId: 'S7', inputAnchor: ['delivery_plan'], outputAnchor: 'degrade_delivery' },
+  ],
+  gates: { soft: 'S1', hardFreeze: 'S4', hardExecute: 'S7' },
+}
+
+/** S2 的锚点是**真实画布节点 id**（UUID 形态，与产物类型名毫无关系）。 */
+const S2_CANVAS_NODE_ID = 'f3b1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+
+const D16_CHAIN = {
+  id: 'chain-d16',
+  sessionId: 'session-1',
+  format: 'drama_short',
+  state: 'running',
+  currentStage: 'S3',
+  planDigest: 'digest-d16',
+  plan: D16_PLAN,
+  stages: ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'].map((stageId) => ({
+    stageId,
+    status: stageId === 'S1' || stageId === 'S2' ? 'done' : 'pending',
+    artifactNodeId: stageId === 'S1' ? 'story_row' : stageId === 'S2' ? S2_CANVAS_NODE_ID : undefined,
+    artifactNodeIds: stageId === 'S3' ? ['node-S3-ep1', 'node-S3-ep2'] : undefined,
+    artifactHash: stageId === 'S1' ? 'hash-s1-story-row' : stageId === 'S2' ? 'hash-s2-outline' : undefined,
+    autoRerunCount: 0,
+  })),
+  facts: { planDigest: 'digest-d16', state: 'running', stages: [], pendingScriptFreezeApproved: false },
+}
+
 function mountStrip() {
   return mount(CreationChainStrip, { props: { chainId: '', sessionId: 'session-1' } })
 }
@@ -198,5 +241,57 @@ describe('CreationChainStrip · 真实 DOM 渲染与交互', () => {
     await flushPromises()
     const runningConfirm = apiPost.mock.calls.find((c) => c[0] === '/creation-chains/chain-1/impact/confirm')
     expect(runningConfirm?.[1]).toEqual({ fromStage: 'S2' })
+  })
+})
+
+/**
+ * ⭐ P3-D16（S1 建链即完成）· 定位入口的死链修复。
+ *
+ * 缺陷形态：服务端把 S1 的**产物类型名**（Story 行）写进 `stages[].artifactNodeId` ⇒
+ * web 侧「有 artifactNodeId 就渲染定位按钮」的通用逻辑会给 S1 渲染一个指向**不存在节点**的按钮
+ * ⇒ 死链（点了定位不到任何东西）。
+ *
+ * 判据（语义级）：只有**真实画布节点 id**才渲染定位按钮；判据取自服务端下发的**计划契约**
+ * （产物类型名词表），**不是**硬编码 `'story_row'` 字面量。
+ */
+describe('P3-D16 · S1 的锚点是 Story 行（不是画布节点）⇒ 不渲染死链定位按钮', () => {
+  // ⚠️ 位置约束：本组排在文件最后 —— 变异点（M-S / M-T：把判据去掉 ⇒ 改成「有 artifactNodeId 就渲染」）
+  //    必须**首个**红在本组第一个用例上（前面的用例夹具里没有产物类型名锚点 ⇒ 不受影响）。
+  it('P3-D16：S1 已完成且锚点是产物类型名（story_row）⇒ 不渲染 S1 的「定位产物」按钮（无死链）', async () => {
+    apiGet.mockResolvedValue({ data: D16_CHAIN })
+    const wrapper = mountStrip()
+    await flushPromises()
+    // S1 阶段本身照常渲染（状态是「已完成」）—— 只是在**没有画布节点**时不给定位入口
+    const s1 = wrapper.find('[data-stage-id="S1"]')
+    expect(s1.exists(), 'S1 阶段必须照常渲染').toBe(true)
+    expect(s1.attributes('data-status'), 'D16：S1 建链即完成').toBe('done')
+    expect(s1.find('[data-locate-node-id]').exists(), 'S1 的锚点是 Story 行 ⇒ 不得渲染定位按钮（死链）').toBe(false)
+    // 整条链上不得出现指向该产物类型名的定位入口
+    const located = wrapper.findAll('[data-locate-node-id]').map((n) => n.attributes('data-locate-node-id'))
+    expect(located, '任何阶段都不得渲染指向产物类型名的定位入口').not.toContain('story_row')
+  })
+
+  it('P3-D16：S2 已完成且锚点是真实画布节点 id ⇒ 仍渲染「定位产物」按钮（判据有区分度）', async () => {
+    apiGet.mockResolvedValue({ data: D16_CHAIN })
+    const wrapper = mountStrip()
+    await flushPromises()
+    const s2 = wrapper.find('[data-stage-id="S2"]')
+    expect(s2.attributes('data-status')).toBe('done')
+    expect(
+      s2.find(`[data-locate-node-id="${S2_CANVAS_NODE_ID}"]`).exists(),
+      '真实画布节点 id 必须保留定位入口（判据不得把按钮全干掉）',
+    ).toBe(true)
+    // 点击仍按既有语义 emit 画布节点 id
+    await s2.find(`[data-locate-node-id="${S2_CANVAS_NODE_ID}"]`).trigger('click')
+    expect(wrapper.emitted('locate-node')).toEqual([[S2_CANVAS_NODE_ID]])
+  })
+
+  it('P3-D16：S3 多锚点阶段仍逐节点渲染定位入口（多锚点行为零回归）', async () => {
+    apiGet.mockResolvedValue({ data: D16_CHAIN })
+    const wrapper = mountStrip()
+    await flushPromises()
+    const located = wrapper.findAll('[data-locate-node-id]').map((n) => n.attributes('data-locate-node-id'))
+    expect(located).toContain('node-S3-ep1')
+    expect(located).toContain('node-S3-ep2')
   })
 })

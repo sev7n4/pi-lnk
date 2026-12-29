@@ -37,12 +37,15 @@ interface FakeStoryRow {
 	id: string
 	sessionId: string | null
 	title: string
+	/** S1 锚点 hash 的输入之一（生产 schema 里 `synopsis` 非空、default ""）。 */
+	synopsis?: string
 	episodeCount: number
 }
 
 interface Harness {
 	prisma: Record<string, unknown>
 	ctrl: CreationChainController
+	svc: CreationChainService
 	chains: FakeChainRow[]
 	stories: FakeStoryRow[]
 	stages: FakeStageRow[]
@@ -151,6 +154,7 @@ function makeHarness(
 	Object.assign(h, {
 		prisma,
 		ctrl: new CreationChainController(prisma as never, svc, runner as never),
+		svc,
 		chains,
 		stories,
 		stages,
@@ -390,5 +394,84 @@ describe('CreationChainController · POST /confirm 硬门恢复（Critical 1）'
 		expect(h.runner.register).toHaveBeenCalledWith('chain-1')
 		await expect(h.ctrl.confirmHardStage('chain-1', { stageId: 'S2' }, owner)).rejects.toThrow('stageId must be S4 or S7')
 		await expect(h.ctrl.confirmHardStage('chain-1', { stageId: 'S7' }, intruder)).rejects.toThrow('此画布不属于当前账号')
+	})
+})
+
+/**
+ * P3-M3 补全 D16 · **S1 建链即完成**（缺口 B）。
+ *
+ * ⭐ 判据（代码契约 SSOT + 建链门 + 上位规格 §5.3）：
+ *   - 代码契约：`CHAIN_STAGE_OUTPUT_ANCHOR.S1 = 'story_row'` 且 `CHAIN_STAGE_INPUT_ANCHOR.S2 = ['story_row']`
+ *     ⇒ **S1 的产出就是 Story 行**（不是画布节点）；
+ *   - 建链门已保证「本用户的 Story 归属本 session」⇒ Story 行**必然存在**（就绪判据）；
+ *   - 上位规格 §5.3「S1 软门**不进入** `awaiting_user`，仅展示确认卡并继续推进」⇒ S1 不阻断推进。
+ * ⇒ 裁决：**建链成功时把 S1 直接标 `done`**（锚点 = 计划契约的 S1 输出锚点；hash = Story 行确定性摘要），
+ *   链从 **S2** 开始推进 ⇒ 第一 tick 不再必然撞 `missing_stage_directive`。
+ */
+describe('P3-M3 补全 D16 · S1 建链即完成（链从 S2 开始推进）', () => {
+	it('D16 判据 5：建链后 S1 行 done（锚点 = story_row + hash 非空）+ currentStage = S2，其余 6 阶段仍 pending', async () => {
+		const h = makeHarness(
+			[{ id: 'session-1', userId: 'owner-1' }],
+			[],
+			[{ id: 'story-1', sessionId: 'session-1', title: '某剧', synopsis: '一句话梗概', episodeCount: 3 }],
+		)
+		const view = await h.ctrl.getBySession('session-1', owner, 'true')
+		expect(view?.id).toBe('chain-session-1')
+
+		// ① S1 行 = done + 锚点（story_row）+ 非空 hash + confirmed
+		const s1 = h.stages.find((x) => x.stageId === 'S1')!
+		expect(s1.status).toBe('done')
+		expect(s1.artifactNodeId).toBe('story_row')
+		expect(s1.artifactHash).toBeTruthy()
+		expect(s1.confirmed).toBe(true)
+		expect(s1.autoRerunCount).toBe(0)
+		expect(s1.staleFromStage).toBeNull()
+		expect(s1.detail).toBeNull()
+		// ② 链从 S2 开始推进
+		expect(h.chains[0]!.currentStage).toBe('S2')
+		expect(view?.currentStage).toBe('S2')
+		// ③ 其余 6 个阶段仍 pending
+		const others = h.stages.filter((x) => x.stageId !== 'S1')
+		expect(others).toHaveLength(6)
+		expect(others.every((x) => x.status === 'pending')).toBe(true)
+		expect(others.every((x) => x.artifactNodeId === null && x.artifactHash === null)).toBe(true)
+		// ④ hash = Story 行的确定性摘要（`computeArtifactHash`，⛔ 不新造 hash 算法）
+		expect(s1.artifactHash).toBe(h.svc.computeArtifactHash(JSON.stringify({
+			title: '某剧',
+			synopsis: '一句话梗概',
+			episodeCount: 3,
+		})))
+		// ⑤ 锚点 id **取自计划契约**（shared 常量口径），不是硬编码字面量
+		const plan = JSON.parse(h.chains[0]!.planJson) as { stages: Array<{ stageId: string; outputAnchor: string }> }
+		expect(plan.stages.find((s) => s.stageId === 'S1')?.outputAnchor).toBe('story_row')
+		expect(s1.artifactNodeId).toBe(plan.stages.find((s) => s.stageId === 'S1')?.outputAnchor)
+		// ⑥ 同事务（建链与 S1 标记同属一个 $transaction ⇒ 失败一起回滚 ⇒ 零半成品链）
+		expect(h.prisma.$transaction).toHaveBeenCalledTimes(1)
+		expect(h.createChain).toHaveBeenCalledTimes(1)
+		expect(h.createStages).toHaveBeenCalledTimes(1)
+	})
+
+	it('D16：S1 锚点不流入用户可见的**影响面**（chainImpact 闭包不含 S1 ⇒ affectedNodeIds 无 story_row）', async () => {
+		const h = makeHarness(
+			[{ id: 'session-1', userId: 'owner-1' }],
+			[],
+			[{ id: 'story-1', sessionId: 'session-1', title: '某剧', synopsis: '', episodeCount: 3 }],
+		)
+		await h.ctrl.getBySession('session-1', owner, 'true')
+		// 建链后的阶段事实：S1 done + 锚点 story_row，其余 pending
+		for (const stageId of CHAIN_STAGE_IDS) {
+			const row = h.stages.find((x) => x.stageId === stageId)!
+			if (stageId === 'S1') {
+				row.status = 'done'
+				row.artifactNodeId = 'story_row'
+				row.artifactHash = 'hash-S1'
+			}
+		}
+		// 影响面预览：任何 fromStage 的闭包都**不含 S1** ⇒ affectedNodeIds 绝不含 story_row
+		for (const fromStage of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'] as const) {
+			const preview = await h.ctrl.previewChainImpact('chain-session-1', { fromStage }, owner)
+			expect(preview.affectedStages, `fromStage=${fromStage} 的影响面闭包不得含 S1`).not.toContain('S1')
+			expect(preview.affectedNodeIds, `fromStage=${fromStage} 的影响面节点不得含 story_row`).not.toContain('story_row')
+		}
 	})
 })
