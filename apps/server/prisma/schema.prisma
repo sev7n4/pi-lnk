@@ -38,6 +38,7 @@ model User {
   assets           UserAsset[]
   workflowRecipes  UserWorkflowRecipe[]
   voiceProfiles    VoiceProfileRecord[]
+  characterCards   CharacterCard[]
   // 2026-10-21 P2：创作者关注关系 + 置顶作品（加法式变更，不动既有字段）
   //
   // ⚠️ pinnedWorkIds 用 **JSON 字符串** 而非 `String[]`：SQLite 连接器不支持
@@ -336,6 +337,7 @@ model Story {
   lockedVersion Int?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  characterRefs StoryCharacterRef[]
 }
 
 /// 七步创作链项目级状态（spec 2026-12-27-seven-step-creation-chain-architecture-design §6.1）：
@@ -396,6 +398,7 @@ model Session {
   agentMessages AgentMessage[]
   agentThreads  AgentThread[]
   stories       Story[]
+  characterBindings CharacterCardBinding[]
 }
 
 model Shot {
@@ -1230,4 +1233,77 @@ model VoiceProfileRecord {
   @@unique([userId, profileId])
   @@index([userId, createdAt])
   @@index([profileId])
+}
+
+/// 用户级角色身份资产（spec 2026-12-29-character-card-lock-design §4.2）
+model CharacterCard {
+  id               String   @id @default(cuid())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name             String
+  alias            String   @default("")
+  status           String   @default("draft") // draft | active | archived
+  currentVersionId String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  versions         CharacterCardVersion[]
+  storyRefs        StoryCharacterRef[]
+
+  @@unique([userId, name])
+  @@index([userId, status, updatedAt])
+}
+
+/// 不可变身份快照：每次 CRUD 变更追加一行，禁止原地改写已生成版本
+model CharacterCardVersion {
+  id                String        @id @default(cuid())
+  cardId            String
+  card              CharacterCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  versionNo         Int
+  digest            String
+  turnaroundUrl     String        // 唯一一张三视图合成图 URL（四格横排，2:1）
+  turnaroundSource  String        // JSON：{source: generated|upload, sourceNodeId?, assetId?} 仅来源留痕
+  anchorPhrase      String
+  immutableTraits   String        // JSON：辨识度三件套 / 不可变项清单 / 色板 hex / 头身比 / 画风
+  voiceProfileId    String
+  voiceSource       String        // cloned | designed（冻结自 VoiceProfileRecord）
+  voiceRefUrl       String?       // cloned 时的合规留痕快照
+  createdAt         DateTime      @default(now())
+  bindings          CharacterCardBinding[]
+
+  @@unique([cardId, versionNo])
+  @@unique([cardId, digest])
+  @@index([cardId, createdAt])
+  @@index([voiceProfileId])
+}
+
+/// 项目级角色名录：Story 引用用户级角色卡，roleName 对齐剧本人物表
+model StoryCharacterRef {
+  id        String        @id @default(cuid())
+  storyId   String
+  story     Story         @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  cardId    String
+  card      CharacterCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  roleName  String
+  createdAt DateTime      @default(now())
+
+  @@unique([storyId, roleName])
+  @@index([cardId])
+}
+
+/// 节点级锁定绑定：生成请求组装的唯一权威来源
+model CharacterCardBinding {
+  id            String               @id @default(cuid())
+  userId        String
+  sessionId     String
+  session       Session              @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  nodeId        String
+  slot          String               @default("primary") // primary | cast:<roleName>
+  cardVersionId String
+  cardVersion   CharacterCardVersion @relation(fields: [cardVersionId], references: [id], onDelete: Restrict)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  @@unique([sessionId, nodeId, slot])
+  @@index([userId, sessionId])
+  @@index([cardVersionId])
 }
