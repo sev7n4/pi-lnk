@@ -329,6 +329,67 @@
    - **F-2** 发现路径 catch 补 `ChainFreezeProjectionError ⇒ script_freeze_projection_failed` 映射（否则被误报成 `stage_execution_failed`）；
    - **F-3** 快照不可用（治理通道退让 / 会话不存在）⇒ 独立 reason `canvas_snapshot_unavailable`，与「画布上确实没有产物」（`missing_stage_directive`）**可区分**。
 
+#### Task 3 实现回填 · 第二波（P3-M3 补全：等待语义 + S1 完成判据，2026-12-29）
+
+**两个同族缺口（回代码核实，非凭印象）**：
+
+| 缺口 | 事实 | 后果 |
+|---|---|---|
+| **A · 缺「等待产物」语义** | 发现路径把「画布上发现不到」直接判 `needs_repair`（终态） | 生产上产物由**用户**产出 ⇒ 链在用户产出**之前**就终态化 ⇒ **画布发现路径在生产上几乎永远用不上**；且 `needs_repair` **不自动重试**（§5.3）⇒ 用户产出后链也不自己恢复 |
+| **B · S1 没有完成判据** | 服务端**没有任何把 S1 标 `done` 的路径**（只有 `markRepair('S1', ...)`） | 建链后第一个 tick 必 dispatch S1 ⇒ 发现路径对 S1 返回 `not_discoverable` ⇒ **第一 tick 必 repair** |
+
+**实现（本波）**：
+
+- **F-A（缺口 A · 等待语义）**（`apps/server/src/agent/creation-chain.service.ts`）：
+  - `executeDirective` 里**区分两种「没有 targets」**：
+    ① `directive` **存在**但 `resolveDirectiveTargets` 为空（且 S6 特例不满足）⇒ **真异常** ⇒
+    `markRepair('missing_stage_directive')`（**保持**原语义）；② `directive` **不存在** ⇒ 走画布发现路径（M3 既有逻辑）；
+  - `executeDiscoveredStage` 里「需要发现但画布上发现不到」⇒ 由 `markRepair` 改为 **等待**：
+    链状态**零改动**（`state` 仍 `running`、阶段仍 `pending`、`currentStage` 不变）⇒ 返回 `{kind:'noop'}`
+    ⇒ `tick()` 的 `case 'noop'` 直接返回 ⇒ **零状态改动** ⇒ 下一 tick 再试；
+  - ⛔ **仍判死**（不得被等待语义放过）：旧形态 `stage_artifact_legacy_ep_title` / 集数不符
+    `episode_count_mismatch` / S5 缺机检输入 `missing_storyboard_anchor` / 快照不可用
+    `canvas_snapshot_unavailable`（**保持现状**，取舍已登记到 spec §7 待裁决 5）/ S6·S7 无执行器 /
+    S1 未在建链时完成（`s1_not_completed_at_creation`）。
+- **F-B（缺口 B · S1 建链即完成）**（`apps/server/src/agent/creation-chain.controller.ts`）：
+  建链**事务内**把 S1 写成 `status='done'`（锚点 = **计划契约**里的 S1 输出锚点 = `story_row`；
+  hash = Story 行 `title`/`synopsis`/`episodeCount` 的确定性摘要，用既有 `computeArtifactHash`），
+  `creationChain.currentStage` 由 `'S1'` 改为 `'S2'`；同事务 ⇒ 失败一起回滚 ⇒ **零半成品链**；
+  ⛔ **零 schema 变更 / 零迁移**；⛔ **不改 shared**（`CHAIN_STAGE_OUTPUT_ANCHOR` 未导出也不必导出
+  ⇒ 锚点 id 从编译后的计划契约取 ⇒ 仍是 shared 常量口径，禁硬编码字面量）。
+- **F-C（规格回填）**：spec 新增 **D15「等待语义」** 与 **D16「S1 完成判据」**（含与上位规格 §5.2
+  「S1 三锚点」的**已知差异**登记：代码契约取**单一**锚点 Story 行，memory 与 brief 节点**未纳入机检**）。
+
+**实际变异点编号**（`scripts/creation-chain-p3-m3-mutation.py`，共 9 点，全部「首个 FAIL 精确命中目标用例」+ 源码逐字节还原）：
+
+| 编号 | 变异内容 | 红点用例 |
+|---|---|---|
+| M-J | 标题匹配改成「只看 `data.title`、不看 `data.prompt`」 | D11 双字段容错 |
+| M-K | S3 前缀放宽 | AC-12 旧形态 fail-closed |
+| M-L | 集数核验被去掉 | AC-7 / AC-11 `episode_count_mismatch` |
+| M-M | 多节点 `artifactHash` 的 nodeId 排序被去掉 | AC-7 hash 排序一致性 |
+| M-N | 发现路径的 S4 冻结投影被删掉 | F-1 `Story.contentHash` 非 null |
+| M-O | 发现路径 catch 的 `ChainFreezeProjectionError` 映射被去掉 | F-2 / F-3 reason 精确性 |
+| **M-P（补全波）** | 把「发现不到 ⇒ 等待」改回「发现不到 ⇒ `markRepair`」 | **D15 判据 1**（等待语义） |
+| **M-Q（补全波）** | 把 S1 建链时的 `done` 改回 `pending`（且 `currentStage` 改回 `'S1'`） | **D16 判据 5**（建链即完成） |
+| **M-R（补全波）** | 把「有 directive 但不完整 ⇒ repair」改成「也等待」 | **D15 判据 3b**（真异常不放过） |
+
+**本波新增/改写的判据**（用例数只增不减）：
+
+| 判据 | 用例 | 文件 |
+|---|---|---|
+| 判据 1 | S2 无大纲节点 ⇒ 链仍 `running` / S2 仍 `pending` / `currentStage` 不变 / **零 `needs_repair` 写点** | `creation-chain.discovery.test.ts` |
+| 判据 2 | 等待态下放入合规大纲节点 ⇒ 再 tick ⇒ S2 `done`（锚点 + hash 正确）⇒ 推进到 S3 | 同上 |
+| 判据 3a / 3b | S6·S7 无 directive ⇒ 仍 `needs_repair` + `missing_stage_directive`；**有 directive 但不完整** ⇒ 仍 `needs_repair` + `missing_stage_directive` | 同上 |
+| 判据 4a/4b/4c | 旧形态 / 集数不符 / S5 缺 storyboard ⇒ **仍 repair**（等待语义不得一起放过） | 同上 |
+| 判据 5 | 建链后 S1 `done`（锚点 `story_row` + hash 非空）+ `currentStage='S2'` + 其余 6 阶段仍 `pending`；且 `'story_row'` **不流入** `affectedNodeIds` | `creation-chain.controller.test.ts` |
+
+⚠️ **与计划初稿的偏差（均为语义变更导致，如实登记）**：
+1. 既有 P0/P1 用例「tick：缺执行器指令 ⇒ needs_repair」**改写**为「缺执行器指令且画布无产物 ⇒ 等待」
+   （D15 的直接后果；用例数不减、fail-closed「零画布写 / 不自造正文」的不变量保留）；
+2. 既有 M3 用例「画布上无产物 ⇒ `missing_stage_directive`」**改写**为「⇒ 等待」（D15）；
+3. ⛔ **未改** `packages/shared/src/creationChain.ts` / `creationChainDiscovery.ts`（M2 / D14 已闭环）——
+   等待语义与 S1 判据**全部落在 server 侧**。
 
 ---
 

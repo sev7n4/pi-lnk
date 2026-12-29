@@ -160,6 +160,86 @@ P3 是七步链路线图的**最后一个包**，目标三条：
 ⇒ **不为消除此窗口而重构事务边界**（成本高、收益为 0）；若将来引入「hash 与正文一致性」校验，须**同时**覆盖两条路径。
 
 
+### D15 ⭐「产物尚未沉淀」= **等待**，不是判死（P3-M3 补全波 · 缺口 A）
+
+**问题（回代码核实）**：M3 的发现路径把「画布上发现不到产物」直接判 `needs_repair`（**终态**）⇒
+
+1. 生产上阶段产物由**用户**在真实对话里产出 ⇒ 链在用户产出产物**之前**就已终态化
+   ⇒ **画布发现路径在生产上几乎永远用不上**；
+2. `needs_repair` **不自动重试**（§5.3）⇒ 用户产出产物后链也不会自己恢复。
+
+**与上位规格 §5.3 图 2 的关系（如实登记，不假装一致）**：
+上位规格图 2 的原文是
+
+```
+F --> G{"产物已沉淀且指纹一致？"}
+G -->|否| C
+C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]）
+```
+
+⇒ **上位规格在「服务端派发阶段执行器」的模型下，把「产物未沉淀」判为 `needs_repair`**。
+本包取的是「**画布发现**」模型（服务端**没有**派发执行器这一步 ⇒ 「产物未沉淀」的真实含义是
+「**用户尚未产出**」）⇒ 按用户裁决改为「**等待**」。
+⚠️ 这是**对上位规格 §5.3 图 2 的有意偏离**（偏离理由 = 架构模型不同 + 判死会让链在用户产出前终态化），
+显式登记在此，不含糊。
+
+**决策（三分法，判据互斥）**：
+
+| 情形 | 判据 | 结果 |
+|---|---|---|
+| ① **无 directive**（生产常态）⇒ 发现路径**发现不到** | 画布真实节点里没有该阶段的合规产物 | ⭐ **等待**：`state` 仍 `running`、阶段仍 `pending`、`currentStage` 不变 ⇒ 返回 `{kind:'noop'}` ⇒ `tick()` 的 `case 'noop'` 直接返回 ⇒ **零状态改动** ⇒ 下一 tick 再试 |
+| ② **有 directive 但内容不完整**（nodeId / content 缺一） | 执行器已被派发却给不出完整产物 ⇒ 不可自愈 | **判死**：`needs_repair` + reason `missing_stage_directive`（**保持**原语义） |
+| ③ **其余真异常** | 旧形态 `stage_artifact_legacy_ep_title` / 集数不符 `episode_count_mismatch` / S5 缺机检输入 `missing_storyboard_anchor` / 快照不可用 `canvas_snapshot_unavailable` / S6·S7 无执行器 / S1 未在建链时完成 | **判死**（reason 各自精确） |
+
+- ⛔ 等待语义**仅限可发现阶段**（S2 / S3 / S4 / S5）；S1 / S6 / S7 走 `not_discoverable` 分流 ⇒ 恒判死。
+- ⚠️ **`canvas_snapshot_unavailable` 保持 repair**（本轮**不顺手改**）：治理通道 staged 退让是**可恢复**状态，
+  但当前实现判死；此取舍**如实登记**（见 §7 待裁决 5）。
+- **等待态的可观测性**：链停在 `running` + 阶段 `pending` ⇒ web 链路条显示「**待开始**」（现状，web 本次不改）；
+  链**仍在 runner 活跃集合**（`running` 非终态 ⇒ 不摘除）⇒ 5s 一 tick ⇒ 用户产出后**自动推进**。
+- **判据**：P3-AC-14（runtime 单测 + 变异自检 M-P / M-R）。
+
+### D16 ⭐ S1 完成判据 = **Story 行就绪** ⇒ 建链即完成（P3-M3 补全波 · 缺口 B）
+
+**问题（回代码核实）**：服务端**没有任何把 S1 标 `done` 的路径**（只有 `markRepair('S1', ...)`）⇒
+建链后链的第一个 tick：`decideChainStep` 选 S1（pending）⇒ `dispatch S1` ⇒ 无 directive ⇒
+发现路径对 S1 返回 `not_discoverable` ⇒ **第一 tick 必 repair**。
+
+**判据（依据三条，逐条可核）**：
+
+1. **代码契约（SSOT）**：`packages/shared/src/creationChain.ts` 的
+   `CHAIN_STAGE_OUTPUT_ANCHOR.S1 = 'story_row'` 且 `CHAIN_STAGE_INPUT_ANCHOR.S2 = ['story_row']`
+   ⇒ **S1 的产出就是 Story 行**（不是画布节点）。
+2. **建链门已保证前提**：`apps/server/src/agent/creation-chain.controller.ts` 的建链门要求
+   「该 session 归属某个 Story 项目」（`tx.story.findFirst({where:{sessionId,userId}})`）⇒ **Story 行存在**。
+3. **上位规格 §5.3**：「S1 软门**不进入** `awaiting_user`，仅展示确认卡并**继续推进**」⇒ S1 不阻断推进。
+
+⇒ **裁决：建链成功时把 S1 直接标 `done`**，链从 **S2** 开始推进（S1 软门确认卡仍是 web 端展示，不阻断）。
+
+| 项 | 取值 | 依据 |
+|---|---|---|
+| 就绪判据 | **Story 行存在**（建链门保证） | ⛔ **不看 `Story.status`** —— 该列**全仓无任何写入方** ⇒ 不可作判据 |
+| 锚点 id | `story_row` | ⛔ **从编译后的计划契约取**（`plan.stages.find(s => s.stageId === 'S1').outputAnchor`）⇒ shared 常量口径，**禁硬编码字面量**；**不需要**改 `packages/shared`（`CHAIN_STAGE_OUTPUT_ANCHOR` 未导出也不必导出） |
+| hash | Story 行 `title` / `synopsis` / `episodeCount` 的确定性摘要 | 用既有 `computeArtifactHash`（⛔ **不新造 hash 算法**） |
+| 链起点 | `creationChain.currentStage`：`S1` → **`S2`** | 建链事务内改 ⇒ 与建链**同事务** ⇒ 失败一起回滚 ⇒ **零半成品链** |
+| schema | **零变更 / 零迁移** | 只写既有列（`status` / `artifactNodeId` / `artifactHash` / `confirmed` / `autoRerunCount` / `staleFromStage` / `detail`） |
+
+⚠️ **与上位规格 §5.2 表「S1 三锚点」的差异（如实登记）**：§5.2 的 S1 输出锚点是
+「① `Story` 行 ② 风格圣经与世界观参数 memory ③ 立项 brief text 节点」**三锚点**；
+本包取的是**单一**锚点（Story 行）⇒ **memory 与 brief 节点未纳入机检**（发现器对 S1 直接
+`not_discoverable`）⇒ 属**已知未覆盖项**（不影响推进口径：S2 的输入锚点就是 Story 行）。
+
+⚠️ **`'story_row'` 会不会流到用户可见的影响面？—— 已核实：不会**（判据打在这条上）：
+`chainImpact(plan, fromStage)` 的 `affectedStages` 是 `fromStage` 的**下游依赖者**闭包
+（`dependsOn` 是 S1→S2→…→S7 的线性链）⇒ **S1 永不出现在任何 `affectedStages`** ⇒
+`previewImpact` 只收集 `impact.affectedStages` 的锚点 ⇒ **`affectedNodeIds` 绝不包含 `'story_row'`**
+（判据：`creation-chain.controller.test.ts` 的「D16：S1 锚点不流入用户可见的**影响面**」用例，
+对 `S1..S6` 六个 `fromStage` 逐个断言）。
+⚠️ **已知副作用（如实登记）**：链事实 API（`GET /api/creation-chains/:sessionId` → `stages[].artifactNodeId`）
+会回 `'story_row'`，web 链路条据此渲染 S1 的「定位产物」按钮（该 id 不是真实画布节点 ⇒ 点不到）。
+本轮**不改 web**（web 侧属展示层，取证与修复留待后续）。
+
+- **判据**：P3-AC-15（runtime 单测 + 变异自检 M-Q）。
+
 ### D6 S5 的机检输入从**画布真实结构**派生（不靠模型自报）
 
 - P1 已把 S5 机检输入落进 `node.data.storyboard`（跨进程可恢复）。生产态下该元数据由**执行器写入画布**时携带；服务端**不信任其自报**，仍按既有口径核验：资产节点存在性与类型、绑定目标在资产清单内、`modelKey` 一致、镜头表与正文一致。
@@ -272,6 +352,8 @@ P3 是七步链路线图的**最后一个包**，目标三条：
 | P3-AC-11 | 画布发现只认 `type==='text'` 且正文非空 ⇒ 空节点不计数；发现数 ≠ `Story.episodeCount`（>1 时）⇒ `needs_repair` | 单测（真实画布夹具）+ 变异自检 |
 | P3-AC-13 | **篇幅参数的类型面真相**（D2b）：①`ChainPlan.length` 类型**可选**（既有链运行时确实缺 ⇒ 不谎报）⇒ 直接解引用被 TS 拦住（`@ts-expect-error` 负向判据，挂在 `tsc --noEmit`）；②`compileChainPlan` / `compilePlan` 返回**收窄类型** ⇒ 新链类型面必带 `length`；③`resolveChainLength` 是唯一读入口：旧链回落同 format SSOT、非法 format 抛错、**绝不写回**（写回 ⇒ 旧链摘要变化 ⇒ 全部 `needs_repair`） | shared 单测（运行时三态）+ **类型层负向判据**（`tsc` ⇒ TS2578）+ 变异自检（M-H 回落 / M-I 改回必填） |
 | P3-AC-12 | **旧形态分集标题**（`EP01 归来 · 声纹追凶`，中间是集标题）⇒ **不得**被当成 S3 或 S4（生产 29/52 个画布是旧形态；误分类会把「剧本」当「梗概」⇒ S4 冻结锚错）⇒ 必须给可执行的 `stage_artifact_legacy_ep_title` 失败原因 | 单测（生产真实标题夹具）+ 变异自检 |
+| P3-AC-14 | ⭐ **等待语义**（D15）：画布上**发现不到**产物 ⇒ 链**仍 `running`** + 阶段**仍 `pending`** + `currentStage` 不变（**不判死**）；放入合规产物后**下一 tick 自动推进**；**真异常**（有 directive 但不完整 / 旧形态 / 集数不符 / S5 缺机检输入 / S6·S7 无执行器）**仍判死** | server 单测（`creation-chain.discovery.test.ts` 判据 1/2/3a/3b/4a/4b/4c）+ 变异自检（M-P / M-R） |
+| P3-AC-15 | ⭐ **S1 建链即完成**（D16）：建链后 S1 行 `status='done'`（锚点 = `story_row` + hash 非空）+ `currentStage='S2'` + 其余 6 阶段**仍 `pending`**；且 `'story_row'` **不流入**用户可见影响面（`affectedNodeIds`） | server 单测（`creation-chain.controller.test.ts` 判据 5 + 影响面用例）+ 变异自检（M-Q） |
 
 ## 5. 里程碑（每个里程碑独立可合并、独立取证）
 
@@ -310,3 +392,9 @@ P3 是七步链路线图的**最后一个包**，目标三条：
    - ⇒ **不冲突**（本路线图确实没改它），但**P2 重点验收的 S7 降级口径（`checkDegradeDelivery`）在生产上走不到**。
    - 需要用户确认的口径：M4 的 S7 断言**按渲染态分支**（本规格已按此写），还是**要为了验证降级口径而临时翻转生产开关**（运维动作 + 风险，需授权）。
    - ⛔ 本规格**默认不翻转**生产开关。
+5. ⭐ **`canvas_snapshot_unavailable` 是否也该改成「等待」**（2026-12-29 P3-M3 补全波登记，D15）：
+   - 现状：**保持现状 = repair**（治理通道 staged 退让 / 会话不存在 ⇒ 判死）。本轮**不顺手改**。
+   - 取舍理由：staged 退让是**可恢复**状态（staged 应用后即可发现）⇒ 语义上更像「等产物」；
+     但它与「画布上确实没有产物」是**不同成因**（前者是通道退让，后者是用户尚未产出）
+     ⇒ 若改等待，需要额外的「退让次数 / 超时」上界，否则链可能**永久停在等待态**而无人察觉。
+   - ⇒ 需要用户裁决：是否在后续把「快照不可用」也并入等待语义（并补超时上界），或维持判死。

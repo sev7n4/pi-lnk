@@ -19,6 +19,11 @@
   M-O：发现路径 catch 里的 `ChainFreezeProjectionError` 映射被去掉（落到 `stage_execution_failed`）
        ⇒ reason 精确性用例必红
 
+P3-M3 补全波（缺口 A 等待语义 + 缺口 B S1 建链即完成）新增：
+  M-P：把「发现不到 ⇒ 等待」改回「发现不到 ⇒ `markRepair`」⇒ **D15 判据 1**（等待语义）必红
+  M-Q：把 S1 建链时的 `done` 改回 `pending`（且 `currentStage` 改回 S1）⇒ **D16 判据 5**（建链即完成）必红
+  M-R：把「有 directive 但不完整 ⇒ repair」改成「也等待」⇒ **D15 判据 3b**（真异常不放过）必红
+
 用法：
     python3 scripts/creation-chain-p3-m3-mutation.py            # 跑全部变异点
     python3 scripts/creation-chain-p3-m3-mutation.py M-J M-K    # 只跑指定变异点
@@ -44,6 +49,7 @@ SERVER = ROOT / "apps/server"
 
 DISCOVERY = SHARED / "src/creationChainDiscovery.ts"
 CHAIN_SERVICE = SERVER / "src/agent/creation-chain.service.ts"
+CHAIN_CONTROLLER = SERVER / "src/agent/creation-chain.controller.ts"
 
 VITEST_SHARED = str(SHARED / "node_modules/.bin/vitest")
 VITEST_SERVER = str(SERVER / "node_modules/.bin/vitest")
@@ -63,6 +69,16 @@ T_FREEZE_PROJECTION = (
 )
 T_FREEZE_REASON = (
     "F-2 / F-3：projectOnTextWrite 返回 false ⇒ S4 不标 done + reason 精确 script_freeze_projection_failed + 阶段事实零写"
+)
+# P3-M3 补全波：D15 等待语义 / D16 S1 建链即完成
+T_WAIT = (
+    "D15 判据 1：S2 画布上没有大纲节点 ⇒ 等待（链仍 running / S2 仍 pending / currentStage 不变 / 零 needs_repair）"
+)
+T_S1_DONE = (
+    "D16 判据 5：建链后 S1 行 done（锚点 = story_row + hash 非空）+ currentStage = S2，其余 6 阶段仍 pending"
+)
+T_DIRECTIVE_INCOMPLETE = (
+    "D15 判据 3b：有 directive 但内容不完整 ⇒ 仍 needs_repair + reason 精确 missing_stage_directive（真异常不放过）"
 )
 
 
@@ -328,6 +344,68 @@ MUTATIONS: dict[str, dict] = {
         "expect": "fail",
         "must_contain": ["script_freeze_projection_failed"],
         "first_fail_test": T_FREEZE_REASON,
+    },
+    # M-P：把「发现不到 ⇒ 等待」改回「发现不到 ⇒ markRepair」⇒ D15 判据 1（等待语义）必红
+    "M-P": {
+        "desc": "把「发现不到 ⇒ 等待」改回「发现不到 ⇒ `markRepair`」（缺口 A 的缺陷形态）",
+        "target": "D15 判据 1：S2 画布上没有大纲节点 ⇒ 等待（链仍 running / S2 仍 pending / currentStage 不变 / 零 needs_repair）",
+        "files": [(CHAIN_SERVICE, [
+            (
+                "\t\t\t//    ⇒ 返回 `{ kind: 'noop' }`（`tick()` 的 `case 'noop'` 直接返回）⇒ 下一 tick 再试。\n"
+                "\t\t\t// ⛔ 仅限**可发现阶段**（S2 / S3 / S4 / S5）：S1 / S6 / S7 已按 `not_discoverable` 分流。\n"
+                "\t\t\treturn { kind: 'noop' }\n",
+                "\t\t\t//    ⇒ 返回 `{ kind: 'noop' }`（`tick()` 的 `case 'noop'` 直接返回）⇒ 下一 tick 再试。\n"
+                "\t\t\t// ⛔ 仅限**可发现阶段**（S2 / S3 / S4 / S5）：S1 / S6 / S7 已按 `not_discoverable` 分流。\n"
+                "\t\t\treturn this.markRepair(chainId, stageId, 'missing_stage_directive')\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.discovery.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["noop"],
+        "first_fail_test": T_WAIT,
+    },
+    # M-Q：把 S1 建链时的 done 改回 pending（且 currentStage 改回 S1）⇒ D16 判据 5 必红
+    "M-Q": {
+        "desc": "把 S1 建链时的 `done` 改回 `pending`（且 `currentStage` 改回 `'S1'`）（缺口 B 的缺陷形态）",
+        "target": "D16 判据 5：建链后 S1 行 done（锚点 = story_row + hash 非空）+ currentStage = S2，其余 6 阶段仍 pending",
+        "files": [(CHAIN_CONTROLLER, [
+            (
+                "\t\t\t\t\t\t\tcurrentStage: S1_NEXT_STAGE_ID,\n",
+                "\t\t\t\t\t\t\tcurrentStage: S1_STAGE_ID,\n",
+            ),
+            (
+                "\t\t\t\t\t\t\t\tstatus: 'done',\n"
+                "\t\t\t\t\t\t\t\tartifactNodeId: s1Contract.outputAnchor,\n",
+                "\t\t\t\t\t\t\t\tstatus: 'pending',\n"
+                "\t\t\t\t\t\t\t\tartifactNodeId: s1Contract.outputAnchor,\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.controller.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["'pending' to be 'done'"],
+        "first_fail_test": T_S1_DONE,
+    },
+    # M-R：把「有 directive 但不完整 ⇒ repair」改成「也等待」⇒ D15 判据 3b 必红
+    "M-R": {
+        "desc": "把「有 directive 但不完整 ⇒ repair」改成「也等待」（真异常被放过 ⇒ 判据失效）",
+        "target": "D15 判据 3b：有 directive 但内容不完整 ⇒ 仍 needs_repair + reason 精确 missing_stage_directive（真异常不放过）",
+        "files": [(CHAIN_SERVICE, [
+            (
+                "\t\t\tif (directive) {\n"
+                "\t\t\t\treturn this.markRepair(chainId, stageId, 'missing_stage_directive')\n"
+                "\t\t\t}\n",
+                "\t\t\tif (directive) {\n"
+                "\t\t\t\treturn { kind: 'noop' }\n"
+                "\t\t\t}\n",
+            ),
+        ])],
+        "cmd": vitest_cmd(VITEST_SERVER, "src/agent/creation-chain.discovery.test.ts"),
+        "cwd": SERVER,
+        "expect": "fail",
+        "must_contain": ["missing_stage_directive"],
+        "first_fail_test": T_DIRECTIVE_INCOMPLETE,
     },
 }
 

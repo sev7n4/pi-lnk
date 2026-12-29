@@ -18,6 +18,11 @@ type ConfirmStageId = (typeof CONFIRM_STAGES)[number]
  */
 const CHAIN_FORMATS: readonly ChainFormat[] = ['drama_short', 'drama_long']
 
+/** S1 阶段 id（D16：S1 的完成判据 = Story 行就绪 ⇒ 建链即完成 ⇒ 链从 S2 开始推进）。 */
+const S1_STAGE_ID = 'S1' as const
+/** S1 的**后继**阶段 id（链从它开始推进）。 */
+const S1_NEXT_STAGE_ID = CHAIN_STAGE_IDS[CHAIN_STAGE_IDS.indexOf(S1_STAGE_ID) + 1] ?? S1_STAGE_ID
+
 /**
  * 解析建链请求的 `format` 参数。
  * - 缺省（undefined / null）⇒ `drama_short`；
@@ -59,6 +64,10 @@ function storyProjectGateError(): BadRequestException {
  *     ⚠️ **该校验只发生在建链路径上**（P3-M1 复审 F1）：纯读请求带非法 `?format=` 仍 200，
  *       已存在的链也**完全忽略** `?format=`（链内不可切换 ⇒ 取库里的 format）；
  *   - **已存在的链一律取库里的 `format`**（链内不可切换），读路径不因「当前查不到 Story」而 400；
+ * - ⭐⭐ **P3-M3 补全 D16（S1 建链即完成）**：建链事务内把 **S1 直接写成 `done`**
+ *   （锚点 = 计划契约里的 S1 输出锚点 = Story 行；hash = Story 行的确定性摘要），
+ *   链的 `currentStage` 从 S1 改为 **S2** ⇒ 链从 S2 开始推进，S1 不再是第一 tick 的必然撞点；
+ *   ⚠️ 同事务 ⇒ 失败一起回滚 ⇒ 零半成品链；⛔ 零 schema 变更 / 零迁移；
  * - `POST /api/creation-chains/:chainId/impact/preview`：纯 `chainImpact` + `affectedNodeIds` 映射，零写库；
  *   旧 `POST /impact` 指向同一 preview，杜绝误调用写库；
  * - `POST /api/creation-chains/:chainId/impact/confirm`：用户显式确认后调用 `applyImpact` + `runner.register`；
@@ -110,6 +119,23 @@ export class CreationChainController {
 					if (!story) {
 						throw storyProjectGateError()
 					}
+					// ⭐⭐ D16（S1 完成判据）：**S1 的产出就是 Story 行**（代码契约 SSOT：
+					//    `CHAIN_STAGE_OUTPUT_ANCHOR.S1 = 'story_row'` 且 `CHAIN_STAGE_INPUT_ANCHOR.S2 = ['story_row']`）
+					//    ⇒ **建链成功即把 S1 标 `done`**，链从 S2 开始推进。
+					//    依据：① 代码契约（见上）；② 建链门已保证「本用户的 Story 归属本 session」
+					//    ⇒ Story 行**必然存在**（就绪判据 = Story 行存在，不看 `Story.status`
+					//    —— 该列全仓无写入方 ⇒ 不可作判据）；③ 上位规格 §5.3「S1 软门**不进入**
+					//    `awaiting_user`，仅展示确认卡并继续推进」⇒ S1 不阻断推进。
+					// ⚠️ 锚点 id 取**计划契约**里的 S1 输出锚点（shared 常量口径）⇒ 禁硬编码字面量。
+					const s1Contract = plan.stages.find((s) => s.stageId === S1_STAGE_ID)
+					if (!s1Contract) throw new Error('chain_plan_missing_s1_contract')
+					// hash = Story 行的确定性摘要（`title` / `synopsis` / `episodeCount`）
+					// ⇒ 用既有 `computeArtifactHash`（⛔ 不新造 hash 算法）。
+					const s1ArtifactHash = this.service.computeArtifactHash(JSON.stringify({
+						title: story.title,
+						synopsis: story.synopsis ?? '',
+						episodeCount: story.episodeCount,
+					}))
 					const created = await tx.creationChain.create({
 						data: {
 							sessionId,
@@ -119,11 +145,25 @@ export class CreationChainController {
 							planJson: JSON.stringify(plan),
 							planDigest: chainPlanDigest(plan),
 							state: 'running',
-							currentStage: 'S1',
+							// ⭐ D16：S1 随建链完成 ⇒ 链从 **S1 的后继**开始推进。
+							currentStage: S1_NEXT_STAGE_ID,
 						},
 					})
+					// ⚠️ 同事务 ⇒ S1 标记失败会连同建链一起回滚 ⇒ 零半成品链（无「有链但 S1 悬空」）。
 					await tx.creationChainStage.createMany({
-						data: CHAIN_STAGE_IDS.map((stageId) => ({ chainId: created.id, stageId, status: 'pending' })),
+						data: CHAIN_STAGE_IDS.map((stageId) => (stageId === S1_STAGE_ID
+							? {
+								chainId: created.id,
+								stageId,
+								status: 'done',
+								artifactNodeId: s1Contract.outputAnchor,
+								artifactHash: s1ArtifactHash,
+								confirmed: true,
+								autoRerunCount: 0,
+								staleFromStage: null,
+								detail: null,
+							}
+							: { chainId: created.id, stageId, status: 'pending' })),
 					})
 					this.runner?.register(created.id)
 					return created

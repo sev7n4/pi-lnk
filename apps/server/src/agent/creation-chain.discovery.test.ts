@@ -245,6 +245,107 @@ const EPISODE_NODES = [
 	textNode('node-ep02-syn', { title: 'EP02 梗概 · 某剧', prompt: 'EP02 梗概 · 某剧', content: 'EP02 梗概正文' }),
 ]
 
+/**
+ * P3-M3 补全 · D15「等待语义」判据（缺口 A）。
+ *
+ * ⭐ 核心语义：产物**尚未沉淀** ⇒ **等待**（链保持 `running` + 阶段保持 `pending` +
+ * `currentStage` 不变 ⇒ 返回 `noop` ⇒ **零状态改动**），**不是** `needs_repair`；
+ * 只有**真异常**（有 directive 但不完整 / S6·S7 无执行器 / 旧形态 / 集数不符 /
+ * S5 缺机检输入 / 快照不可用）才判死。
+ *
+ * ⚠️ 本 describe 排在既有发现用例**之前**（变异台架纪律）：
+ *   M-P（把「发现不到 ⇒ 等待」改回「发现不到 ⇒ repair」）必须**首个**红在本块的判据 1；
+ *   M-R（把「有 directive 但不完整 ⇒ repair」改成「也等待」）必须**首个**红在本块的判据 3b。
+ */
+describe('P3-M3 补全 D15 · 等待语义（产物未沉淀 ⇒ 等待，不判死）', () => {
+	it('D15 判据 1：S2 画布上没有大纲节点 ⇒ 等待（链仍 running / S2 仍 pending / currentStage 不变 / 零 needs_repair）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		const decision = await svc.tick('chain-1')
+		// ① 决策是 noop（**不是** repair / handoff）
+		expect(decision).toMatchObject({ kind: 'noop' })
+		// ② 链状态**零改动**：仍 running、currentStage 不变
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S2')
+		// ③ 阶段仍 pending（**未被判死**），且没有任何产物锚点
+		const s2 = s.stages.find((x) => x.stageId === 'S2')!
+		expect(s2.status).toBe('pending')
+		expect(s2.artifactNodeId).toBeNull()
+		expect(s2.artifactHash).toBeNull()
+		// ④ ⭐ 断言**没有**把链改成 needs_repair（判据打在缺陷真实发生的写点上）
+		expect(prisma.creationChain.update).not.toHaveBeenCalledWith(
+			expect.objectContaining({ data: expect.objectContaining({ state: 'needs_repair' }) }),
+		)
+		// ⑤ 零画布写（等待态绝不落画布）
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('D15 判据 2：等待态下放入合规大纲节点 ⇒ 再 tick ⇒ S2 标 done（锚点 + hash 正确）且链推进到 S3', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		// ① 第一次 tick：画布上还没有大纲 ⇒ 等待（链仍 running / S2 仍 pending）
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
+
+		// ② 用户在真实对话里把大纲产出到画布上（**真实节点**，不是模型自报）
+		s.canvas.nodes.push(textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' }))
+
+		// ③ 第二次 tick：发现路径发现 ⇒ S2 标 done ⇒ 链推进到 S3
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S2')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBe('node-outline')
+		expect(row.artifactHash).toBe(svc.computeArtifactHash('大纲正文'))
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S3')
+	})
+
+	it('D15 判据 3a：S6 / S7 无 directive ⇒ 仍 needs_repair + reason 精确 missing_stage_directive（真缺执行器 ⇒ 判死）', async () => {
+		// S6（可由 S5 确定性编译产出 ⇒ 不需画布发现 ⇒ 无 directive = 真缺执行器）
+		{
+			const s = makeState({ stageStatus: doneThrough('S6') })
+			s.chain.currentStage = 'S6'
+			const { prisma } = makeFakePrisma(s)
+			const svc = new CreationChainService(prisma as never)
+			const decision = await svc.tick('chain-1')
+			expect(decision).toMatchObject({ kind: 'repair', stageId: 'S6', reason: 'missing_stage_directive' })
+			expect(s.chain.state).toBe('needs_repair')
+		}
+		// S7（由 S6 计划 + 执行器产出 ⇒ 不需画布发现 ⇒ 无 directive = 真缺执行器）
+		{
+			const s = makeState({ stageStatus: doneThrough('S7') })
+			s.chain.currentStage = 'S7'
+			// S7 是硬门②：必须已确认才会被派发（否则是 handoff，不是本判据）
+			s.stages.find((x) => x.stageId === 'S7')!.confirmed = true
+			const { prisma } = makeFakePrisma(s)
+			const svc = new CreationChainService(prisma as never)
+			const decision = await svc.tick('chain-1')
+			expect(decision).toMatchObject({ kind: 'repair', stageId: 'S7', reason: 'missing_stage_directive' })
+			expect(s.chain.state).toBe('needs_repair')
+		}
+	})
+
+	it('D15 判据 3b：有 directive 但内容不完整 ⇒ 仍 needs_repair + reason 精确 missing_stage_directive（真异常不放过）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// directive **存在**但没有 content ⇒ `resolveDirectiveTargets` 为空 ⇒ 真异常 ⇒ 判死（**不是**等待）
+		svc.setStageDirective('chain-1', 'S2', { nodeId: 'node-S2' })
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'missing_stage_directive' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).not.toBe('done')
+	})
+})
+
 describe('P3-M3 画布发现路径（只核验、不代写）', () => {
 	it('AC-7：发现 ⇒ 阶段标 done，锚点与 artifactHash 与既有口径一致（多节点按 nodeId 排序）', async () => {
 		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: EPISODE_NODES })
@@ -456,12 +557,15 @@ describe('P3-M3 画布发现路径（只核验、不代写）', () => {
 		expect(s3.autoRerunCount).toBe(1)
 	})
 
-	it('回归红线：画布上无产物 ⇒ 沿用既有 missing_stage_directive（零画布写）', async () => {
+	it('D15：画布上无产物 ⇒ 等待（不再判死；链仍 running / S2 仍 pending / 零画布写）', async () => {
 		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.currentStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'missing_stage_directive' })
+		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
 		expect(s.sessionUpdates).toBe(0)
 	})
 
@@ -469,6 +573,52 @@ describe('P3-M3 画布发现路径（只核验、不代写）', () => {
 		const svc = new CreationChainService({} as never)
 		expect(validateChainPlan(svc.compilePlan('drama_short')).ok).toBe(true)
 		expect(Object.keys(svc.compilePlan('drama_short'))).not.toContain('episodeCount')
+	})
+})
+
+/**
+ * P3-M3 补全 D15 · 真异常**仍判死**（等待语义不得把它们一起放过）。
+ *
+ * ⚠️ 本 describe 排在既有发现用例**之后**、修复波用例**之前**（变异台架纪律）：
+ *   M-K（旧形态误分类）/ M-L（集数核验被去掉）的目标红点用例在**本块之前** ⇒
+ *   本块的用例在对应变异下**允许**变红（但不得抢先成为首个红点）。
+ */
+describe('P3-M3 补全 D15 · 真异常仍 repair（等待语义不得把它们一起放过）', () => {
+	it('D15 判据 4a：旧形态分集标题 ⇒ 仍 needs_repair（不是等待）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 1,
+			nodes: [textNode('node-legacy', { title: 'EP01 归来 · 声纹追凶', content: '第一集正文' })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'stage_artifact_legacy_ep_title' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+	})
+
+	it('D15 判据 4b：S3 发现数 ≠ Story.episodeCount ⇒ 仍 needs_repair（不是等待）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 3, nodes: EPISODE_NODES })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_count_mismatch' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+	})
+
+	it('D15 判据 4c：S5 缺 data.storyboard ⇒ 仍 needs_repair + missing_storyboard_anchor（不是等待）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			nodes: [textNode('node-sb', { title: '分镜脚本完整版本', manifestKey: 'storyboard_script', content: TABLE })],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'missing_storyboard_anchor' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S5')?.status).not.toBe('done')
 	})
 })
 
@@ -611,12 +761,14 @@ describe('P3-M3 修复波：发现路径 S4 冻结投影 + reason 精确化', ()
 		expect(s.sessionUpdates).toBe(0)
 	})
 
-	it('F-3 回归红线：画布上确实没有产物 ⇒ 仍是 missing_stage_directive（既有语义零破坏）', async () => {
+	it('F-3 回归红线：画布上确实没有产物 ⇒ 等待（与 canvas_snapshot_unavailable 的判死可区分）', async () => {
 		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.currentStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'missing_stage_directive' })
+		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
 		expect(s.sessionUpdates).toBe(0)
 	})
 })
