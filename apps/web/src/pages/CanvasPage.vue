@@ -186,6 +186,8 @@ import {
   MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY,
   MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
+  CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
+  type CanvasCreateNodeFromDeliveryPayload,
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
 } from '@/composables/canvasNodeActions'
@@ -3093,10 +3095,36 @@ const mobileViewerNode = ref<{
   id?: string
   type: 'image' | 'video' | 'audio' | 'text'
   data?: any
+  initialEdit?: boolean
 } | null>(null)
 
-provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any }) => {
+provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any; initialEdit?: boolean }) => {
   mobileViewerNode.value = node
+})
+
+/** SSE 文本产物「圆形＋号」⇒ 复制其内容到当前画布的新文本节点并选中聚焦。 */
+provide(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, (payload: CanvasCreateNodeFromDeliveryPayload) => {
+  const src = payload.sourceNodeId ? findNodeById(payload.sourceNodeId) : undefined
+  const position = src
+    ? { x: src.position.x + 48, y: src.position.y + 48 }
+    : screenToFlowPoint(window.innerWidth / 2, window.innerHeight / 2)
+  const label = payload.title ? { label: payload.title } : {}
+  const id = 'media' in payload
+    ? addNode(payload.nodeType, {
+        ...payload.media,
+        ...label,
+        status: 'completed',
+      }, { position })
+    : addNode('text', {
+        content: payload.content,
+        ...(payload.format ? { format: payload.format } : {}),
+        ...label,
+        status: 'idle',
+        textModel: getProviderConfig('text').model,
+      }, { position })
+  selectOnlyNode(id)
+  persistUserEdit()
+  void focusNodeById(id)
 })
 
 /** 移动端时间线 ⤢ → 1:1 编辑浮层（复用同一 VideoTimelineCard，壳层单一拥有）。 */
@@ -3124,7 +3152,11 @@ provide(MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY, (node: { id?: string; type: 'image' 
  * 现在由纯函数 `resolveMobileNodeTapIntent` 判定意图，空节点路由到这里（= 编辑 sheet）。
  */
 provide(MOBILE_NODE_OPEN_EDITOR_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any }) => {
-  if (node?.id) openMobileNodeEditor(node.id)
+  if (!node?.id) return
+  // PC 侧 editorNode 由 selectOnlyNode 驱动（DockStudioToolbar）；移动侧由 openMobileNodeEditor
+  // 打开轻量编辑 sheet。两条通道同源，音频产物长条卡「编辑」在两端都有可见反馈。
+  selectOnlyNode(node.id)
+  openMobileNodeEditor(node.id)
 })
 
 /**
@@ -6918,7 +6950,9 @@ onUnmounted(() => {
       v-if="!isMobileLayout && mobileViewerNode"
       :type="mobileViewerNode.type"
       :data="mobileViewerNode.data"
+      :initial-edit="mobileViewerNode.initialEdit"
       @close="closeMobileViewer"
+      @content-save="(content: string) => mobileViewerNode?.id && handleMobileViewerContentSave(mobileViewerNode.id, content)"
     />
 
     <MembershipModal v-model="showMembership" />
