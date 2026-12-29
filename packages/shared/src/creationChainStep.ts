@@ -1,7 +1,6 @@
 import {
 	CHAIN_AUTO_RERUN_ELIGIBLE,
 	CHAIN_AUTO_RERUN_MAX,
-	CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS,
 	type ChainExecutionFacts,
 	type ChainPlan,
 	type ChainStageFact,
@@ -52,44 +51,44 @@ function firstIncomplete(facts: ChainExecutionFacts): ChainStageFact | undefined
 }
 
 /**
- * 等待超时判定（D15 补充裁决：**等待 + 上界后交回**）——**纯函数**：
+ * ⭐ 2026-12-29 用户裁决：**可逆自愈原因闭集**。
  *
- * - **时钟只能由调用方传入**（`opts.nowMs`）⇒ 函数体内**绝不**调 `Date.now()`
- *   （否则同一 (plan, facts) 会随时间返回不同决策 ⇒ 不可测）；
- * - **计时基准 = 链级 `CreationChain.updatedAt`**（`facts.chainUpdatedAtMs`）：
- *   链的 `updatedAt` 在「上一阶段完成 / 链状态变化」时刷新 ⇒ **≈ 当前阶段进入等待的时刻**；
- *   等待态**零状态改动**（不写库）⇒ 等待期间链 `updatedAt` 不变 ⇒ 计时稳定；
- * - **缺省即不判超时**：`opts.nowMs` 或 `facts.chainUpdatedAtMs` 任一缺失 ⇒ 不判超时
- *   （向后兼容：既有调用点不传时钟也能编译 + 行为不变；纯函数可测）；
- * - **边界**：差值**恰好等于**上界 ⇒ **不**超时（严格 `>`，不是 `>=`）。
+ * 只有「停滞 / 冻结事实」这类**随外部事实变化就可能自行消失**的原因允许从终态重新判定；
+ * 硬门交回（`script_freeze_required` / `execution_confirm_required`）与真失败
+ * （`plan_digest_mismatch` / `stage_artifact_legacy_ep_title` / `episode_count_mismatch` /
+ * `missing_stage_directive` / `canvas_snapshot_unavailable` / `auto_rerun_limit_reached` …）
+ * **不在集合内** ⇒ 保持 noop，既有护栏不破。
+ *
+ * 判据来源：spec `2026-12-29-creation-chain-auto-create-liveness-freeze-design.md` §4.2。
  */
-function stageArtifactWaitTimedOut(facts: ChainExecutionFacts, nowMs: number | undefined): boolean {
-	if (nowMs === undefined) return false
-	const since = facts.chainUpdatedAtMs
-	if (since === undefined) return false
-	return nowMs - since > CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS
-}
+export const SELF_HEALING_DETAILS: readonly string[] = [
+	'stage_artifact_timeout', // 旧链存量：判死后产物到位也应自愈
+	'stage_artifact_stalled', // 新活性判活停滞语义（交回用户，非判死）
+	'script_freeze_projection_failed', // 旧链存量
+	'script_not_frozen',
+	'script_modified_after_freeze',
+]
 
-/** 纯逻辑：同一 (plan, facts, currentPlanDigest) 必返回同一决策；不碰 IO、不造数。
+/** 纯逻辑：同一 (plan, facts, currentPlanDigest) 必返回同一决策；不碰 IO、不取时钟、不造数。
  *
- *  `opts.nowMs` = **调用方传入的当前时刻**（epoch ms）：⛔ 本函数内**绝不**取时钟
- *  （时钟只在服务端边界取）⇒ 缺省即「不判超时」（向后兼容 + 可测）。
+ * ⭐ 2026-12-29：已废止 30 分钟墙钟判死（见 spec §4.2）。「是否停滞」由服务端
+ * `readLiveness` 在**发现不到产物的那条真实路径**上判定；本函数只做纯决策与自愈准入。
  */
 export function decideChainStep(
 	plan: ChainPlan,
 	facts: ChainExecutionFacts,
 	currentPlanDigest: string,
-	opts?: { nowMs?: number },
 ): ChainDecision {
 	if (facts.planDigest !== currentPlanDigest) {
 		return { kind: 'repair', stageId: 'S1', reason: 'plan_digest_mismatch' }
 	}
-	// needs_repair 交回用户后不自动重试：恢复由用户显式操作驱动（spec §5.3）。
-	if (facts.state === 'awaiting_user' || facts.state === 'needs_repair' || facts.state === 'completed' || facts.state === 'cancelled') {
-		return { kind: 'noop' }
-	}
 	const stage = firstIncomplete(facts)
 	if (!stage) return { kind: 'complete' }
+	// 终态准入：仅「可逆自愈原因」允许重新判定；其余一律 noop。
+	if (facts.state === 'completed' || facts.state === 'cancelled') return { kind: 'noop' }
+	if (facts.state === 'awaiting_user' || facts.state === 'needs_repair') {
+		if (!stage.detail || !SELF_HEALING_DETAILS.includes(stage.detail)) return { kind: 'noop' }
+	}
 	const contract = plan.stages.find((c) => c.stageId === stage.stageId)
 	if (!contract) return { kind: 'repair', stageId: stage.stageId, reason: 'missing_stage_contract' }
 
@@ -126,8 +125,6 @@ export function decideChainStep(
 	}
 
 	// ③ 硬门检查（S1 软门不挂起；S4 需 script_freeze 批准；S7 需执行确认）。
-	//    ⚠️ **硬门 handoff 必须排在「等待超时」之前**：S4 未冻结 ⇒ handoff ⇒ 链进 `awaiting_user`
-	//    ⇒ `decideChainStep` 下一 tick 直接 noop（终态）⇒ 永远撞不到超时判定（口径正确：交回 ≠ 等待）。
 	if (contract.confirmation === 'hard_freeze' && !facts.pendingScriptFreezeApproved && !stage.confirmed) {
 		return { kind: 'handoff', stageId: stage.stageId, reason: 'script_freeze_required' }
 	}
@@ -135,12 +132,5 @@ export function decideChainStep(
 		return { kind: 'handoff', stageId: stage.stageId, reason: 'execution_confirm_required' }
 	}
 
-	// ④ ⭐ 等待上界（D15 补充裁决）：阶段「等产物」超过上界仍未沉淀 ⇒ 交回用户（`needs_repair`）。
-	//    **优先级（位置纪律）**：排在摘要不符 / 终态 noop / failed / stale / done / 硬门 handoff **之后**
-	//    （更强的信号优先）⇒ ⛔ 排在最终 `dispatch` **之前**（否则永远等不到超时判定）。
-	//    ⚠️ 只对 `pending` 阶段生效（`pending` = 尚未沉淀、正在等；`done` 不是等待）。
-	if (stage.status === 'pending' && stageArtifactWaitTimedOut(facts, opts?.nowMs)) {
-		return { kind: 'repair', stageId: stage.stageId, reason: 'stage_artifact_timeout' }
-	}
 	return { kind: 'dispatch', stageId: stage.stageId }
 }

@@ -7,13 +7,11 @@ import {
   isCanvasNodeAnchorId,
   type CreationChainConfirmation,
   type CreationChainExecutionState,
-  type CreationChainFormat,
   type CreationChainImpactView,
   type CreationChainStageId,
   type CreationChainStageStatus,
   type CreationChainView,
 } from '@/services/creation-chain-api'
-import { storiesApi } from '@/services/stories-api'
 
 /**
  * 七步创作链路进度条（P1/P2：S1–S7 全阶段真实状态 + 回溯影响面入口；P3-M1：入口硬分流）。
@@ -24,12 +22,10 @@ import { storiesApi } from '@/services/stories-api'
  * - S7 标「降级交付：逐镜素材 + timeline 草稿 + 说明单」（hard_execute 且付费），
  *   渲染能力位关闭时明示「未出片」，绝不声称已出片。
  *
- * ⭐ P3-M1 入口硬分流（spec D3/D4/D8）：**无剧情项目（Story）就不给「启动」入口**。
- *   判据 = 「该 session 归属某个 Story 项目」（结构性归属，不是关键词猜测）；
- *   服务端仍是唯一防线，UI 只是不给无效入口。
- *   ⚠️ 复审 F6：门控的**不只是**「启动」按钮 —— 商业画布（无链且非剧情项目）**整条 strip 都不渲染**
- *   （否则用户会看到「创作链路 + 7 步待开始」的视觉噪音，误以为存在链路）；
- *   剧情项目（无论是否已有链）⇒ 照常渲染（有链 ⇒ 进度条；无链 ⇒ 启动入口 + 篇幅二选一）。
+ * ⭐ 2026-12-29 用户裁决：**撤掉一切起步链路 UI**（篇幅下拉 + 启动按钮），画布零新增入口。
+ *   链改由 skill 参数卡的 `format` 结构化回答在服务端自动建立；
+ *   本组件**只在真的有链（或加载失败）时渲染**，只读 GET、绝不 create=true。
+ *   ⇒ 画布只放产出物，不承载「启动链路」这种过程性控件。
  *
  * 移动端不自造 isMobileLayout 分支或 767px 补丁，编排归 MobileCanvasShell（AGENTS.md 移动端规则）；
  * 色值只消费 design-tokens.css 的 L2/L3 令牌（无裸色值、透明度字面量或深色专用类）。
@@ -84,19 +80,6 @@ const impactError = ref<string | null>(null)
 const impactPreview = ref<CreationChainImpactView | null>(null)
 const impactFromStage = ref<Exclude<CreationChainStageId, 'S7'> | null>(null)
 
-/** 篇幅参数（P3-M1 C5）：闭集二选一，缺省短剧。 */
-const selectedFormat = ref<CreationChainFormat>('drama_short')
-
-/**
- * 剧情项目归属判定（P3-M1 C4）：该 session 是否归属某个 Story 项目。
- * - `loading`：判定中（不给入口）；
- * - `ready`：判定完成（`hasStoryProject` 决定是否给入口）；
- * - `error`：判定失败 ⇒ **fail-closed 不给入口**（服务端仍是最终防线）。
- */
-type StoryProjectState = 'loading' | 'ready' | 'error'
-const storyProjectState = ref<StoryProjectState>('loading')
-const hasStoryProject = ref(false)
-
 /** chainId 为空时由 GET 响应给出权威 id；非空时优先用服务端 id。 */
 const resolvedChainId = computed(() => chainView.value?.id || props.chainId)
 const isTerminal = computed(
@@ -139,39 +122,13 @@ const stageRows = computed(() => {
   })
 })
 
-/**
- * 「启动」入口的门控（P3-M1 C4）：**只有归属剧情项目（Story）的画布**才给启动入口与篇幅选择器。
- * fail-closed：判定未完成或失败都不给入口（服务端仍是唯一防线）。
- */
-const canStart = computed(() => storyProjectState.value === 'ready' && hasStoryProject.value)
+/** 只在真的有链（或加载失败）时渲染：绝不在画布上渲染任何起步链路控件。 */
+const stripVisible = computed(() => hasChain.value || loadError.value !== null)
 
-/**
- * strip 是否渲染（P3-M1 复审 F6 / Minor 3：**商业画布不渲染整条 strip**）。
- *
- * - 有链 ⇒ 渲染（剧情链的进度条 + 诚实性提示）；
- * - 无链 + 判定为剧情项目 ⇒ 渲染（启动入口 + 篇幅二选一；**不渲染** 7 个「待开始」阶段）；
- * - 无链 + **非**剧情项目 ⇒ **整体不渲染**（商业画布不得出现「创作链路 + 7 步待开始」的视觉噪音，
- *   更不能让用户误以为存在链路）；
- * - 无链 + 判定失败 / 链路加载失败 ⇒ 渲染「失败 + 重试」（fail-closed 不给启动入口，但保留恢复入口）。
- *
- * ⚠️ 时序（加载中 = 判定未知）：初始 `load()` 未回来前既不知道有没有链、也不知道是不是剧情项目
- *   ⇒ **不渲染 strip**（未知态不假装有链路）；判定完成后按上面的规则渲染。
- */
-const stripVisible = computed(
-  () =>
-    hasChain.value
-    || canStart.value
-    || loadError.value !== null
-    || storyProjectState.value === 'error',
-)
-
-/** 默认只读：无链时不建链，由用户显式点击「启动剧情七步链路」才传 create=true。 */
+/** 只读 GET：绝不传 create=true（建链由服务端参数卡回答自动触发）。 */
 async function load() {
   if (!props.sessionId) {
-    // 无会话 ⇒ 无入口（**不谎报「加载中」**，也不给无效按钮）。
     chainView.value = null
-    storyProjectState.value = 'ready'
-    hasStoryProject.value = false
     return
   }
   loading.value = true
@@ -182,8 +139,6 @@ async function load() {
     impactPreview.value = null
     impactFromStage.value = null
     impactError.value = null
-    // 只有「准备给启动入口」时才需要判定剧情项目归属 ⇒ 有链时不发这轮查询。
-    if (!data) await loadStoryProject()
   } catch {
     chainView.value = null
     loadError.value = '链路状态加载失败'
@@ -192,49 +147,22 @@ async function load() {
   }
 }
 
-/**
- * 判定当前 session 是否归属某个剧情项目（P3-M1 C4 的机器判据）。
- *
- * ⚠️ 复用既有只读端点 `storiesApi.listBySession()`（= `GET /api/stories?sessionId=`，P3-M1 复审 F3）：
- *   - **过滤查询**（不是全量拉取）：每次开画布只取该 session 的 Story，避免拉该用户全部 Story；
- *   - **判据同源**：服务端过滤条件是 `where = { userId, sessionId }`（只看**本用户的** Story），
- *     与建链门（服务端 `where = { sessionId, userId }`）口径**完全一致** ⇒ UI 与服务端结论不会打架；
- *   - 本仓**没有** session→story 的现成映射（`useProjectWorkspace` 管的是画布项目，不是 Story），
- *     `GET /api/stories/:id` 又要先知道 storyId ⇒ 列表端点是唯一零新增后端接口的读法。
- */
-async function loadStoryProject() {
-  storyProjectState.value = 'loading'
-  try {
-    const { data } = await storiesApi.listBySession(props.sessionId)
-    const list = data?.data ?? []
-    hasStoryProject.value = list.some((s) => s.sessionId === props.sessionId)
-    storyProjectState.value = 'ready'
-  } catch {
-    // fail-closed：判定失败时不给无效入口（服务端仍会拒绝建链）。
-    hasStoryProject.value = false
-    storyProjectState.value = 'error'
+/** 当前阶段的精确原因（服务端下发的阶段 detail），避免用户只看到「需修复」三个字。 */
+const stageReasonLabel = computed(() => {
+  const stage = chainView.value?.stages.find((s) => s.stageId === chainView.value?.currentStage)
+  const reason = stage?.detail
+  if (!reason) return ''
+  const REASON_TEXT: Record<string, string> = {
+    stage_artifact_stalled: '等待产物超时已交回，产物到位后自动继续',
+    stage_artifact_timeout: '等待产物超时（旧链），产物到位后自动继续',
+    script_not_frozen: '剧本尚未冻结',
+    script_modified_after_freeze: '剧本冻结后被改动',
+    script_freeze_required: '需确认剧本冻结',
+    execution_confirm_required: '需确认执行交付',
+    canvas_snapshot_unavailable: '画布快照暂不可用',
   }
-}
-
-async function startChain() {
-  if (!props.sessionId || loading.value) return
-  loading.value = true
-  loadError.value = null
-  try {
-    const { data } = await creationChainApi.get(props.sessionId, {
-      create: true,
-      format: selectedFormat.value,
-    })
-    chainView.value = data
-    impactPreview.value = null
-    impactError.value = null
-  } catch {
-    chainView.value = null
-    loadError.value = '启动剧情七步链路失败'
-  } finally {
-    loading.value = false
-  }
-}
+  return REASON_TEXT[reason] ?? reason
+})
 
 /** 仅调用只读 preview，绝不写库；用户再显式点击「确认执行回溯」才调 confirmImpact。 */
 async function previewImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
@@ -302,9 +230,6 @@ onMounted(() => {
 })
 
 watch(() => props.sessionId, () => {
-  // 换会话 ⇒ 剧情项目归属判定作废重来（fail-closed：先关掉入口）。
-  storyProjectState.value = 'loading'
-  hasStoryProject.value = false
   void load()
 })
 </script>
@@ -328,38 +253,12 @@ watch(() => props.sessionId, () => {
         class="creation-chain-strip__link"
         @click="load"
       >{{ loadError }}，重试</button>
-      <span v-else-if="loading || (!hasChain && storyProjectState === 'loading')" class="creation-chain-strip__muted">加载中…</span>
-      <template v-else-if="!hasChain">
-        <!-- P3-M1 C5：篇幅参数二选一（闭集，缺省短剧）；仅剧情项目可见（C4）。 -->
-        <label v-if="canStart" class="creation-chain-strip__format">
-          <span class="creation-chain-strip__muted">篇幅</span>
-          <select
-            v-model="selectedFormat"
-            class="creation-chain-strip__select"
-            data-testid="creation-chain-format"
-          >
-            <option value="drama_short">短剧</option>
-            <option value="drama_long">长剧集</option>
-          </select>
-        </label>
-        <!-- P3-M1 C4：无剧情项目 ⇒ 不渲染启动入口（服务端仍是最终防线）。 -->
-        <button
-          v-if="canStart"
-          type="button"
-          class="creation-chain-strip__link"
-          data-testid="creation-chain-start"
-          @click="startChain"
-        >启动剧情七步链路</button>
-        <!-- ⚠️ 判定失败 ⇒ fail-closed 不给启动入口，但保留恢复入口（重试）。 -->
-        <button
-          v-else-if="storyProjectState === 'error'"
-          type="button"
-          class="creation-chain-strip__link"
-          data-testid="creation-chain-story-retry"
-          @click="loadStoryProject"
-        >剧情项目状态加载失败，重试</button>
-      </template>
+      <span v-else-if="loading" class="creation-chain-strip__muted">加载中…</span>
     </header>
+
+    <p v-if="stageReasonLabel" class="creation-chain-strip__muted" data-testid="creation-chain-stage-reason">
+      {{ stageReasonLabel }}
+    </p>
 
     <p v-if="needsGateConfirm" class="creation-chain-strip__preview" data-testid="creation-chain-gate-confirm">
       {{ chainView?.currentStage === 'S4' ? '剧本冻结硬门需确认（S4）' : '执行/渲染硬门需确认（S7）' }}

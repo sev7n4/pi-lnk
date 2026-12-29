@@ -28,6 +28,8 @@ export interface CreationChainStageView {
   artifactHash?: string
   autoRerunCount: number
   confirmed?: boolean
+  /** 停滞/失败精确原因（取自既有 `CreationChainStage.detail`，零迁移）；供侧栏/进度条展示可执行提示。 */
+  detail?: string
 }
 
 export interface CreationChainFactsView {
@@ -124,6 +126,23 @@ export interface CreationChainImpactView {
   requireReconfirm: boolean
 }
 
+/**
+ * ⭐⭐ M4 生产取证（2026-12-29）：**空 body 必须归一为 null**。
+ *
+ * 平台语义：NestJS 对 controller 的 `return null` 发 **HTTP 200 + Content-Length: 0**
+ * （**不是** JSON `null`）⇒ axios 的 `transformResponse` 因 `data &&` 短路而**原样返回空串 `''`**。
+ * ⇒ 上游 `chainView.value = ''` ⇒ `hasChain = (chainView.value !== null)` 判成「**有链**」
+ * ⇒ 画布发现分支里 `chainView.value?.stages.find(...)` 抛 TypeError ⇒ **渲染中断**
+ * ⇒ 「启动剧情七步链路」入口**在生产真实 UI 上 100% 不可见**（M4 实测，见 ops 报告）。
+ *
+ * ⇒ 本函数是**唯一收口点**：把「无 body」解释成本端点文档声明的「无链 = null」语义。
+ * ⚠️ **只归一 `''` / `undefined` / `null`**；**对象一律原样透传**（不得过度归一）。
+ */
+export function normalizeChainViewBody(body: unknown): CreationChainView | null {
+	if (body === '' || body === undefined || body === null) return null
+	return body as CreationChainView
+}
+
 export const creationChainApi = {
 	/**
 	 * 默认只读：无链返回 `null` 且零写库（商业/纯生成画布不会静默建链，AC-9）；
@@ -134,12 +153,13 @@ export const creationChainApi = {
 	 *    随建链请求下发 ⇒ 服务端按它编译计划；缺省 = 服务端 `drama_short`。
 	 *    ⚠️ 已存在的链**忽略**该参数（链内 format 不可切换 ⇒ 以库里的值为准）。
 	 */
-	get: (sessionId: string, opts?: { create?: boolean; format?: CreationChainFormat }) => {
+	get: async (sessionId: string, opts?: { create?: boolean; format?: CreationChainFormat }) => {
 		const params: string[] = []
 		if (opts?.create === true) params.push('create=true')
 		if (opts?.format) params.push(`format=${opts.format}`)
 		const query = params.length ? `?${params.join('&')}` : ''
-		return api.get<CreationChainView | null>(`/creation-chains/${sessionId}${query}`)
+		const res = await api.get<CreationChainView | null>(`/creation-chains/${sessionId}${query}`)
+		return { ...res, data: normalizeChainViewBody(res.data) }
 	},
   /** 纯只读影响面预览（零写库）；仅允许从 S1..S6 回溯。 */
   previewImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>) =>

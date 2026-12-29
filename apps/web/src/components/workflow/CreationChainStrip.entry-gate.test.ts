@@ -2,14 +2,9 @@
 /**
  * P3-M1「入口硬分流」web 侧判据测试（spec 2026-12-28 P3 D3/D4/D8、AC-8）+ 复审修复波（F3-2 / F5 / F6）。
  *
- * 锁四件事（真挂载、真断言 DOM）：
- *  1. **商业画布（无剧情项目、无链）⇒ 整条 strip 不渲染**（F6：不给「创作链路 + 7 步待开始」视觉噪音）；
- *  2. **剧情画布（有 Story 项目）⇒ 渲染启动入口 + 篇幅二选一**（短剧 / 长剧集），且**不渲染**阶段列表；
- *  3. 点击启动 ⇒ 请求带上**选中的** `format`（`?create=true&format=...`）；
- *  4. 判定未知（加载中）⇒ strip 不渲染（未知态不假装有链路）。
- *
- * 判据来源 = 「该 session 归属某个 Story 项目」（结构性归属，不是关键词猜测），
- * 且与**服务端建链门同源**（F3：`GET /api/stories?sessionId=` 服务端 `where = { userId, sessionId }`）。
+ * ⭐ 2026-12-29 用户裁决（0 号）：**撤掉一切起步链路 UI** —— 无链时整条 strip 不渲染，
+ * 零 `creation-chain-start`、零 `creation-chain-format`、零 `create=true` 请求、零剧情项目过滤查询。
+ * 链由服务端在 skill 参数卡 `format` 回答后自动建立；本组件只在**真有链**时渲染进度与精确原因。
  */
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,149 +27,86 @@ vi.mock('@/composables/useCapabilities', () => ({
 
 import { storiesApi } from '../../services/stories-api'
 
-/**
- * 剧情项目列表（`GET /api/stories?sessionId=session-1` 的真实响应形状：{ code, message, data }）。
- * ⚠️ F3-2：web 走**过滤查询**（不再全量 `GET /api/stories`）⇒ mock 的 URL 必须匹配过滤后的形态。
- */
-const STORY_LIST = {
-	code: 0,
-	message: 'ok',
-	data: [
-		{ id: 'story-1', title: '某剧', synopsis: '', sessionId: 'session-1', status: 'draft', episodeCount: 3, createdAt: '', updatedAt: '' },
-		{ id: 'story-2', title: '另一剧', synopsis: '', sessionId: 'session-other', status: 'draft', episodeCount: 1, createdAt: '', updatedAt: '' },
-	],
-}
-
-/** 商业画布：过滤查询结果为空（该 session 不归属任何剧情项目）。 */
-const COMMERCIAL_STORY_LIST = {
-	code: 0,
-	message: 'ok',
-	data: [],
-}
-
-/** ⭐ F3-2：web 侧的剧情项目判定 URL（过滤查询，不是全量列表）。 */
-const STORY_FILTER_URL = '/stories?sessionId=session-1'
-
 function mountStrip() {
 	return mount(CreationChainStrip, { props: { chainId: '', sessionId: 'session-1' } })
 }
 
-/** 无链（商业 / 剧情画布在未启动时都返回 null）。 */
-function mockNoChain(storyList: unknown = STORY_LIST) {
-	apiGet.mockImplementation((url: string) => {
-		if (url === STORY_FILTER_URL) return Promise.resolve({ data: storyList })
-		return Promise.resolve({ data: null })
-	})
-}
+/**
+ * ⭐⭐ M4 生产取证（2026-12-29）**真实传输形状**：NestJS 对 controller 的 `return null`
+ * 发 **HTTP 200 + Content-Length: 0**（**不是** JSON `null`）⇒ axios 的 `transformResponse`
+ * 因 `data &&` 短路而**原样返回空串** ⇒ web 拿到的是 `''`，不是 `null`。
+ *
+ * ⚠️ **本判据原先 mock 的是理想契约 `{data:null}` ⇒ 假绿**：真实生产里 `''` 会让
+ * `hasChain = (chainView.value !== null)` 判成「有链」⇒ `chainView.value?.stages.find(...)`
+ * 抛 TypeError ⇒ **渲染中断** ⇒ 「启动剧情七步链路」入口在生产真实 UI 上**永不出现**
+ * （实测：`GET /api/creation-chains/:sid` 无链 ⇒ 200 + size=0；页面 console 实录 TypeError）。
+ * ⇒ mock 必须用**真实形状**，否则判据就验不到缺陷真实发生的代码路径。
+ */
+const REAL_EMPTY_BODY = '' as unknown as null
 
+/** 无链（商业 / 剧情画布在未启动时都返回 null）。 */
 beforeEach(() => {
 	apiGet.mockReset()
 	apiPost.mockReset()
 	apiPost.mockResolvedValue({ data: {} })
 })
 
-describe('P3-M1 C4 · 商业画布不渲染启动入口', () => {
-	// ⚠️ 位置约束：本 describe 排在文件最前 —— M-D 变异（canStart 恒真）必须**首个**红在本用例上。
-	it('无剧情项目（Story）⇒ 不渲染 creation-chain-start，且零 create 请求', async () => {
-		mockNoChain(COMMERCIAL_STORY_LIST)
+describe('2026-12-29 裁决 · 画布零起步链路 UI（真挂载、真断言 DOM）', () => {
+	it('无链（商业 / 剧情画布皆然）⇒ 整条 strip 不渲染，零启动入口、零篇幅选择器、零 create 请求', async () => {
+		apiGet.mockResolvedValue({ data: REAL_EMPTY_BODY })
 		const wrapper = mountStrip()
 		await flushPromises()
-		expect(wrapper.find('[data-testid="creation-chain-start"]').exists(), '商业画布不得给启动入口').toBe(false)
-		expect(wrapper.find('[data-testid="creation-chain-format"]').exists(), '商业画布不得给篇幅选择器').toBe(false)
-		// 零建链请求（只读查询 + 项目归属过滤查询）
+		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists()).toBe(false)
+		expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(false)
+		expect(wrapper.find('[data-testid="creation-chain-format"]').exists()).toBe(false)
+		expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(0)
 		const urls = apiGet.mock.calls.map((c) => c[0] as string)
-		expect(urls.some((u) => u.includes('create=true')), '绝不可发建链请求').toBe(false)
+		expect(urls).toEqual(['/creation-chains/session-1'])
+		expect(urls.some((u) => u.includes('create=true'))).toBe(false)
+		expect(urls.some((u) => u.includes('/stories'))).toBe(false)
 	})
-})
 
-describe('P3-M1 C5 · 剧情画布的启动入口与篇幅二选一', () => {
-	it('有剧情项目 ⇒ 渲染启动按钮 + 篇幅二选一（短剧 / 长剧集，缺省短剧）', async () => {
-		mockNoChain(STORY_LIST)
+	it('⭐ M4 真实传输形状：服务端 200 + 空 body ⇒ 归一为「无链」，不崩、不误判有链、不渲染 strip', async () => {
+		apiGet.mockResolvedValue({ data: REAL_EMPTY_BODY })
 		const wrapper = mountStrip()
 		await flushPromises()
-		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists(), '剧情画布必须渲染 strip').toBe(true)
-		expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(true)
-		const select = wrapper.find('[data-testid="creation-chain-format"]')
-		expect(select.exists()).toBe(true)
-		const options = select.findAll('option')
-		expect(options.map((o) => o.attributes('value'))).toEqual(['drama_short', 'drama_long'])
-		expect(options.map((o) => o.text())).toEqual(['短剧', '长剧集'])
-		expect((select.element as HTMLSelectElement).value).toBe('drama_short')
+		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists()).toBe(false)
+		expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(0)
+		expect(wrapper.find('[data-testid="creation-chain-state"]').exists()).toBe(false)
 	})
 
-	it('⭐ F6：剧情画布但尚未启动（无链）⇒ 不渲染 7 个「待开始」阶段（无链就没有阶段事实）', async () => {
-		mockNoChain(STORY_LIST)
+	it('真有链 ⇒ 渲染进度条与阶段 detail 精确原因（不再只显示「需修复」）', async () => {
+		apiGet.mockResolvedValue({
+			data: {
+				id: 'chain-1', sessionId: 'session-1', format: 'drama_short',
+				state: 'awaiting_user', currentStage: 'S2', planDigest: 'abc',
+				stages: [{ stageId: 'S1', status: 'done', autoRerunCount: 0 },
+					{ stageId: 'S2', status: 'pending', autoRerunCount: 0, detail: 'stage_artifact_stalled' }],
+				facts: { planDigest: 'abc', state: 'awaiting_user', stages: [], pendingScriptFreezeApproved: false },
+			},
+		})
 		const wrapper = mountStrip()
 		await flushPromises()
 		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists()).toBe(true)
-		expect(wrapper.findAll('[data-testid="creation-chain-step"]'), '无链时不得编造 7 个待开始阶段').toHaveLength(0)
-		expect(wrapper.find('[data-testid="creation-chain-state"]').exists(), '无链时不得显示链路状态').toBe(false)
-	})
-
-	it('点击启动 ⇒ 请求带上选中的 format（长剧集）', async () => {
-		mockNoChain(STORY_LIST)
-		const wrapper = mountStrip()
-		await flushPromises()
-		await wrapper.find('[data-testid="creation-chain-format"]').setValue('drama_long')
-		apiGet.mockClear()
-		await wrapper.find('[data-testid="creation-chain-start"]').trigger('click')
-		await flushPromises()
-		expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1?create=true&format=drama_long')
-	})
-
-	it('点击启动（缺省短剧）⇒ 请求带 format=drama_short', async () => {
-		mockNoChain(STORY_LIST)
-		const wrapper = mountStrip()
-		await flushPromises()
-		apiGet.mockClear()
-		await wrapper.find('[data-testid="creation-chain-start"]').trigger('click')
-		await flushPromises()
-		expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1?create=true&format=drama_short')
-	})
-})
-
-describe('P3-M1 复审 F3-2 · 判据同源：web 走**过滤查询**而非全量拉取', () => {
-	it('判定剧情项目归属只发 `GET /stories?sessionId=`，不得全量拉 `GET /stories`', async () => {
-		mockNoChain(STORY_LIST)
-		mountStrip()
-		await flushPromises()
-		const urls = apiGet.mock.calls.map((c) => c[0] as string)
-		expect(urls, '必须发按 sessionId 过滤的查询').toContain(STORY_FILTER_URL)
-		expect(urls, '不得再全量拉取该用户全部 Story').not.toContain('/stories')
-	})
-
-	it('⭐ StoriesPage 零回归：storiesApi.list() 仍是无参数的 GET /stories（行为级）', () => {
-		apiGet.mockClear()
-		void storiesApi.list()
-		expect(apiGet, 'StoriesPage 依赖的 list() 语义不得变').toHaveBeenCalledWith('/stories')
-		apiGet.mockClear()
-		void storiesApi.listBySession('session-1')
-		expect(apiGet, '过滤查询必须带 sessionId').toHaveBeenCalledWith('/stories?sessionId=session-1')
-	})
-})
-
-describe('P3-M1 复审 F6 · 商业画布不渲染整条 strip', () => {
-	// ⚠️ 位置约束：本 describe 排在 C4/C5 之后 —— M-K 变异（strip 恒渲染）必须**首个**红在本用例上
-	//    （C4/C5 用例在 M-K 下仍成立：canStart 门控没被改）。
-	it('无剧情项目（Story）且无链 ⇒ 整条 strip 不渲染（零阶段行、零启动入口）', async () => {
-		mockNoChain(COMMERCIAL_STORY_LIST)
-		const wrapper = mountStrip()
-		await flushPromises()
-		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists(), '商业画布不得渲染整条 strip').toBe(false)
-		expect(wrapper.findAll('[data-testid="creation-chain-step"]'), '商业画布不得出现 7 个「待开始」阶段').toHaveLength(0)
-		expect(wrapper.find('[data-testid="creation-chain-start"]').exists(), '商业画布不得给启动入口').toBe(false)
-		expect(wrapper.find('[data-testid="creation-chain-format"]').exists(), '商业画布不得给篇幅选择器').toBe(false)
-		// 零建链请求（只读链路查询 + 剧情项目过滤查询）
-		const urls = apiGet.mock.calls.map((c) => c[0] as string)
-		expect(urls.some((u) => u.includes('create=true')), '绝不可发建链请求').toBe(false)
+		expect(wrapper.find('[data-testid="creation-chain-state"]').exists()).toBe(true)
+		expect(wrapper.find('[data-testid="creation-chain-stage-reason"]').text())
+			.toContain('等待产物超时已交回')
+		expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(false)
 	})
 
 	it('判定未知（加载中）⇒ strip 不渲染（未知态不假装有链路）', async () => {
-		// 链路查询永不返回 ⇒ 组件停在「判定未知」态。
 		apiGet.mockImplementation(() => new Promise(() => {}))
 		const wrapper = mountStrip()
 		await flushPromises()
-		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists(), '判定未知时不得渲染 strip').toBe(false)
-		expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(0)
+		expect(wrapper.find('[data-testid="creation-chain-strip"]').exists()).toBe(false)
+	})
+
+	it('⭐ StoriesPage 零回归：storiesApi.list() 仍是无参数的 GET /stories', () => {
+		apiGet.mockClear()
+		void storiesApi.list()
+		expect(apiGet).toHaveBeenCalledWith('/stories')
+		apiGet.mockClear()
+		void storiesApi.listBySession('session-1')
+		expect(apiGet).toHaveBeenCalledWith('/stories?sessionId=session-1')
 	})
 })

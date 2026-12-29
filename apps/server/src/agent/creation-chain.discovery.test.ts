@@ -7,8 +7,8 @@ import {
 	type ChainStageId,
 } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
-import { CreationChainService } from './creation-chain.service'
-import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
+import { CHAIN_STALL_GRACE_MS, CreationChainService } from './creation-chain.service'
+import { computeScriptFreezeHash, ScriptFreezeProjectionService } from './script-freeze-projection.service'
 
 /**
  * P3-M3 画布发现路径集成单测（AC-7 / AC-11 / AC-12 / D11 / D14 / C12–C16）。
@@ -95,6 +95,10 @@ interface FakeState {
 	}
 	stages: FakeStage[]
 	gate: { status: string; questionsJson: string | null; answerJson: string | null } | null
+	/** 活性判活用：未过期的 ask_user 活门（status='pending'）。 */
+	pendingGate: { status: string; expiresAt: Date; updatedAt: Date } | null
+	lastEventAtMs: number | null
+	sessionUpdatedAtMs: number
 	story: { id: string; sessionId: string | null; title: string; episodeCount: number; contentHash: string | null; lockedVersion: number | null } | null
 	canvas: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] }
 	stagedActions: string | null
@@ -159,7 +163,13 @@ function makeFakePrisma(s: FakeState) {
 			}),
 		},
 		pendingInterruption: {
-			findFirst: vi.fn(async () => (s.gate ? { ...s.gate } : null)),
+			findFirst: vi.fn(async ({ where }: { where?: { status?: string } } = {}) =>
+				where?.status === 'pending' ? (s.pendingGate ? { ...s.pendingGate } : null)
+					: (s.gate ? { ...s.gate } : null)),
+		},
+		agentEvent: {
+			findFirst: vi.fn(async () =>
+				s.lastEventAtMs === null ? null : { ts: new Date(s.lastEventAtMs), createdAt: new Date(s.lastEventAtMs) }),
 		},
 		story: {
 			findFirst: vi.fn(async () => (s.story ? { ...s.story } : null)),
@@ -175,6 +185,7 @@ function makeFakePrisma(s: FakeState) {
 				userId: 'owner-1',
 				canvasData: JSON.stringify(s.canvas),
 				stagedActions: s.stagedActions,
+				updatedAt: new Date(s.sessionUpdatedAtMs),
 			})),
 			update: vi.fn(async ({ data }: { data: { canvasData?: string } }) => {
 				s.sessionUpdates += 1
@@ -208,8 +219,12 @@ function makeState(opts: {
 	episodeCount?: number
 	gate?: FakeState['gate']
 	nodes?: FakeState['canvas']['nodes']
-	/** 链级最后变更时刻（epoch ms）＝等待超时的计时基准（默认 = 现在 ⇒ 等待未超时）。 */
+	/** 链级最后变更时刻（epoch ms，仅存量兼容；判活已改用活性事实）。 */
 	chainUpdatedAtMs?: number
+	pendingGate?: FakeState['pendingGate']
+	lastEventAtMs?: number | null
+	sessionUpdatedAtMs?: number
+	story?: Partial<FakeState['story']>
 } = {}): FakeState {
 	const s: FakeState = {
 		chain: {
@@ -237,6 +252,9 @@ function makeState(opts: {
 			detail: null,
 		})),
 		gate: opts.gate ?? null,
+		pendingGate: opts.pendingGate ?? null,
+		lastEventAtMs: opts.lastEventAtMs ?? Date.now(),
+		sessionUpdatedAtMs: opts.sessionUpdatedAtMs ?? Date.now(),
 		story: {
 			id: 'story-1',
 			sessionId: 'session-1',
@@ -244,6 +262,7 @@ function makeState(opts: {
 			episodeCount: opts.episodeCount ?? 1,
 			contentHash: null,
 			lockedVersion: null,
+			...opts.story,
 		},
 		canvas: { nodes: opts.nodes ?? [], edges: [] },
 		stagedActions: null,
@@ -653,61 +672,54 @@ describe('P3-M3 修复波：发现路径 S4 冻结投影 + reason 精确化', ()
 	/** S4 产物节点（画布真实节点，标题符合 `EP(\d{2}) 剧本 · <剧名>`）。 */
 	const SCRIPT_NODE = () => textNode('node-ep01-script', { title: 'EP01 剧本 · 某剧', content: 'EP01 剧本正文' })
 
-	it('F-1：发现路径 S4 标 done ⇒ Story.contentHash 非 null（投影与写路径同口径 + 同事务 + 零画布写）', async () => {
+	it('F-1：Story 已由写路径锁定且指纹一致 ⇒ S4 标 done，发现路径零重复投影、零画布写', async () => {
 		canvasOpOutcomes.length = 0
-		const s = makeState({ stageStatus: doneThrough('S4'), gate: APPROVED_GATE, nodes: [SCRIPT_NODE()] })
-		const { prisma, tx } = makeFakePrisma(s)
+		const content = 'EP01 剧本正文'
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			gate: APPROVED_GATE,
+			nodes: [SCRIPT_NODE()],
+			story: { contentHash: computeScriptFreezeHash(content), lockedVersion: 1 },
+		})
+		const { prisma } = makeFakePrisma(s)
 		const projection = new ScriptFreezeProjectionService(prisma as never)
 		const spy = vi.spyOn(projection, 'projectOnTextWrite')
 		const svc = new CreationChainService(prisma as never, {}, projection)
 
 		const decision = await svc.tick('chain-1')
 		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
-		// ① 投影被调用一次，且**拿到的是事务 client**（⇒ 投影与阶段事实同事务 ⇒ 原子）
-		expect(spy).toHaveBeenCalledTimes(1)
-		const call = spy.mock.calls[0]!
-		expect(call[0]).toBe(tx)
-		expect(call[1]).toBe('session-1')
-		expect(call[3]).toEqual(['node-ep01-script'])
-		expect(call[2].nodes.map((n) => n.id)).toContain('node-ep01-script')
+		// ① ⭐ 单一写者：发现路径绝不重新投影（原缺陷 C9 必红点）
+		expect(spy).not.toHaveBeenCalled()
+		expect(prisma.story.update).not.toHaveBeenCalled()
 		// ② S4 标 done
 		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
-		// ③ ⭐ 核心不变量：Story.contentHash 非 null（story.update 被调用，contentHash 非空串 + lockedVersion=1）
-		expect(prisma.story.update).toHaveBeenCalledTimes(1)
-		const storyUpdate = prisma.story.update.mock.calls[0]![0]
-		expect(typeof storyUpdate.data.contentHash).toBe('string')
-		expect((storyUpdate.data.contentHash as string).length).toBeGreaterThan(0)
-		expect(storyUpdate.data.lockedVersion).toBe(1)
-		expect(s.story!.contentHash).not.toBeNull()
-		expect(s.story!.lockedVersion).toBe(1)
-		// ④ ⭐ 发现路径仍然**零画布写**：投影写的是 `Story`，不是 `session.canvasData`
+		// ③ 零画布写
 		expect(s.sessionUpdates).toBe(0)
 		expect(prisma.session.update).not.toHaveBeenCalled()
 		expect(canvasOpOutcomes).toContain('skipped_no_ops')
 		expect(canvasOpOutcomes).not.toContain('applied')
 	})
 
-	it('F-2 / F-3：projectOnTextWrite 返回 false ⇒ S4 不标 done + reason 精确 script_freeze_projection_failed + 阶段事实零写', async () => {
-		const s = makeState({ stageStatus: doneThrough('S4'), gate: APPROVED_GATE, nodes: [SCRIPT_NODE()] })
-		const { prisma, tx } = makeFakePrisma(s)
-		const projection = new ScriptFreezeProjectionService(prisma as never)
-		const spy = vi.spyOn(projection, 'projectOnTextWrite').mockResolvedValue(false)
-		const svc = new CreationChainService(prisma as never, {}, projection)
+	it('F-2：未冻结 ⇒ reason 精确 script_not_frozen；指纹不符 ⇒ script_modified_after_freeze（阶段事实零写）', async () => {
+		for (const [story, reason] of [
+			[{ contentHash: null, lockedVersion: null }, 'script_not_frozen'],
+			[{ contentHash: computeScriptFreezeHash('被改过的正文'), lockedVersion: 1 }, 'script_modified_after_freeze'],
+		] as const) {
+			const s = makeState({ stageStatus: doneThrough('S4'), gate: APPROVED_GATE, nodes: [SCRIPT_NODE()], story })
+			const { prisma, tx } = makeFakePrisma(s)
+			const projection = new ScriptFreezeProjectionService(prisma as never)
+			const spy = vi.spyOn(projection, 'projectOnTextWrite')
+			const svc = new CreationChainService(prisma as never, {}, projection)
 
-		const decision = await svc.tick('chain-1')
-		// ① reason 精确（**不是** `stage_execution_failed`、**不是** `missing_stage_directive`）
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_freeze_projection_failed' })
-		expect(spy).toHaveBeenCalledTimes(1)
-		// ② S4 不标 done + needs_repair
-		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
-		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_freeze_projection_failed')
-		expect(s.chain.state).toBe('needs_repair')
-		// ③ ⭐ 事务原子性：投影失败 ⇒ 阶段事实**也**没写（upsert 零调用）⇒ 零半成品
-		expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
-		expect(prisma.story.update).not.toHaveBeenCalled()
-		expect(s.story!.contentHash).toBeNull()
-		expect(s.story!.lockedVersion).toBeNull()
-		expect(s.sessionUpdates).toBe(0)
+			const decision = await svc.tick('chain-1')
+			expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason })
+			expect(spy).not.toHaveBeenCalled()
+			expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+			expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe(reason)
+			expect(s.chain.state).toBe('needs_repair')
+			expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
+			expect(s.sessionUpdates).toBe(0)
+		}
 	})
 
 	it('F-1：非 S4 阶段（S2 / S3 / S5）的发现路径零投影调用（冻结投影只属 S4 硬门）', async () => {
@@ -787,83 +799,97 @@ describe('P3-M3 修复波：发现路径 S4 冻结投影 + reason 精确化', ()
 })
 
 /**
- * P3-M3 补全波 D15 · **等待上界**（等待超时 ⇒ 交回 `needs_repair`）。
- *
- * ⭐ 计时基准 = **链级** `CreationChain.updatedAt`（既有列，零新字段 / 零迁移）：
- * 链在「上一阶段完成 / 链状态变化」时刷新 ⇒ ≈ 当前阶段进入等待的时刻；
- * 等待态**零状态改动**（不写库）⇒ 等待期间该值不变 ⇒ 计时稳定。
- * ⚠️ **不能用 stage 级 `updatedAt`**（S3 完成后 S4 那一行仍是建链时刻 ⇒ 会误判超时）。
+ * ⭐ 2026-12-29 用户裁决：**活性判活 + 可逆停滞**（废止 30 分钟墙钟判死，spec §4.2）。
+ * 判据打在「发现不到产物」这条真实路径：活门/最近活动 ⇒ 等待；10 分钟无变化 ⇒ 交回用户；
+ * 产物随后到位 ⇒ 下一 tick 自愈标 done（无需 impact/confirm 重入执行器死路）。
  */
-describe('P3-M3 补全波 D15 · 等待上界（等待超时 ⇒ 交回 needs_repair）', () => {
-	it('上界判据 10：链 pending 且等待超过上界 ⇒ tick 后链进 needs_repair + 阶段 detail 精确 stage_artifact_timeout', async () => {
+describe('活性判活与可逆停滞（2026-12-29 裁决）', () => {
+	it('活性判据 1：无活门 + 10 分钟无变化 ⇒ 交回 awaiting_user + stage_artifact_stalled（非判死）', async () => {
+		const now = Date.now()
 		const s = makeState({
 			stageStatus: doneThrough('S2'),
-			// 链级 updatedAt 距今 31 分钟 ⇒ 超过 30 分钟上界
-			chainUpdatedAtMs: Date.now() - 31 * 60 * 1000,
+			lastEventAtMs: now - 11 * 60 * 1000,
+			sessionUpdatedAtMs: now - 11 * 60 * 1000,
 		})
 		s.chain.currentStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 
 		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'stage_artifact_timeout' })
-		// ① 链交回用户（needs_repair）
-		expect(s.chain.state).toBe('needs_repair')
-		// ② 阶段 detail **精确**（可执行原因）
-		expect(s.stages.find((x) => x.stageId === 'S2')?.detail).toBe('stage_artifact_timeout')
-		// ③ 阶段未被标 done（只是交回，不是「产物已沉淀」）
+		expect(decision).toMatchObject({ kind: 'handoff', stageId: 'S2', reason: 'stage_artifact_stalled' })
+		expect(s.chain.state).toBe('awaiting_user')
+		expect(s.stages.find((x) => x.stageId === 'S2')?.detail).toBe('stage_artifact_stalled')
 		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
-		// ④ 零画布写（超时判定只改链状态 + 阶段 detail）
 		expect(s.sessionUpdates).toBe(0)
 	})
 
-	it('上界判据 11：链 pending 且等待未超过上界 ⇒ tick 后链仍 running + 阶段仍 pending（等待语义不被破坏）', async () => {
+	it('活性判据 2：活门在场（agent 在等用户）⇒ 等待 noop，零状态改动', async () => {
+		const now = Date.now()
 		const s = makeState({
 			stageStatus: doneThrough('S2'),
-			// 链级 updatedAt 距今 1 分钟 ⇒ 未超过 30 分钟上界
-			chainUpdatedAtMs: Date.now() - 60 * 1000,
+			lastEventAtMs: now - 60 * 60 * 1000,
+			sessionUpdatedAtMs: now - 60 * 60 * 1000,
+			pendingGate: { status: 'pending', expiresAt: new Date(now + 60 * 1000), updatedAt: new Date(now - 11 * 60 * 1000) },
 		})
 		s.chain.currentStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
-		const chainUpdatedAtBefore = s.chain.updatedAt.getTime()
+		const before = s.chain.updatedAt.getTime()
 
-		const decision = await svc.tick('chain-1')
-		// ① 仍是「等待」（noop），**不是** repair
-		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'noop' })
 		expect(s.chain.state).toBe('running')
-		expect(s.chain.currentStage).toBe('S2')
-		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
-		// ② ⭐ 等待态**零状态改动** ⇒ 链级 updatedAt 不变 ⇒ 计时稳定（不会「越等越久」地漂移）
-		expect(s.chain.updatedAt.getTime()).toBe(chainUpdatedAtBefore)
+		expect(s.chain.updatedAt.getTime()).toBe(before)
 		expect(s.sessionUpdates).toBe(0)
 	})
 
-	it('上界判据 12（端到端）：等待超时交回后，用户走既有重入路径（impact/confirm + impact_reconfirmed）⇒ 链恢复并能继续推进', async () => {
+	it('活性判据 3（边界）：恰好等于 10 分钟宽限 ⇒ 不判停滞（严格 >；时钟由调用方注入）', async () => {
+		const now = Date.now()
+		const at = now - CHAIN_STALL_GRACE_MS
+		const s = makeState({ stageStatus: doneThrough('S2'), lastEventAtMs: at, sessionUpdatedAtMs: at })
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.tick('chain-1', { nowMs: at + CHAIN_STALL_GRACE_MS })).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
+		expect(await svc.tick('chain-1', { nowMs: at + CHAIN_STALL_GRACE_MS + 1 }))
+			.toMatchObject({ kind: 'handoff', reason: 'stage_artifact_stalled' })
+	})
+
+	it('活性判据 4（端到端自愈）：停滞交回后产物到位 ⇒ 下一 tick 自动标 done + 链回 running（无需重入端点）', async () => {
+		const now = Date.now()
 		const s = makeState({
 			stageStatus: doneThrough('S2'),
-			chainUpdatedAtMs: Date.now() - 31 * 60 * 1000,
+			lastEventAtMs: now - 11 * 60 * 1000,
+			sessionUpdatedAtMs: now - 11 * 60 * 1000,
 		})
 		s.chain.currentStage = 'S2'
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 
-		// ① 等待超时 ⇒ 交回（needs_repair）
-		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'stage_artifact_timeout' })
-		expect(s.chain.state).toBe('needs_repair')
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'handoff', reason: 'stage_artifact_stalled' })
+		expect(s.chain.state).toBe('awaiting_user')
 
-		// ② 用户重入（**既有**路径：`POST /:chainId/impact/confirm` + evidence=`impact_reconfirmed`
-		//    ⇒ 服务端走 `applyImpact`；⛔ 不新造端点）
-		await svc.applyImpact('chain-1', plan, 'S2', { evidence: 'impact_reconfirmed' })
-		expect(s.chain.state).toBe('running')
-
-		// ③ 用户在真实对话里产出大纲（画布真实节点）⇒ 下一 tick 自动推进（计时基准随重入重置）
 		s.canvas.nodes.push(textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' }))
-		await svc.tick('chain-1')
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S2' })
 		const row = s.stages.find((x) => x.stageId === 'S2')!
 		expect(row.status).toBe('done')
 		expect(row.artifactNodeId).toBe('node-outline')
 		expect(row.artifactHash).toBe(svc.computeArtifactHash('大纲正文'))
 		expect(s.chain.currentStage).toBe('S3')
+		expect(s.chain.state).toBe('running')
+	})
+
+	it('活性判据 5（存量兼容）：旧链 needs_repair + stage_artifact_timeout 且产物到位 ⇒ 自愈', async () => {
+		const s = makeState({ stageStatus: doneThrough('S2') })
+		s.chain.state = 'needs_repair'
+		s.chain.currentStage = 'S2'
+		s.stages.find((x) => x.stageId === 'S2')!.detail = 'stage_artifact_timeout'
+		s.canvas.nodes.push(textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' }))
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S2' })
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('done')
+		expect(s.chain.state).toBe('running')
 	})
 })

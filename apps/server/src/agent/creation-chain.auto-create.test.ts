@@ -1,0 +1,116 @@
+import { describe, expect, it, vi } from 'vitest'
+import { CHAIN_STAGE_IDS } from '@lnkpi/shared'
+import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
+import { CreationChainService } from './creation-chain.service'
+
+/**
+ * ⭐ 2026-12-29 裁决（A7）：**自动建链唯一触发点 = skill 参数卡的 `format` 结构化回答**。
+ * 判据打在「用户回答参数卡」这条真实路径，⛔ 不做用户提示词关键词猜测，AC-9「非短剧画布不静默建链」保持。
+ */
+
+function fixture(opts: {
+	questions?: unknown
+	answers?: unknown
+	gateStatus?: string
+	hasStory?: boolean
+	existingChain?: boolean
+} = {}) {
+	const chain = opts.existingChain ? { id: 'chain-existing', sessionId: 'session-1' } : null
+	const created = {
+		id: 'chain-auto',
+		sessionId: 'session-1',
+		storyId: 'story-1',
+		format: 'drama_short',
+		planJson: '',
+		planDigest: '',
+		state: 'running',
+		currentStage: 'S2',
+	}
+	const createdStages: Array<Record<string, unknown>> = []
+	const gate = opts.gateStatus === undefined ? {
+		threadId: 'session-1',
+		status: 'answered',
+		questionsJson: JSON.stringify(opts.questions ?? [
+			{ id: 'genre', question: '类型？', options: [] },
+			{ id: 'format', question: '单集格式？', options: [] },
+		]),
+		answerJson: JSON.stringify(opts.answers ?? { genre: ['悬疑'], format: ['短剧 60–90 秒/集'] }),
+	} : null
+	const tx = {
+		creationChain: {
+			findFirst: vi.fn(async () => chain),
+			create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => Object.assign(created, data)),
+		},
+		creationChainStage: {
+			createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+				createdStages.push(...data)
+				return { count: data.length }
+			}),
+		},
+		story: {
+			findFirst: vi.fn(async () => opts.hasStory === false ? null : {
+				id: 'story-1', sessionId: 'session-1', userId: 'owner-1',
+				title: '某剧', synopsis: '', episodeCount: 3,
+			}),
+		},
+		pendingInterruption: {
+			findFirst: vi.fn(async () => gate),
+		},
+	}
+	const prisma = { ...tx, $transaction: vi.fn(async (fn: (c: typeof tx) => Promise<unknown>) => fn(tx)) }
+	return { prisma, tx, created, createdStages }
+}
+
+describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决）', () => {
+	it('A7-1：参数卡 format 回答 + Story 归属 ⇒ 自动建链一次，S1 即 done、cur=S2、runner 由 recover 纳入', async () => {
+		const { prisma, tx, created, createdStages } = fixture()
+		const svc = new CreationChainService(prisma as never)
+
+		const result = await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')
+		expect(result?.id).toBe('chain-auto')
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+		expect(created.state).toBe('running')
+		expect(created.currentStage).toBe('S2')
+		expect(created.storyId).toBe('story-1')
+		expect(createdStages).toHaveLength(CHAIN_STAGE_IDS.length)
+		expect(createdStages[0]).toMatchObject({ stageId: 'S1', status: 'done', confirmed: true })
+		expect(createdStages.slice(1).every((s) => s.status === 'pending')).toBe(true)
+		expect(created.planDigest).toBe(chainPlanDigest(JSON.parse(created.planJson as string)))
+	})
+
+	it('A7-2（幂等）：已有链 ⇒ 零重复建链、零 create 调用', async () => {
+		const { prisma, tx } = fixture({ existingChain: true })
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe('chain-existing')
+		expect(tx.creationChain.create).not.toHaveBeenCalled()
+	})
+
+	it('A7-3（AC-9）：无 Story 归属（商业/纯生成画布）⇒ 静默不建链', async () => {
+		const { prisma, tx } = fixture({ hasStory: false })
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
+		expect(tx.creationChain.create).not.toHaveBeenCalled()
+	})
+
+	it('A7-4（零猜测）：非参数卡门（无 format 题 / format 答案空 / 门未 answered）⇒ 不建链', async () => {
+		for (const opts of [
+			{ questions: [{ id: 'genre', question: '类型？' }] },
+			{ answers: { genre: ['悬疑'], format: [] } },
+			{ gateStatus: 'pending' },
+		]) {
+			const { prisma, tx } = fixture(opts)
+			const svc = new CreationChainService(prisma as never)
+			expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
+			expect(tx.creationChain.create).not.toHaveBeenCalled()
+		}
+	})
+
+	it('A7-5（threadId 口径）：runtime 会话键 threadId ≠ sessionId 时按 threadId 查门', async () => {
+		const { prisma, tx } = fixture()
+		const svc = new CreationChainService(prisma as never)
+		await svc.autoCreateFromParameterAnswer('session-1', 'owner-1', 'session-1:thread-a')
+		const call = tx.pendingInterruption.findFirst.mock.calls[0]![0] as { where: { threadId: string } }
+		expect(call.where.threadId).toBe('session-1:thread-a')
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+})

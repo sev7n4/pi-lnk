@@ -185,6 +185,9 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
 
   it('调用路径与 fromStage 请求体正确，preview/confirm 仅允许 S1..S6', () => {
     apiGet.mockReset()
+    // ⚠️ M4：mock 必须像真 axios 一样返回 **promise**（`vi.fn()` 的空实现返回 undefined
+    //    ⇒ `await api.get(...)` 拿不到响应体）。真 axios 永远返回 promise ⇒ mock 应对齐真实契约。
+    apiGet.mockResolvedValue({ data: null })
     apiPost.mockReset()
     void creationChainApi.get('sess-1')
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-1')
@@ -195,8 +198,9 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
     expect(API_CLIENT).toContain("Exclude<CreationChainStageId, 'S7'>")
   })
 
-  it('默认只读 GET 零参数；仅 { create: true } 发 ?create=true；controller 默认零写库', () => {
+  it('默认只读 GET 零参数；显式 { create: true } 仍兼容；画布组件零建链入口（2026-12-29 裁决）', () => {
     apiGet.mockReset()
+    apiGet.mockResolvedValue({ data: null })
     void creationChainApi.get('sess-1')
     void creationChainApi.get('sess-2', { create: true })
     expect(apiGet).toHaveBeenNthCalledWith(1, '/creation-chains/sess-1')
@@ -204,15 +208,18 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
     expect(CONTROLLER).toContain('createRequested = create === \'true\'')
     expect(CONTROLLER).toContain('if (!chain && createRequested)')
     expect(CONTROLLER).toContain('if (!chain) return null')
-    expect(COMPONENT).toContain('启动剧情七步链路')
-    // P3-M1：建链请求带闭集篇幅参数（短剧 / 长剧集）
-    expect(COMPONENT).toContain('create: true')
-    expect(COMPONENT).toContain('format: selectedFormat.value')
+    // 画布组件不得含任何起步 UI 与建链调用（建链由服务端参数卡回答自动触发）
+    expect(COMPONENT).not.toContain('启动剧情七步链路')
+    expect(COMPONENT).not.toContain('create: true')
+    expect(COMPONENT).not.toContain('format: selectedFormat.value')
+    expect(COMPONENT).not.toContain('creation-chain-start')
+    expect(COMPONENT).not.toContain('creation-chain-format')
     expect(API_CLIENT).toContain('CreationChainFormat')
   })
 
   it('P3-M1：建链 format 是闭集参数，非法值服务端 400（reason=invalid_chain_format）', () => {
     apiGet.mockReset()
+    apiGet.mockResolvedValue({ data: null })
     void creationChainApi.get('sess-2', { create: true, format: 'drama_long' })
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/sess-2?create=true&format=drama_long')
     expect(CONTROLLER).toContain('invalid_chain_format')
@@ -220,38 +227,27 @@ describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () =
   })
 })
 
-describe('P3-M1 · 入口硬分流（UI 门控 + 篇幅二选一）', () => {
-  // ⚠️ 源码形状守卫（防回归漂移）：本组断言只验**源码形状**（脆弱、易被重构漂移）。
-  //    **行为判据由 `CreationChainStrip.entry-gate.test.ts` 承担**（真挂载、真断言 DOM）：
-  //    - 商业画布整条 strip 不渲染 ⇒ entry-gate「无剧情项目（Story）且无链 ⇒ 整条 strip 不渲染」；
-  //    - 剧情画布渲染启动入口 + 篇幅二选一 ⇒ entry-gate「有剧情项目 ⇒ 渲染启动按钮 + 篇幅二选一」；
-  //    - 判定未知（加载中）不渲染 ⇒ entry-gate「判定未知（加载中）⇒ strip 不渲染」。
-  it('启动按钮与篇幅选择器都挂在 canStart 门控下（无剧情项目不给入口）', () => {
-    expect(COMPONENT).toContain('canStart')
-    expect(COMPONENT).toContain('hasStoryProject')
-    // ⚠️ F3-2：判据走**过滤查询**（`listBySession`），不再全量 `storiesApi.list()`。
-    expect(COMPONENT).toContain('storiesApi.listBySession(')
-    expect(COMPONENT).not.toContain('storiesApi.list()')
-    // 门控位置：启动按钮前的 v-if="canStart"
-    const startIdx = COMPONENT.indexOf('data-testid="creation-chain-start"')
-    expect(startIdx, '必须找得到启动按钮').toBeGreaterThan(0)
-    expect(COMPONENT.slice(Math.max(0, startIdx - 400), startIdx)).toContain('v-if="canStart"')
-    // 篇幅选择器同样受门控
-    const formatIdx = COMPONENT.indexOf('data-testid="creation-chain-format"')
-    expect(formatIdx, '必须找得到篇幅选择器').toBeGreaterThan(0)
-    expect(COMPONENT.slice(Math.max(0, formatIdx - 400), formatIdx)).toContain('v-if="canStart"')
-    // 篇幅二选一（闭集）
-    expect(COMPONENT).toContain('<option value="drama_short">短剧</option>')
-    expect(COMPONENT).toContain('<option value="drama_long">长剧集</option>')
+describe('2026-12-29 裁决 · 撤起步 UI（画布零链路入口，服务端参数卡 format 自动建链）', () => {
+  // ⚠️ 源码形状守卫（防回归漂移）：本组只验**源码形状**；
+  //    **行为判据由 `CreationChainStrip.entry-gate.test.ts` 与 `interaction.test.ts` 承担**
+  //    （真挂载、真断言 DOM：无链不渲染 strip / 只读 GET / 零 create=true / 零 /stories 查询）。
+  it('组件源码零启动按钮、零篇幅选择器、零剧情项目过滤查询与 canStart 门控', () => {
+    expect(COMPONENT).not.toContain('canStart')
+    expect(COMPONENT).not.toContain('hasStoryProject')
+    expect(COMPONENT).not.toContain('storiesApi')
+    expect(COMPONENT).not.toContain('creation-chain-start')
+    expect(COMPONENT).not.toContain('creation-chain-format')
+    expect(COMPONENT).not.toContain('<option value="drama_short">')
+    expect(COMPONENT).not.toContain('<option value="drama_long">')
   })
 
-  it('⭐ F6：strip 根元素与阶段列表都有形状守卫（商业画布不渲染整条 strip / 无链不渲染 7 阶段）', () => {
+  it('⭐ F6：strip 根元素与阶段列表都有形状守卫（无链不渲染整条 strip / 不渲染 7 阶段）', () => {
     // 根 section 挂 v-if="stripVisible"（stripVisible 的**行为**由 entry-gate 承担）
     const rootIdx = COMPONENT.indexOf('data-testid="creation-chain-strip"')
     expect(rootIdx, '必须找得到 strip 根元素').toBeGreaterThan(0)
     expect(COMPONENT.slice(Math.max(0, rootIdx - 400), rootIdx)).toContain('v-if="stripVisible"')
-    // stripVisible 的计算式必须同时考虑「有链」与「剧情项目」
-    expect(COMPONENT).toContain('const stripVisible = computed(')
+    // stripVisible 仅由「有链」与「加载失败」决定，绝不含剧情项目判定
+    expect(COMPONENT).toContain('const stripVisible = computed(() => hasChain.value || loadError.value !== null)')
     // 阶段列表只在有链时渲染（无链 ⇒ 不编造 7 个「待开始」阶段）
     const stepsIdx = COMPONENT.indexOf('creation-chain-strip__steps')
     expect(stepsIdx, '必须找得到阶段列表').toBeGreaterThan(0)

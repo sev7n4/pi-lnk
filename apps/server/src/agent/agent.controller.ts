@@ -22,6 +22,7 @@ import { AgentCanvasToolsService } from './agent-canvas-tools.service'
 import { AgentMemoryService } from './agent-memory.service'
 import { AgentService } from './agent.service'
 import { DeliveryExecutionService } from './delivery-execution.service'
+import { CreationChainService } from './creation-chain.service'
 import { normalizeIntent, isRegenerationIntent, isDedupEligibleIntent } from './intent-dedup'
 import { recordSessionSeen } from './generation-recovery/presence'
 import {
@@ -324,6 +325,7 @@ export class AgentController {
     @Inject(AgentCanvasToolsService) private readonly canvasTools: AgentCanvasToolsService,
     @Inject(AgentMemoryService) private readonly memory: AgentMemoryService,
     @Inject(DeliveryExecutionService) private readonly deliveryExecution: DeliveryExecutionService,
+    @Inject(CreationChainService) private readonly creationChain: CreationChainService,
   ) {}
 
   @Get('capabilities/list')
@@ -929,6 +931,10 @@ export class AgentController {
       // P1-A：late 裁决需要归属校验（runtime create fail-closed）与 llm 装配
       userId: req.user.sub,
     })
+    // ⭐ 2026-12-29 裁决：参数卡 format 回答成功后自动建链（结构化事实，零 canvas UI 入口）。
+    // 失败绝不影响作答响应本身（链是记账观察者，不是交付前置条件）。
+    await this.creationChain.autoCreateFromParameterAnswer(sessionId, req.user.sub, dto.threadId)
+      .catch(() => null)
     return { code: 0, message: 'ok', data }
   }
 
