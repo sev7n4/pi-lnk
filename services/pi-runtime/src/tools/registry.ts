@@ -14,6 +14,7 @@ import { buildWebTools } from "./web.js";
 import { buildDeleteNodesTools } from "./delete-nodes.js";
 import { buildReadDocumentTools } from "./read-document.js";
 import { buildMemoryTools } from "./memory.js";
+import { buildCharacterCardTools } from "./character-card.js";
 import { buildRemoveEdgesTools } from "./remove-edges.js";
 import { createRenderCanvasViewTools } from "./render-canvas-view.js";
 import { createViewCanvasMediaTools } from "./view-canvas-media.js";
@@ -34,6 +35,9 @@ export { buildReadDocumentTools };
 
 /** P1 批次：save_memory / recall_memory（跨会话记忆，走 Nest internal 端点）。 */
 export { buildMemoryTools };
+
+/** 角色卡 P0 批次：六个延迟 CRUD 工具（走 Nest internal 端点）。 */
+export { buildCharacterCardTools };
 
 export function buildCanvasReadTools(client: NestClient): LnkpiTool[] {
 	return createCanvasReadTools(client);
