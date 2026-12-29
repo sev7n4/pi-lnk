@@ -29,7 +29,7 @@
 - ✅ **D15b 等待上界（30 分钟）在生产成立**（V6，独立守候取证）：S3 自 04:39:18.549Z 起等待，
   在 **1800.283 s（= 30 min + 0.283 s，严格大于上界）** 后被 runner 翻成
   `needs_repair` + S3.detail = **`stage_artifact_timeout`** ⇒ 上界精确命中。
-- ✅ **web 死链按钮修复在生产真实 DOM 成立**（D1–D5，6/6）：生产页 `/workflow/cmy87um1p0001nt01bkc4ao69`
+- ✅ **web 死链按钮修复在生产真实 DOM 成立**（D1–D5 + P1/P2，7/7）：生产页 `/workflow/cmy87um1p0001nt01bkc4ao69`
   链路条 7 行齐全；**S1 行零定位按钮**（其产出是 Story 行 ⇒ 渲染即死链）；**S2 行恰好 1 个定位按钮且指向真实
   画布节点 id**；全条链路定位按钮总数 = 1 ⇒ **判别式**成立（不是「按钮全坏」）。
 - ⚠️ **本轮生产副作用（全部登记，不隐瞒）**：`.env` 新增 1 个键（已备份可回滚）；api 容器 **recreate 1 次**
@@ -226,10 +226,11 @@ S3 的等待时长会被算成「建链至今」而非「进入等待至今」�
   探针 Story 标题**故意不以「全剧大纲」开头**（否则 `storiesService.create` 播的种子节点
   `data.prompt` = 标题会被 S2 立刻命中 ⇒ 破坏「先等待、后放产物」的顺序）。
 
-## 6. web DOM 门控取证（`scripts/prod-creation-chain-strip-dom-probe.mjs`，6/6 PASS）
+## 6. web DOM 门控取证（`scripts/prod-creation-chain-strip-dom-probe.mjs`，7/7 PASS）
 
 ```console
 PASS  P1 Chrome CDP 可达 {"browser":"Chrome/159.0.8154.113"}
+PASS  P2 同一 workflow 页无重复 tab {"tabCount":7}
 PASS  D1 链路条已渲染 {"href":"http://119.29.173.89:8888/workflow/cmy87um1p0001nt01bkc4ao69","innerWidth":1440}
 PASS  D2 七个阶段行都在 {"stepCount":7,
       "steps":[{"stageId":"S1","status":"done","locateIds":[]},
@@ -243,6 +244,12 @@ PASS  D5 全条链路定位按钮总数 = 1 {"totalLocateButtons":1}
 > **判别式设计**：只断言「S1 无按钮」是**弱判据**（S2–S7 未产出时本来就没按钮 ⇒ 「全都没按钮」也会通过）。
 > D4 要求「S2 恰好 1 个按钮且指向真实节点 id」⇒ 只有「按计划契约过滤 S1、同时保留真实节点锚点」的实现能同时满足。
 > ⇒ 本项**补上了上一轮登记为未取证的「前端 DOM 门控」**。
+
+> ⚠️ **CI 抓到的一个真问题（已修）**：本探针初版在文档注释里写了本机 Chrome 的绝对路径 ⇒
+> 被仓库门禁 `scripts/lib/chrome-lifecycle.test.mjs`「顶层脚本不得硬编码真 Chrome 路径」判红
+> （`Verify spec figures` job 的 FAILURE）。⇒ 已按仓库标准改写：**Chrome 自启动**（`resolveChromeBinary` +
+> `buildChromeArgs` + `waitForCdp`）+ **优雅关闭**（`closeChromeGracefully`），脚本内零真路径。
+> 改写后本地守卫 **13/13 PASS**，DOM 探针重跑 **7/7 PASS**（结论未变）。
 
 ## 7. 生产副作用登记（不隐瞒）
 
