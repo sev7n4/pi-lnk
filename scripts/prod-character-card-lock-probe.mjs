@@ -269,8 +269,14 @@ async function runRound(round, ctx) {
 		return
 	}
 	const card = created.json?.data ?? {}
-	const cardId = card.id
-	const v1Id = card.currentVersionId
+	// ⚠️ 建卡返回形状 = { cardId, versionId, versionNo }（P0 仓储契约），
+	//    **不是** { id, currentVersionId }（那是 list/get 的形状）——写错会静默拿到 undefined。
+	const cardId = card.cardId ?? card.id
+	const v1Id = card.versionId ?? card.currentVersionId
+	if (!check(`${tag} A1 建卡返回带 cardId/versionId`, !!cardId && !!v1Id, card)) {
+		await deleteSession(sessionId)
+		return
+	}
 
 	const v1Rows = dbQuery(`SELECT id,cardId,versionNo,digest,turnaroundUrl,anchorPhrase,voiceProfileId FROM CharacterCardVersion WHERE cardId='${cardId}'`)
 	const v1 = v1Rows[0]
@@ -468,8 +474,8 @@ async function runRegressionChecks(ctx) {
 	})
 	const a = cardA.json?.data ?? {}
 	const b = cardB.json?.data ?? {}
-	await cardBind({ sessionId: sessionId2, nodeId: nodeId2, slot: 'primary', cardVersionId: a.currentVersionId })
-	await cardBind({ sessionId: sessionId2, nodeId: nodeId2, slot: 'cast:乙', cardVersionId: b.currentVersionId })
+	await cardBind({ sessionId: sessionId2, nodeId: nodeId2, slot: 'primary', cardVersionId: a.versionId ?? a.currentVersionId })
+	await cardBind({ sessionId: sessionId2, nodeId: nodeId2, slot: 'cast:乙', cardVersionId: b.versionId ?? b.currentVersionId })
 	const started = await internal('/api/agent/internal/start-image-generation', { sessionId: sessionId2, userId: cfg.sub, nodeId: nodeId2 })
 	const startedText = `${started.text ?? ''} ${JSON.stringify(started.json ?? {})}`
 	check(
@@ -483,7 +489,7 @@ async function runRegressionChecks(ctx) {
 	for (const c of [a, b]) {
 		await cardBind({ action: 'unbind', sessionId: sessionId2, nodeId: nodeId2, slot: 'primary' })
 		await cardBind({ action: 'unbind', sessionId: sessionId2, nodeId: nodeId2, slot: 'cast:乙' })
-		await cardDelete(c.id)
+		await cardDelete(c.cardId ?? c.id)
 	}
 	await deleteSession(sessionId2)
 }
@@ -521,7 +527,7 @@ async function runRealGeneration(ctx) {
 		},
 	})
 	const card = created.json?.data ?? {}
-	await cardBind({ sessionId, nodeId, slot: 'primary', cardVersionId: card.currentVersionId })
+	await cardBind({ sessionId, nodeId, slot: 'primary', cardVersionId: card.versionId ?? card.currentVersionId })
 
 	const started = await internal('/api/agent/internal/start-image-generation', { sessionId, userId: cfg.sub, nodeId })
 	note(`start-image-generation 返回 ${started.status}: ${String(started.text ?? '').slice(0, 200)}`)
@@ -561,7 +567,7 @@ async function runRealGeneration(ctx) {
 	)
 
 	await cardBind({ action: 'unbind', sessionId, nodeId, slot: 'primary' })
-	await cardDelete(card.id)
+	await cardDelete(card.cardId ?? card.id)
 	await deleteSession(sessionId)
 }
 
@@ -583,10 +589,28 @@ async function main() {
 	}
 
 	const voices = dbQuery(`SELECT profileId,source,refUrl FROM VoiceProfileRecord WHERE userId='${cfg.sub}' ORDER BY createdAt ASC`)
-	if (!check('P0 账号至少登记一个音色', voices.length >= 1, voices)) {
-		process.exit(3)
+	let voice = voices.find((v) => v.source !== 'cloned') ?? voices[0]
+	if (!voice) {
+		// ⭐ 生产当前可能**一个音色台账都没有**（VoiceStudio 的 clone_voice/design_voice
+		//   才会 upsert）⇒ 用户侧建卡必然被「音色未登记」拒。
+		//   这里走 **app 自己的 internal 端点**登记一个 designed 音色（与 pi-runtime
+		//   VoiceStudio 成功后调的是同一条路径），不是裸写生产 DB。
+		const profileId = `lnk-probe-${Date.now().toString(36)}`
+		const reg = await internal('/api/agent/internal/voice-profiles', {
+			userId: cfg.sub,
+			profileId,
+			profileName: `lnk-${cfg.sub.slice(-8)}-probe`,
+			displayName: '探针音色',
+			source: 'designed',
+		})
+		if (!check('P0 已通过 internal 端点登记探针音色（designed）', reg.status === 200 || reg.status === 201, reg.text.slice(0, 200))) {
+			process.exit(3)
+		}
+		voice = { profileId, source: 'designed', refUrl: null }
+		note(`探针音色已登记：${profileId}`)
+	} else {
+		note(`复用账号已有音色：${voice.profileId}（${voice.source}）`)
 	}
-	const voice = voices.find((v) => v.source !== 'cloned') ?? voices[0]
 
 	const assets = dbQuery(`SELECT url FROM UserAsset WHERE userId='${cfg.sub}' AND kind='image' ORDER BY createdAt DESC LIMIT 5`)
 	const baseTurnaround = assets[0]?.url ?? null
