@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import AgentTextDeliveryCard from './AgentTextDeliveryCard.vue'
+import AgentDeliveryLongCard from './AgentDeliveryLongCard.vue'
 import type { DeliveryItem } from './deliverySummary'
 
 const textItem = (over: Partial<DeliveryItem> = {}): DeliveryItem => ({
@@ -18,7 +18,7 @@ function mountCard(
     data: { content: '镜头一，共 34 个分镜', format: 'plain' },
   },
 ) {
-  return mount(AgentTextDeliveryCard, {
+  return mount(AgentDeliveryLongCard, {
     props: { item, node },
     attachTo: document.body,
   })
@@ -28,7 +28,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('AgentTextDeliveryCard — 截图复刻基础态（紫色框）', () => {
+describe('AgentDeliveryLongCard — 截图复刻基础态（紫色框）', () => {
   it('圆角长条卡：左类型图标盒 + 标题 + 字数副标题，右中定位按钮落在卡片内', () => {
     const w = mountCard()
     const card = w.find('[data-test="delivery-tile-t1"]')
@@ -76,7 +76,7 @@ describe('AgentTextDeliveryCard — 截图复刻基础态（紫色框）', () =>
   })
 })
 
-describe('AgentTextDeliveryCard — hover / 长按显现态（橙色框）', () => {
+describe('AgentDeliveryLongCard — hover / 长按显现态（橙色框）', () => {
   it('PC 鼠标 hover 出编辑与＋号，离开收起', async () => {
     const w = mountCard()
     const card = w.find('.delivery-text-card')
@@ -128,6 +128,47 @@ describe('AgentTextDeliveryCard — hover / 长按显现态（橙色框）', () 
     expect(w.emitted('edit')).toHaveLength(1)
     expect(w.emitted('addToCanvas')).toHaveLength(1)
     expect(w.emitted('open')).toBeUndefined()
+    w.unmount()
+  })
+})
+
+describe('AgentDeliveryLongCard — 音频产物同步长条卡', () => {
+  const audioItem = textItem({ nodeId: 'a1', nodeType: 'audio', title: '旁白 · 第 1 场' })
+  const audioNode = {
+    id: 'a1',
+    type: 'audio',
+    data: { url: '/api/uploads/x/voice.mp3', durationMs: 65000, prompt: '温柔旁白' },
+  }
+
+  it('波形图标 + 时长副标题 + 音频语义 aria/title，定位常驻右中', () => {
+    const w = mountCard(audioItem, audioNode)
+    const card = w.find('[data-test="delivery-tile-a1"]')
+    expect(card.classes()).toContain('delivery-text-card')
+    expect(card.find('[data-testid="delivery-tile-icon-audio"]').exists()).toBe(true)
+    expect(card.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(false)
+    expect(card.find('[data-testid="delivery-tile-name"]').text()).toBe('旁白 · 第 1 场')
+    expect(card.find('.delivery-text-card__subtitle').text()).toBe('1:05')
+    expect(card.attributes('aria-label')).toBe('音频 旁白 · 第 1 场')
+    expect(card.find('[data-test="delivery-edit-a1"]').attributes('title')).toBe('编辑音频')
+    expect(card.find('[data-test="delivery-add-a1"]').attributes('title')).toBe('添加音频节点到当前画布')
+    expect(card.find('[data-test="delivery-locate-a1"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('无 durationMs 时副标题回退「音频」，不出现假时长', () => {
+    const w = mountCard(audioItem, { id: 'a1', type: 'audio', data: { url: '/api/uploads/x/voice.mp3' } })
+    expect(w.find('.delivery-text-card__subtitle').text()).toBe('音频')
+    w.unmount()
+  })
+
+  it('音频卡同样遵循 hover / 长按显现与单击打开阅读器', async () => {
+    const w = mountCard(audioItem, audioNode)
+    const card = w.find('.delivery-text-card')
+    await card.trigger('pointerenter', { pointerType: 'mouse' })
+    expect(card.classes()).toContain('is-actions-visible')
+    await card.trigger('pointerleave', { pointerType: 'mouse' })
+    await card.trigger('click')
+    expect(w.emitted('open')).toHaveLength(1)
     w.unmount()
   })
 })

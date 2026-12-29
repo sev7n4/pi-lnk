@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /**
- * SSE 对话「本轮产物」里的**文本类产物长条卡**（2026-12-29 截图复刻）。
+ * SSE 对话「本轮产物」里的**文本 / 音频类产物长条卡**（2026-12-29 截图复刻）。
  *
  * 基础态（截图紫色虚线框，即下方无按钮那张）：圆角长条矩形框 + 左侧类型图标盒
- * （HTML / T）+ 文本标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
+ * （HTML / T / 音频波形）+ 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
  * 显现态（截图橙色虚线框，即上方带按钮那张）：PC hover / 移动端长按后，在定位
- * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」——分别进入文本编辑模式、把该产物
- * 文本复制成当前画布的新文本节点。
+ * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」——文本进入就地编辑态、复制为新文本
+ * 节点；音频进入节点编辑浮层、复制为新音频节点。
  *
- * 单击语义不变：任何端都走父级既有的文本阅读器打开路径（open）。
+ * 单击语义不变：任何端都走父级既有的阅读器打开路径（open）。
  */
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { stripHtmlTags } from '@lnkpi/shared'
@@ -35,11 +35,24 @@ const suppressClick = ref(false)
 let pressTimer: number | null = null
 
 const actionsVisible = computed(() => hovered.value || longPressed.value)
+const isAudio = computed(() => props.item.nodeType === 'audio')
 const isHtml = computed(() => props.item.format === 'html')
+/** 可及性/气泡类型名（与既有 deliveryTypeLabel 同源口径）。 */
+const typeLabel = computed(() => (isAudio.value ? '音频' : isHtml.value ? 'HTML 文本' : '文本'))
 
-/** 副标题：复用画布文本节点同款「可见字数」口径（HTML 剥标签，不暴露源码长度）。 */
+/** 副标题：音频取音频节点实况 durationMs（与既有 video 时长徽标同口径）；文本取可见字数。 */
 const subtitle = computed(() => {
   const data = props.node?.data
+  if (isAudio.value) {
+    const ms = data?.durationMs
+    if (typeof ms === 'number' && ms > 0) {
+      const totalSec = Math.round(ms / 1000)
+      const min = Math.floor(totalSec / 60)
+      const sec = totalSec % 60
+      return `${min}:${String(sec).padStart(2, '0')}`
+    }
+    return '音频'
+  }
   const raw = typeof data?.content === 'string' ? data.content : ''
   if (!raw) return isHtml.value ? 'HTML 文本' : '纯文本'
   const count = isHtml.value ? stripHtmlTags(raw).length : raw.length
@@ -105,8 +118,8 @@ onBeforeUnmount(clearPressTimer)
     class="delivery-text-card"
     :class="{ 'is-actions-visible': actionsVisible }"
     :data-test="'delivery-tile-' + item.nodeId"
-    :aria-label="(isHtml ? 'HTML 文本' : '文本') + ' ' + item.title"
-    :title="(isHtml ? 'HTML 文本' : '文本') + ' · ' + item.title"
+    :aria-label="typeLabel + ' ' + item.title"
+    :title="typeLabel + ' · ' + item.title"
     role="button"
     tabindex="0"
     @pointerenter="onPointerEnter"
@@ -119,9 +132,21 @@ onBeforeUnmount(clearPressTimer)
     @keydown.space.prevent="onCardKeydown"
   >
     <span class="delivery-text-card__icon-box" aria-hidden="true">
+      <!-- 音频产物：与既有媒体磁贴同源的波形图标 -->
+      <svg
+        v-if="isAudio"
+        class="delivery-text-card__icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        aria-hidden="true"
+        data-testid="delivery-tile-icon-audio"
+      ><path d="M4 12v0M8 8v8M12 5v14M16 9v6M20 11v2" /></svg>
       <!-- HTML 产物：代码图标（与既有 delivery-tile-icon-html 同源） -->
       <svg
-        v-if="isHtml"
+        v-else-if="isHtml"
         class="delivery-text-card__icon"
         viewBox="0 0 24 24"
         fill="none"
@@ -153,8 +178,8 @@ onBeforeUnmount(clearPressTimer)
           type="button"
           class="delivery-text-card__edit"
           :data-test="'delivery-edit-' + item.nodeId"
-          :aria-label="'编辑 ' + item.title"
-          title="编辑文本"
+          :aria-label="'编辑' + (isAudio ? '音频' : '文本') + ' ' + item.title"
+          :title="isAudio ? '编辑音频' : '编辑文本'"
           @click.stop="emit('edit')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
@@ -163,8 +188,8 @@ onBeforeUnmount(clearPressTimer)
           type="button"
           class="delivery-text-card__plus"
           :data-test="'delivery-add-' + item.nodeId"
-          :aria-label="'添加文本节点到画布：' + item.title"
-          title="添加文本节点到当前画布"
+          :aria-label="'添加' + (isAudio ? '音频' : '文本') + '节点到画布：' + item.title"
+          :title="isAudio ? '添加音频节点到当前画布' : '添加文本节点到当前画布'"
           @click.stop="emit('addToCanvas')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>

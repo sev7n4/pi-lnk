@@ -38,11 +38,12 @@ import {
   CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
   CANVAS_NODE_CANCEL_KEY,
   isViewableNodeType,
+  MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_VIEWER_KEY,
 } from '@/composables/canvasNodeActions'
 import { deliveryCountLabel, hasRunningGeneration, turnDeliveryItems, type DeliveryItem } from '@/components/agent/deliverySummary'
 import { observeDeliveryCard } from '@/components/agent/deliveryMetrics'
-import AgentTextDeliveryCard from '@/components/agent/AgentTextDeliveryCard.vue'
+import AgentDeliveryLongCard from '@/components/agent/AgentDeliveryLongCard.vue'
 import ProposeTuneSheet from './ProposeTuneSheet.vue'
 import type { AgentTaskProgressState } from './agentTaskProgress'
 import { turnLiveStatus } from './activityLine'
@@ -315,15 +316,25 @@ function onDeliveryLocate(nodeId: string): void {
   observeDeliveryCard('locate', { nodeId })
 }
 
-/** 文本类产物走复刻截图的长条卡，媒体类保持既有 96px 磁贴。 */
-function isTextDeliveryItem(item: DeliveryItem): boolean {
-  return item.nodeType === 'text' && !item.digest
+/** 文本 / 音频类产物走复刻截图的长条卡，图片/视频/总览保持既有 96px 磁贴。 */
+function isLongCardDeliveryItem(item: DeliveryItem): boolean {
+  return (item.nodeType === 'text' && !item.digest) || item.nodeType === 'audio'
 }
 
-/** 文本产物「编辑」⇒ 复用既有文本阅读器，但直接进入就地编辑态（PC/移动同源）。 */
-function onDeliveryTextEdit(item: DeliveryItem): void {
+/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；音频 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）。 */
+const deliveryEditor = inject(MOBILE_NODE_OPEN_EDITOR_KEY, null)
+function onDeliveryLongCardEdit(item: DeliveryItem): void {
   const node = deliveryViewerNodeOf(item.nodeId)
-  if (node && deliveryViewer) {
+  if (!node) {
+    onDeliveryLocate(item.nodeId)
+    return
+  }
+  if (item.nodeType === 'audio') {
+    if (deliveryEditor) deliveryEditor(node)
+    else onDeliveryLocate(item.nodeId)
+    return
+  }
+  if (deliveryViewer) {
     deliveryViewer({ ...node, initialEdit: true })
     observeDeliveryCard('viewer_open', { nodeId: item.nodeId })
   } else {
@@ -331,16 +342,36 @@ function onDeliveryTextEdit(item: DeliveryItem): void {
   }
 }
 
-/** 文本产物「圆形＋号」⇒ 把该产物文本复制到当前画布的新文本节点。 */
+/** 长条卡「圆形＋号」：文本复制正文为新文本节点；音频复制产物 url/时长等为新音频节点。 */
 const createTextNodeFromDelivery = inject(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, null)
-function onDeliveryTextAdd(item: DeliveryItem): void {
+function onDeliveryLongCardAdd(item: DeliveryItem): void {
   const node = deliveryViewerNodeOf(item.nodeId)
   const data = node?.data
-  const content = typeof data?.content === 'string' ? data.content : ''
-  if (!createTextNodeFromDelivery || !content) return
+  if (!createTextNodeFromDelivery || !data) return
+  if (item.nodeType === 'audio') {
+    const url = String(data.url ?? '').trim() || deliveryThumbOf(item.nodeId)
+    if (!url) return
+    createTextNodeFromDelivery({
+      nodeType: 'audio',
+      media: {
+        url,
+        ...(typeof data.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+        ...(typeof data.prompt === 'string' ? { prompt: data.prompt } : {}),
+        ...(typeof data.audioModel === 'string' ? { audioModel: data.audioModel } : {}),
+        ...(typeof data.audioVoice === 'string' ? { audioVoice: data.audioVoice } : {}),
+        ...(typeof data.audioFormat === 'string' ? { audioFormat: data.audioFormat } : {}),
+        ...(typeof data.audioSpeed === 'number' ? { audioSpeed: data.audioSpeed } : {}),
+      },
+      title: item.title,
+      sourceNodeId: item.nodeId,
+    })
+    return
+  }
+  const content = typeof data.content === 'string' ? data.content : ''
+  if (!content) return
   createTextNodeFromDelivery({
     content,
-    format: typeof data?.format === 'string' ? data.format : undefined,
+    format: typeof data.format === 'string' ? data.format : undefined,
     title: item.title,
     sourceNodeId: item.nodeId,
   })
@@ -1088,23 +1119,23 @@ const rootClass = computed(() =>
         ><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <div v-if="deliveryExpanded" class="delivery-strip" data-test="delivery-strip">
-        <!-- 文本类产物：复刻截图的圆角长条卡（左类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
-        <AgentTextDeliveryCard
-          v-for="item in deliveryItems.filter(isTextDeliveryItem)"
+        <!-- 文本 / 音频类产物：复刻截图的圆角长条卡（左类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
+        <AgentDeliveryLongCard
+          v-for="item in deliveryItems.filter(isLongCardDeliveryItem)"
           :key="item.nodeId"
           :item="item"
           :node="deliveryViewerNodeOf(item.nodeId) ?? null"
           @open="onDeliveryTileOpen(item)"
           @locate="onDeliveryLocate(item.nodeId)"
-          @edit="onDeliveryTextEdit(item)"
-          @add-to-canvas="onDeliveryTextAdd(item)"
+          @edit="onDeliveryLongCardEdit(item)"
+          @add-to-canvas="onDeliveryLongCardAdd(item)"
         />
-        <!-- 媒体类产物：既有 96px 横滑磁贴零回归 -->
+        <!-- 图片/视频/总览产物：既有 96px 横滑磁贴零回归 -->
         <div
-          v-if="deliveryItems.some((item) => !isTextDeliveryItem(item))"
+          v-if="deliveryItems.some((item) => !isLongCardDeliveryItem(item))"
           class="delivery-media-strip"
         >
-        <div v-for="item in deliveryItems.filter((i) => !isTextDeliveryItem(i))" :key="item.nodeId" class="delivery-tile-wrap">
+        <div v-for="item in deliveryItems.filter((i) => !isLongCardDeliveryItem(i))" :key="item.nodeId" class="delivery-tile-wrap">
           <button
             type="button"
             class="delivery-tile"

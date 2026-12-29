@@ -3,14 +3,15 @@ import { mount } from '@vue/test-utils'
 import AgentTurnTimeline from './AgentTurnTimeline.vue'
 import {
   CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
+  MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_VIEWER_KEY,
 } from '@/composables/canvasNodeActions'
 import type { TimelinePart } from './turnTimeline'
 
 /**
- * SSE 文本类产物长条卡接线判据（2026-12-29）：
- * 单击 ⇒ 既有阅读器；定位 ⇒ 既有 focusNode；编辑 ⇒ 同阅读器 + initialEdit；
- * 圆形＋号 ⇒ 复制产物正文到当前画布的新文本节点。
+ * SSE 文本 / 音频类产物长条卡接线判据（2026-12-29）：
+ * 单击 ⇒ 既有阅读器；定位 ⇒ 既有 focusNode；编辑 ⇒ 文本同阅读器 + initialEdit / 音频既有编辑浮层；
+ * 圆形＋号 ⇒ 文本复制正文为新文本节点 / 音频复制产物 url 等为新音频节点。
  */
 const artifact = (over: Partial<Extract<TimelinePart, { kind: 'artifact' }>> = {}): TimelinePart => ({
   kind: 'artifact',
@@ -26,11 +27,14 @@ const canvasNode = (id: string, type: string, data: Record<string, unknown>) => 
 
 function mountTimeline(opts: {
   viewer?: ReturnType<typeof vi.fn>
+  editor?: ReturnType<typeof vi.fn>
   createTextNode?: ReturnType<typeof vi.fn>
   nodes?: unknown[]
+  withAudio?: boolean
 } = {}) {
   const provide: Record<symbol, unknown> = {}
   if (opts.viewer) provide[MOBILE_NODE_OPEN_VIEWER_KEY as symbol] = opts.viewer
+  if (opts.editor) provide[MOBILE_NODE_OPEN_EDITOR_KEY as symbol] = opts.editor
   if (opts.createTextNode) {
     provide[CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY as symbol] = opts.createTextNode
   }
@@ -38,10 +42,19 @@ function mountTimeline(opts: {
     props: {
       parts: [
         artifact({ nodeId: 't1', title: '分镜表 v1' }),
+        ...(opts.withAudio ? [artifact({ nodeId: 'a1', nodeType: 'audio', title: '旁白 · 第 1 场' })] : []),
         artifact({ nodeId: 'i1', nodeType: 'image', title: '主视觉', url: 'https://x/a.png' }),
       ],
       canvasNodes: (opts.nodes ?? [
         canvasNode('t1', 'text', { content: '镜头一：撞杯泼酒', format: 'plain' }),
+        ...(opts.withAudio
+          ? [canvasNode('a1', 'audio', {
+              url: '/api/uploads/x/voice.mp3',
+              durationMs: 65000,
+              prompt: '温柔旁白',
+              audioModel: 'seed-audio-1.0',
+            })]
+          : []),
         canvasNode('i1', 'image', { url: 'https://x/a.png' }),
       ]) as never,
     },
@@ -111,6 +124,84 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
       format: 'plain',
       title: '分镜表 v1',
       sourceNodeId: 't1',
+    })
+    w.unmount()
+  })
+})
+
+describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）', () => {
+  it('音频产物走长条卡，图片仍走 96px 磁贴，定位按钮在卡内', async () => {
+    const w = mountTimeline({ withAudio: true })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    expect(w.find('[data-test="delivery-tile-a1"]').classes()).toContain('delivery-text-card')
+    expect(w.find('[data-test="delivery-locate-a1"]').exists()).toBe(true)
+    expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-tile')
+    w.unmount()
+  })
+
+  it('单击音频卡 ⇒ 既有阅读器 inject 命中', async () => {
+    const viewer = vi.fn()
+    const w = mountTimeline({ viewer, withAudio: true })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await w.find('[data-test="delivery-tile-a1"]').trigger('click')
+    expect(viewer).toHaveBeenCalledWith({
+      id: 'a1',
+      type: 'audio',
+      data: {
+        url: '/api/uploads/x/voice.mp3',
+        durationMs: 65000,
+        prompt: '温柔旁白',
+        audioModel: 'seed-audio-1.0',
+      },
+    })
+    w.unmount()
+  })
+
+  it('音频定位按钮 ⇒ 既有 focusNode 行为不变', async () => {
+    const w = mountTimeline({ withAudio: true })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await w.find('[data-test="delivery-locate-a1"]').trigger('click')
+    expect(w.emitted('focusNode')).toEqual([['a1']])
+    w.unmount()
+  })
+
+  it('音频编辑按钮 ⇒ 既有节点编辑浮层 inject 命中（PC 选中 + 移动 sheet）', async () => {
+    const editor = vi.fn()
+    const viewer = vi.fn()
+    const w = mountTimeline({ editor, viewer, withAudio: true })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await w.find('[data-test="delivery-edit-a1"]').trigger('click')
+    expect(editor).toHaveBeenCalledTimes(1)
+    expect(editor).toHaveBeenCalledWith({
+      id: 'a1',
+      type: 'audio',
+      data: {
+        url: '/api/uploads/x/voice.mp3',
+        durationMs: 65000,
+        prompt: '温柔旁白',
+        audioModel: 'seed-audio-1.0',
+      },
+    })
+    expect(viewer).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('音频圆形＋号 ⇒ 复制产物 url/时长等字段为新音频节点', async () => {
+    const createTextNode = vi.fn()
+    const w = mountTimeline({ createTextNode, withAudio: true })
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await w.find('[data-test="delivery-add-a1"]').trigger('click')
+    expect(createTextNode).toHaveBeenCalledTimes(1)
+    expect(createTextNode).toHaveBeenCalledWith({
+      nodeType: 'audio',
+      media: {
+        url: '/api/uploads/x/voice.mp3',
+        durationMs: 65000,
+        prompt: '温柔旁白',
+        audioModel: 'seed-audio-1.0',
+      },
+      title: '旁白 · 第 1 场',
+      sourceNodeId: 'a1',
     })
     w.unmount()
   })
