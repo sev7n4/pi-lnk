@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Module } from '@nestjs/common'
 import { AssetsModule } from '../assets/assets.module'
 import { MediaModule } from '../media/media.module'
@@ -41,6 +42,8 @@ import { AutomationModule } from '../automation/automation.module'
 import { SkillsModule } from '../skills/skills.module'
 import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
 import { PinVersionProjectionService } from './pin-version-projection.service'
+import { CharacterCardController } from './character-card/character-card.controller'
+import { CharacterCardService } from './character-card/character-card.service'
 
 @Module({
   imports: [
@@ -58,7 +61,7 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
     // M1-3：用户技能发起方接线（SkillsModule 仅依赖 @Global PrismaModule，无环）。
     SkillsModule,
   ],
-  controllers: [AgentController, AgentCanvasToolsController, VideoTimelineController, VideoTimelineBrowserController, DeliveryMetricsController],
+  controllers: [AgentController, AgentCanvasToolsController, VideoTimelineController, VideoTimelineBrowserController, DeliveryMetricsController, CharacterCardController],
   providers: [
     AgentService,
     // P2：gate 表权威层 + 1min 过期扫描 handler（onModuleInit 注册到 AutomationScheduler）
@@ -66,6 +69,16 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
     // D2：子代理一等任务单据 + 1min 租约扫描 handler（onModuleInit 注册到 AutomationScheduler）
     SubagentTaskService,
     AgentCanvasToolsService,
+    // 角色卡领域服务（用户级资产库 + 不可变版本快照；P0 仅 CRUD，生成注入在 P1）
+    {
+      provide: CharacterCardService,
+      useFactory: (prisma: PrismaService) =>
+        new CharacterCardService({
+          prisma,
+          sha256Hex: (s: string) => createHash('sha256').update(s).digest('hex'),
+        }),
+      inject: [PrismaService],
+    },
     // A4b：交付执行事务（服务端以计划驱动）。独立于 AgentCanvasToolsService
     // （直接用 PrismaService + transactGovernedCanvasOps 读写画布）⇒ 不成环。
     DeliveryExecutionService,

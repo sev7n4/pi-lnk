@@ -2,7 +2,7 @@
 import { mkdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { NestClient, loadNestConfig } from "./nest-client.js";
-import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildVideoTimelineTools, buildWebTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
+import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildVideoTimelineTools, buildWebTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildCharacterCardTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
 import type { LnkpiTool } from "./types.js";
 import { buildTodoTools, isTodoToolEnabled } from "./todo.js";
 import { createNestAssetContractOracle, createNestCanvasOracle, createNestGenerationOracle } from "./acceptance.js";
@@ -135,6 +135,8 @@ export function resolveToolsWithClient(
 		...buildDeleteNodesTools(client),
 		...buildReadDocumentTools(),
 		...buildMemoryTools(client),
+		// 角色卡 P0：六个延迟 CRUD 工具（1 张四格三视图图 + 1 个音色；全在延迟集）
+		...buildCharacterCardTools(client),
 		...buildRemoveEdgesTools(client),
 		// present 批次（2026-10-03 spec §5.1）：只读 SVG 卡片渲染，无条件注册。
 		...buildRenderCanvasViewTools(client),
