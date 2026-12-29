@@ -3,7 +3,7 @@ import { CHAIN_STAGE_IDS, type ChainFormat, type ChainImpact, type ChainStageId 
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
-import { ChainConfirmError, ChainReentryEvidenceError, ChainStateEvidenceError, CreationChainService } from './creation-chain.service'
+import { ChainConfirmError, ChainReentryEvidenceError, ChainStateEvidenceError, CreationChainService, storyProjectGateError } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 
 /** POST impact/preview|confirm 仅允许从 S1..S6 回溯（S7 为终态，无下游）。 */
@@ -17,11 +17,6 @@ type ConfirmStageId = (typeof CONFIRM_STAGES)[number]
  *    也不接受空串（`?format=` 视为非法，避免调用方以为已显式指定）。
  */
 const CHAIN_FORMATS: readonly ChainFormat[] = ['drama_short', 'drama_long']
-
-/** S1 阶段 id（D16：S1 的完成判据 = Story 行就绪 ⇒ 建链即完成 ⇒ 链从 S2 开始推进）。 */
-const S1_STAGE_ID = 'S1' as const
-/** S1 的**后继**阶段 id（链从它开始推进）。 */
-const S1_NEXT_STAGE_ID = CHAIN_STAGE_IDS[CHAIN_STAGE_IDS.indexOf(S1_STAGE_ID) + 1] ?? S1_STAGE_ID
 
 /**
  * 解析建链请求的 `format` 参数。
@@ -37,17 +32,6 @@ function parseChainFormat(raw: unknown): ChainFormat {
 	throw new BadRequestException({
 		reason: 'invalid_chain_format',
 		message: `invalid_chain_format：format 必须是 ${CHAIN_FORMATS.join(' / ')}`,
-	})
-}
-
-/**
- * 剧情项目门的**唯一拒绝原因**（单一来源）：
- * 事务内建链门与 P2002 兜底门（事务外）必须口径完全一致 ⇒ 同一工厂函数产出。
- */
-function storyProjectGateError(): BadRequestException {
-	return new BadRequestException({
-		reason: 'session_not_story_project',
-		message: 'session_not_story_project：当前画布不属于任何剧情项目（Story），不得建立七步链路',
 	})
 }
 
@@ -99,86 +83,18 @@ export class CreationChainController {
 		})
 		if (!chain && createRequested) {
 			// ⚠️ P3-M1 复审 F1：`format` 闭集校验**只在建链路径上**执行。
-			//    读路径（无 create / 已有链）完全不看 `format` ⇒ 纯读请求带非法 format 不再 400。
-			//    门仍在 create 之前 ⇒ 非法 format ⇒ 400 + 零 `creationChain.create`。
 			const requestedFormat = parseChainFormat(format)
-			const plan = this.service.compilePlan(requestedFormat)
 			try {
-				chain = await this.prisma.$transaction(async (tx) => {
-					const existing = await tx.creationChain.findFirst({ where: { sessionId } })
-					if (existing) {
-						this.runner?.register(existing.id)
-						return existing
-					}
-					// ⭐ P3-M1 C1 入口硬分流（唯一防线）：建链入口 = 「session 归属某个 Story 项目」。
-					//    判据落在**事务内、create 之前** ⇒ 拒绝时事务回滚，零 CreationChain 行（并发也不漏行）。
-					//    判据是**结构性归属**，不是关键词猜测，也不让模型判断「这是不是剧情」。
-					// ⚠️ P3-M1 复审 F3：判据 = 「**本用户的** Story 归属本 session」（带 userId 过滤），
-					//    与 web 的 `GET /api/stories`（服务端同样带 userId 过滤）口径一致 ⇒ 判据同源。
-					const story = await tx.story.findFirst({ where: { sessionId, userId: req.user.sub } })
-					if (!story) {
-						throw storyProjectGateError()
-					}
-					// ⭐⭐ D16（S1 完成判据）：**S1 的产出就是 Story 行**（代码契约 SSOT：
-					//    `CHAIN_STAGE_OUTPUT_ANCHOR.S1 = 'story_row'` 且 `CHAIN_STAGE_INPUT_ANCHOR.S2 = ['story_row']`）
-					//    ⇒ **建链成功即把 S1 标 `done`**，链从 S2 开始推进。
-					//    依据：① 代码契约（见上）；② 建链门已保证「本用户的 Story 归属本 session」
-					//    ⇒ Story 行**必然存在**（就绪判据 = Story 行存在，不看 `Story.status`
-					//    —— 该列全仓无写入方 ⇒ 不可作判据）；③ 上位规格 §5.3「S1 软门**不进入**
-					//    `awaiting_user`，仅展示确认卡并继续推进」⇒ S1 不阻断推进。
-					// ⚠️ 锚点 id 取**计划契约**里的 S1 输出锚点（shared 常量口径）⇒ 禁硬编码字面量。
-					const s1Contract = plan.stages.find((s) => s.stageId === S1_STAGE_ID)
-					if (!s1Contract) throw new Error('chain_plan_missing_s1_contract')
-					// hash = Story 行的确定性摘要（`title` / `synopsis` / `episodeCount`）
-					// ⇒ 用既有 `computeArtifactHash`（⛔ 不新造 hash 算法）。
-					const s1ArtifactHash = this.service.computeArtifactHash(JSON.stringify({
-						title: story.title,
-						synopsis: story.synopsis ?? '',
-						episodeCount: story.episodeCount,
-					}))
-					const created = await tx.creationChain.create({
-						data: {
-							sessionId,
-							// P3-M1 C2：storyId 落库（消掉「CreationChain.storyId 从不写入」的空字段缺陷）。
-							storyId: story.id,
-							format: requestedFormat,
-							planJson: JSON.stringify(plan),
-							planDigest: chainPlanDigest(plan),
-							state: 'running',
-							// ⭐ D16：S1 随建链完成 ⇒ 链从 **S1 的后继**开始推进。
-							currentStage: S1_NEXT_STAGE_ID,
-						},
-					})
-					// ⚠️ 同事务 ⇒ S1 标记失败会连同建链一起回滚 ⇒ 零半成品链（无「有链但 S1 悬空」）。
-					await tx.creationChainStage.createMany({
-						data: CHAIN_STAGE_IDS.map((stageId) => (stageId === S1_STAGE_ID
-							? {
-								chainId: created.id,
-								stageId,
-								status: 'done',
-								artifactNodeId: s1Contract.outputAnchor,
-								artifactHash: s1ArtifactHash,
-								confirmed: true,
-								autoRerunCount: 0,
-								staleFromStage: null,
-								detail: null,
-							}
-							: { chainId: created.id, stageId, status: 'pending' })),
-					})
-					this.runner?.register(created.id)
-					return created
-				})
+				chain = await this.service.createForSession(sessionId, req.user.sub, requestedFormat)
 			} catch (err) {
 				// 并发建链撞 sessionId 唯一索引 ⇒ 幂等复用胜出者（Prisma P2002）
 				if (!this.isUniqueViolation(err)) throw err
 				chain = await this.prisma.creationChain.findFirst({ where: { sessionId } })
 				if (!chain) throw err
 				// ⭐ P3-M1 复审 F2：P2002 兜底分支**也必须过剧情项目门**（纵深防御）。
-				//    事务已回滚 ⇒ 校验必须在**事务外**做（this.prisma），口径与事务内建链门完全一致
-				//    （含 F3 的 userId 过滤）⇒ 查不到 ⇒ 400，且**不返回那条链**。
 				await this.assertStoryProjectOwner(sessionId, req.user.sub)
-				this.runner?.register(chain.id)
 			}
+			if (chain) this.runner?.register(chain.id)
 		}
 		if (!chain) return null
 		this.runner?.register(chain.id)

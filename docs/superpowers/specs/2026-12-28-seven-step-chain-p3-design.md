@@ -484,3 +484,18 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
      ② 发现路径发现「Story 已由写路径锁」⇒ 只**校验** hash 一致性，不重复投影；
      ③ 冻结唯一 producer 收敛到写路径，发现路径只核验。
    - ⇒ **净效果**：**S4 在生产上不可达 `done`** ⇒ S5 机检无法触达 ⇒ AC-9「S1→S5 走通」当前**不可能达成**。
+
+---
+
+### ⭐ 2026-12-29 21:11 用户裁决状态注（第 6 / 8 / 9 条已裁决落地，原文保留）
+
+用户已拍板「按建议推进」，第 6 / 8 / 9 条的最终修法与设计契约见
+[`2026-12-29-creation-chain-auto-create-liveness-freeze-design.md`](./2026-12-29-creation-chain-auto-create-liveness-freeze-design.md)
+与配套实施计划 [`2026-12-29-creation-chain-auto-create-liveness-freeze.md`](../plans/2026-12-29-creation-chain-auto-create-liveness-freeze.md)：
+
+| 条 | 裁决结论 |
+|---|---|
+| **6**（等待上界） | **废止 30 分钟墙钟**（`CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS`），改由 `AgentEvent` / `PendingInterruption` / `Session.updatedAt` 三份既有账本判活；停滞宽限 10 分钟（用户裁决，仅 agent 已收工且无活门时生效），停滞交回用户且产物到位可自愈 |
+| **8**（`needs_repair` 无救回路径） | `SELF_HEALING_DETAILS` 内的停滞/冻结原因允许重新判定并随产物到位自愈回 `running`；硬门交回与真失败仍保持终态护栏 |
+| **9**（S4 冻结投影冲突） | 采候选 ③ 的等价表述 **「单一写者 + 读事实」**：写路径仍是唯一冻结 producer；链只核验 `Story.lockedVersion` 与 `contentHash` 一致，区分 `script_not_frozen` / `script_modified_after_freeze` |
+| **附带（C1 重审）** | **撤掉画布起步链路 UI**（格式下拉 + 启动按钮），链改由 skill 参数卡的 `format` 结构化回答自动建立；进度条是否挪出画布**单独裁决** |

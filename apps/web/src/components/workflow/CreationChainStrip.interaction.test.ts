@@ -6,7 +6,7 @@
  * - 7 个阶段真实渲染；
  * - 点击「回溯影响面」只触发 previewImpact（零写库），不触发 confirmImpact；
  * - 只有显式点击「确认执行回溯」才触发 confirmImpact；
- * - 无链时默认只读 GET，不建链；显式点击「启动剧情七步链路」才传 { create: true }。
+ * - 无链时整条 strip 不渲染、只读 GET、零建链入口（2026-12-29 裁决：撤起步 UI，由参数卡 format 自动建链）。
  */
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -169,37 +169,21 @@ describe('CreationChainStrip · 真实 DOM 渲染与交互', () => {
     expect(wrapper.find('[data-testid="creation-chain-impact-preview"]').exists()).toBe(false)
   })
 
-  it('无链时默认只读 GET 返回 null，零建链；显式点击「启动剧情七步链路」才传 create=true（Important 3）', async () => {
-    // P3-M1：启动入口只给「归属剧情项目（Story）」的画布 ⇒ 项目列表必须含当前 session 的 Story。
-    // 第一次链路 GET 返回 null（无链），第二次（点击启动）返回已建好的链。
-    // ⚠️ P3-M1 复审 F3-2：web 走**过滤查询** `GET /api/stories?sessionId=`（不再全量拉取）。
-    let chainCalls = 0
-    apiGet.mockImplementation((url: string) => {
-      if (url === '/stories?sessionId=session-1') {
-        return Promise.resolve({
-          data: {
-            code: 0,
-            message: 'ok',
-            data: [{ id: 'story-1', title: '某剧', synopsis: '', sessionId: 'session-1', status: 'draft', episodeCount: 1, createdAt: '', updatedAt: '' }],
-          },
-        })
-      }
-      chainCalls += 1
-      return Promise.resolve({ data: chainCalls === 1 ? null : CHAIN })
-    })
+  it('无链时整条 strip 不渲染、只读 GET 返回 null、零 create=true 与零起步入口（2026-12-29 裁决）', async () => {
+    apiGet.mockResolvedValue({ data: null })
     const wrapper = mountStrip()
     await flushPromises()
+    // 只看一次只读 GET；绝不带 create=true，绝不查 stories 列表
+    expect(apiGet).toHaveBeenCalledTimes(1)
     expect(apiGet).toHaveBeenCalledWith('/creation-chains/session-1')
-    expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(true)
-    // 只读查询 + 项目归属判定，全程零建链请求
-    // ⚠️ P3-M1 复审 F5：断言必须**咬得住** —— 不能只比对某个精确 URL（实现完全不发 format 也过），
-    //    而是断言「所有 GET 调用都不含 create=true」⇒ 任何形式的建链请求都会被抓住。
-    const urlsBeforeStart = apiGet.mock.calls.map((c) => c[0] as string)
-    expect(urlsBeforeStart.some((u) => u.includes('create=true')), '点击启动前绝不可发建链请求').toBe(false)
-    await wrapper.find('[data-testid="creation-chain-start"]').trigger('click')
-    await flushPromises()
-    expect(apiGet).toHaveBeenLastCalledWith('/creation-chains/session-1?create=true&format=drama_short')
-    expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(7)
+    // 断言必须**咬得住**：任何形式的建链请求与起步控件都会被抓住
+    const urls = apiGet.mock.calls.map((c) => c[0] as string)
+    expect(urls.some((u) => u.includes('create=')), '画布绝不可发建链请求').toBe(false)
+    expect(urls.some((u) => u.includes('/stories')), '画布不得为判定入口而查剧情项目列表').toBe(false)
+    expect(wrapper.find('[data-testid="creation-chain-strip"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="creation-chain-start"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="creation-chain-format"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="creation-chain-step"]')).toHaveLength(0)
   })
 
   it('awaiting_user 且当前 S4/S7 时展示硬门确认提示并可触发 confirmStage', async () => {

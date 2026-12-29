@@ -12,7 +12,7 @@ import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { CreationChainService } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 import { CreationChainController } from './creation-chain.controller'
-import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
+import { computeScriptFreezeHash, ScriptFreezeProjectionService } from './script-freeze-projection.service'
 
 const OUTPUT_ANCHOR: Record<ChainStageId, ChainPlan['stages'][number]['outputAnchor']> = {
 	S1: 'story_row',
@@ -358,7 +358,7 @@ describe('CreationChainService (S1-S4)', () => {
 
 	it('tick：S4 冻结批准后经合规通道写正文并投影 Story 指纹（AC-3 / 治理白名单）', async () => {
 		const s = makeState({ stageStatus: doneThrough('S4') })
-		s.story = { contentHash: null, lockedVersion: null }
+		s.story = { contentHash: computeScriptFreezeHash('EP01 剧本正文（已冻结）'), lockedVersion: 1 }
 		s.gate = {
 			status: 'answered',
 			questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
@@ -366,6 +366,7 @@ describe('CreationChainService (S1-S4)', () => {
 		}
 		const { prisma } = makeFakePrisma(s)
 		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const spy = vi.spyOn(projection, 'projectOnTextWrite')
 		const svc = new CreationChainService(prisma as never, {}, projection)
 		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-script', content: 'EP01 剧本正文（已冻结）' })
 		const decision = await svc.tick('chain-1')
@@ -374,7 +375,9 @@ describe('CreationChainService (S1-S4)', () => {
 		expect(s.canvas.nodes.some((n) => n.id === 'node-script' && n.data.content === 'EP01 剧本正文（已冻结）')).toBe(true)
 		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
 		expect(s.stages.find((x) => x.stageId === 'S4')?.artifactHash).toBe(svc.computeArtifactHash('EP01 剧本正文（已冻结）'))
-		expect(s.story?.contentHash).toBe(svc.computeArtifactHash('EP01 剧本正文（已冻结）'))
+		expect(spy).not.toHaveBeenCalled()
+		// ⭐ 单一写者：链只核验已冻结事实，绝不重复投影
+		expect(s.story?.contentHash).toBe(computeScriptFreezeHash('EP01 剧本正文（已冻结）'))
 	})
 
 	it('tick：autoRerun 事务级递增 autoRerunCount，达上界转 needs_repair 且零后续写入（AC-12 / 计数裁决）', async () => {
@@ -476,27 +479,32 @@ describe('CreationChainService (S1-S4)', () => {
 })
 
 describe('CreationChainService fix round 1（冻结投影 / S3 写前守卫 / 真实节点 hash / 链隔离）', () => {
-	it('S4 projectOnTextWrite 返回 false ⇒ 抛错回滚并 needs_repair，S4 不标 done 且 Story.contentHash 为 null（Finding 1）', async () => {
-		const s = makeState({ stageStatus: doneThrough('S4') })
-		s.story = { contentHash: null, lockedVersion: null }
-		s.gate = {
-			status: 'answered',
-			questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
-			answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
-		}
-		const { prisma, tx } = makeFakePrisma(s)
-		const projection = new ScriptFreezeProjectionService(prisma as never)
-		const spy = vi.spyOn(projection, 'projectOnTextWrite').mockResolvedValue(false)
-		const svc = new CreationChainService(prisma as never, {}, projection)
-		svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-script', content: 'EP01 剧本正文' })
+	it('S4 冻结事实核验失败（未冻结 / 锚点被改）⇒ 精确 reason 回滚 needs_repair，且零重复投影（Finding 1）', async () => {
+		for (const [story, reason] of [
+			[{ contentHash: null, lockedVersion: null }, 'script_not_frozen'],
+			[{ contentHash: computeScriptFreezeHash('被改过的正文'), lockedVersion: 1 }, 'script_modified_after_freeze'],
+		] as const) {
+			const s = makeState({ stageStatus: doneThrough('S4') })
+			s.story = { ...story }
+			s.gate = {
+				status: 'answered',
+				questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+				answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+			}
+			const { prisma, tx } = makeFakePrisma(s)
+			const projection = new ScriptFreezeProjectionService(prisma as never)
+			const spy = vi.spyOn(projection, 'projectOnTextWrite')
+			const svc = new CreationChainService(prisma as never, {}, projection)
+			svc.setStageDirective('chain-1', 'S4', { nodeId: 'node-script', content: 'EP01 剧本正文' })
 
-		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_freeze_projection_failed' })
-		expect(spy).toHaveBeenCalledTimes(1)
-		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
-		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_freeze_projection_failed')
-		expect(s.chain.state).toBe('needs_repair')
-		expect(s.story.contentHash).toBeNull()
+			const decision = await svc.tick('chain-1')
+			expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason })
+			expect(spy).not.toHaveBeenCalled()
+			expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
+			expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+			expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe(reason)
+			expect(s.chain.state).toBe('needs_repair')
+		}
 	})
 
 	it('S3 与 S2 同 nodeId ⇒ 写前 fail-closed，零画布写且 S2 正文不被覆盖（Finding 2）', async () => {
@@ -688,7 +696,7 @@ describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_u
 	it('GET → preview → confirm impact → S4 stale → confirm（带冻结批准）→ 连续 tick 穿过 S4；S7 零 run_* 且 autoRerunCount ≤ 3', async () => {
 		const runSpy = vi.fn()
 		const s = makeState({ stageStatus: doneThrough('S7') })
-		s.story = { contentHash: null, lockedVersion: null }
+		s.story = { contentHash: computeScriptFreezeHash('EP01 剧本定稿（重冻结）'), lockedVersion: 1 }
 		// P1/P2 接线后的真实夹具：资产节点 + 合法镜头表 + 确定性 DeliveryPlan + 降级说明单
 		const table = [
 			'| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |',
@@ -788,7 +796,7 @@ describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_u
 describe('Important 6：S3 两集梗概 → 两独立 text 节点，S4 消费全集，影响面含两节点', () => {
 	it('S3 nodes 落两独立节点且 artifactNodeIds 存全集，S4 逐集消费，S2 回溯影响面含两节点', async () => {
 		const s = makeState({ stageStatus: doneThrough('S7') })
-		s.story = { contentHash: null, lockedVersion: null }
+		s.story = { contentHash: computeScriptFreezeHash('消费 ep1-synopsis 的完整剧本'), lockedVersion: 1 }
 		s.gate = {
 			status: 'answered',
 			questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),

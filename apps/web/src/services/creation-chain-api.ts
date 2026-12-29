@@ -28,6 +28,8 @@ export interface CreationChainStageView {
   artifactHash?: string
   autoRerunCount: number
   confirmed?: boolean
+  /** 停滞/失败精确原因（取自既有 `CreationChainStage.detail`，零迁移）；供侧栏/进度条展示可执行提示。 */
+  detail?: string
 }
 
 export interface CreationChainFactsView {

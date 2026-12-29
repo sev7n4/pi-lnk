@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common'
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common'
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import {
@@ -35,7 +35,43 @@ import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
 import { DeliveryExecutionService } from './delivery-execution.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
-import { isScriptFreezeApproved, ScriptFreezeProjectionService } from './script-freeze-projection.service'
+import { isScriptFreezeApproved, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
+
+/** S1 阶段 id（D16：S1 的完成判据 = Story 行就绪 ⇒ 建链即完成 ⇒ 链从 S2 开始推进）。 */
+const S1_STAGE_ID = 'S1' as const
+/** S1 的后继阶段 id（链从它开始推进）。 */
+const S1_NEXT_STAGE_ID = CHAIN_STAGE_IDS[CHAIN_STAGE_IDS.indexOf(S1_STAGE_ID) + 1] ?? S1_STAGE_ID
+
+/**
+ * 剧情项目门的**唯一拒绝原因**（单一来源）：控制器与自动建链共用。
+ */
+export function storyProjectGateError(): BadRequestException {
+	return new BadRequestException({
+		reason: 'session_not_story_project',
+		message: 'session_not_story_project：当前画布不属于任何剧情项目（Story），不得建立七步链路',
+	})
+}
+
+/**
+ * ⭐ 2026-12-29 用户裁决：**停滞宽限窗口**（10 分钟，禁造数）。
+ * 仅在「agent 已收工 + 无活门 + 画布/事件账本均无变化」时才判停滞；
+ * 废止原 30 分钟墙钟上界（spec `2026-12-29-creation-chain-auto-create-liveness-freeze-design.md` §4.2）。
+ */
+export const CHAIN_STALL_GRACE_MS = 10 * 60 * 1000
+
+/** 链行形状（与 Prisma `CreationChain` 模型逐字段对齐，供控制器零额外读回消费）。 */
+export interface CreationChainRow {
+	id: string
+	storyId: string | null
+	sessionId: string
+	format: string
+	planJson: string
+	planDigest: string
+	state: string
+	currentStage: string
+	createdAt: Date
+	updatedAt: Date
+}
 
 /** 付费执行器注入口：编排层绝不直接调用 run_*，仅 S7 经硬门②确认后的 dispatch 可透传。 */
 export interface ChainPaidActions {
@@ -150,10 +186,10 @@ class ChainCanvasWriteError extends Error {
 	}
 }
 
-/** S4 冻结投影失败（唯一 producer 未落 Story.contentHash）⇒ 事务回滚并 needs_repair。 */
+/** S4 冻结事实核验失败（唯一 producer 未落 Story.contentHash 或锚点被改）⇒ 事务回滚并 needs_repair。 */
 class ChainFreezeProjectionError extends Error {
-	constructor() {
-		super('script_freeze_projection_failed')
+	constructor(readonly reason: string = 'script_freeze_projection_failed') {
+		super(reason)
 	}
 }
 
@@ -168,7 +204,8 @@ class ChainDirectiveError extends Error {
  * 七步链服务端 IO 层（spec §5.1 分层不变量）：
  * - 判定全下沉 shared（`validateChainPlan` / `chainImpact` / `decideChainStep`），本服务只做事实组装与合规 op 转换；
  * - 画布正文写入唯一通道 `transactGovernedCanvasOps`（事务 + op 语义 + stagedActions 守卫）；
- * - S4 冻结唯一 producer 仍是 `ScriptFreezeProjectionService.isScriptFreezeApproved` / `projectOnTextWrite`；
+ * - S4 冻结唯一 producer 仍是写定稿路径的 `ScriptFreezeProjectionService.projectOnTextWrite`；
+ *   链侧只读核验 `verifyScriptFreeze`（2026-12-29 裁决，禁重复投影）；
  * - `autoRerunCount` 仅在实际派发 `autoRerun` 的事务内递增（`applyImpact` 只标 stale），保证 ≤3 次实际执行。
  */
 @Injectable()
@@ -179,6 +216,7 @@ export class CreationChainService {
 	constructor(
 		@Inject(PrismaService) private readonly prisma: PrismaService,
 		@Optional() private readonly paid: ChainPaidActions = {},
+		/** 保留构造位以兼容既有 DI 与测试位置参数；链侧已不再调用它（冻结唯一 producer 在写路径）。 */
 		@Optional() private readonly scriptFreezeProjection?: ScriptFreezeProjectionService,
 		/** S7 复用既有 4 步交付执行器（spec §5.2 / AC-6）；可选注入，测试替身可独立构造。 */
 		@Optional() private readonly deliveryRunner?: DeliveryRunnerService,
@@ -218,6 +256,97 @@ export class CreationChainService {
 		return createHash('sha256').update(content.trim(), 'utf8').digest('hex').slice(0, 12)
 	}
 
+	/**
+	 * ⭐ 2026-12-29 裁决：**建链单一 producer**（控制器 `?create=true` 与自动建链都走这里）。
+	 * 事务内过「本用户的 Story 归属本 session」结构性门 ⇒ 零关键词猜测、零迁移；
+	 * 同事务创建链 + 7 阶段行 + S1 直接标 `done`（currentStage=S2）。
+	 * @returns 新建或已存在的链；`null` 表示不存在且无 Story（由调用方决定抛 400 还是静默）
+	 */
+	async createForSession(sessionId: string, userId: string, format: ChainFormat): Promise<CreationChainRow | null> {
+		const existing = await this.prisma.creationChain?.findFirst?.({ where: { sessionId } })
+		if (existing) return existing
+		const plan = this.compilePlan(format)
+		return this.prisma.$transaction(async (tx) => {
+			const again = await tx.creationChain.findFirst({ where: { sessionId } })
+			if (again) return again
+			const story = await tx.story.findFirst({ where: { sessionId, userId } })
+			if (!story) throw storyProjectGateError()
+			const s1Contract = plan.stages.find((s) => s.stageId === S1_STAGE_ID)
+			if (!s1Contract) throw new Error('chain_plan_missing_s1_contract')
+			const s1ArtifactHash = this.computeArtifactHash(JSON.stringify({
+				title: story.title,
+				synopsis: story.synopsis ?? '',
+				episodeCount: story.episodeCount,
+			}))
+			const created = await tx.creationChain.create({
+				data: {
+					sessionId,
+					storyId: story.id,
+					format,
+					planJson: JSON.stringify(plan),
+					planDigest: chainPlanDigest(plan),
+					state: 'running',
+					currentStage: S1_NEXT_STAGE_ID,
+				},
+			})
+			await tx.creationChainStage.createMany({
+				data: CHAIN_STAGE_IDS.map((stageId) => (stageId === S1_STAGE_ID
+					? {
+						chainId: created.id,
+						stageId,
+						status: 'done',
+						artifactNodeId: s1Contract.outputAnchor,
+						artifactHash: s1ArtifactHash,
+						confirmed: true,
+						autoRerunCount: 0,
+						staleFromStage: null,
+						detail: null,
+					}
+					: { chainId: created.id, stageId, status: 'pending' })),
+			})
+			return created
+		})
+	}
+
+	/**
+	 * ⭐ 2026-12-29 裁决：**自动建链唯一触发点 = skill 参数卡的 `format` 结构化回答**。
+	 * 判据是 `PendingInterruption.questionsJson` 存在 `id='format'` 且 `answerJson['format']` 非空数组
+	 * ⇒ 零用户提示词关键词猜测、零模型判断「这是不是剧情」。
+	 * 非短剧画布/未回答参数卡 ⇒ 静默返回 null（AC-9「不静默建链」保持）。
+	 * `format` 沿用 `parseChainFormat` 缺省 `drama_short`（不自造「短剧/漫剧/短片」臆测映射）。
+	 * 新建链由 `CreationChainRunner.recover()`（≤60s）自动纳入活跃集合，零循环依赖。
+	 */
+	async autoCreateFromParameterAnswer(
+		sessionId: string,
+		userId: string,
+		threadId?: string,
+	): Promise<CreationChainRow | null> {
+		const existing = await this.prisma.creationChain?.findFirst?.({ where: { sessionId } })
+		if (existing) return existing
+		const gate = await this.prisma.pendingInterruption?.findFirst?.({
+			where: { threadId: threadId?.trim() || sessionId, status: 'answered' },
+			orderBy: { createdAt: 'desc' },
+		})
+		if (!gate) return null
+		let questions: unknown
+		let answers: unknown
+		try {
+			questions = JSON.parse(gate.questionsJson ?? '[]')
+			answers = JSON.parse(gate.answerJson ?? '{}')
+		} catch {
+			return null
+		}
+		const hasFormatQuestion = Array.isArray(questions) && questions.some((q) =>
+			q !== null && typeof q === 'object' && (q as { id?: unknown }).id === 'format')
+		const formatAnswer = answers && typeof answers === 'object'
+			? (answers as Record<string, unknown>)['format']
+			: undefined
+		if (!hasFormatQuestion || !Array.isArray(formatAnswer) || formatAnswer.length === 0) return null
+		const story = await this.prisma.story?.findFirst?.({ where: { sessionId, userId } })
+		if (!story) return null
+		return this.createForSession(sessionId, userId, 'drama_short')
+	}
+
 	async readFacts(chainId: string, plan: ChainPlan, digest: string): Promise<ChainExecutionFacts> {
 		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
 		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
@@ -232,6 +361,7 @@ export class CreationChainService {
 				artifactHash: r?.artifactHash ?? undefined,
 				autoRerunCount: r?.autoRerunCount ?? 0,
 				confirmed: r?.confirmed ?? r?.status === 'done',
+				detail: r?.detail ?? undefined,
 			}
 		})
 		const gate = await this.prisma.pendingInterruption?.findFirst?.({
@@ -254,12 +384,6 @@ export class CreationChainService {
 			storyContentHash: story?.contentHash ?? undefined,
 			storyLockedVersion: story?.lockedVersion ?? undefined,
 			pendingScriptFreezeApproved,
-			// ⭐ 等待超时的**计时基准**（D15 补充裁决）：**链级** `CreationChain.updatedAt`
-			//    （≈ 当前阶段进入等待的时刻；等待态零状态改动 ⇒ 等待期间该值不变 ⇒ 计时稳定）。
-			//    ⚠️ **零新字段 / 零迁移**（既有列）；⛔ **不得**改用 stage 级 `updatedAt`
-			//    （S3 完成后 S4 那一行仍是建链时刻 ⇒ 会误判超时）。
-			//    ⚠️ **复用上方已查到的 `chain` 行** ⇒ 不额外查库。
-			chainUpdatedAtMs: toEpochMs(chain?.updatedAt),
 		}
 	}
 
@@ -369,7 +493,7 @@ export class CreationChainService {
 	}
 
 	/** 单次推进：唯一判定入口 `decideChainStep`，处理全部 7 种决策。 */
-	async tick(chainId: string): Promise<ReturnType<typeof decideChainStep>> {
+	async tick(chainId: string, opts?: { nowMs?: number }): Promise<ReturnType<typeof decideChainStep>> {
 		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
 		if (!chain) return { kind: 'noop' }
 		let v: ReturnType<typeof validateChainPlan>
@@ -381,9 +505,7 @@ export class CreationChainService {
 		if (!v.ok) return this.markRepair(chainId, 'S1', 'invalid_plan')
 
 		const facts = await this.readFacts(chainId, v.plan, chain.planDigest)
-		// ⚠️ **时钟只在服务端边界取**（`Date.now()`）⇒ shared 判定保持**纯函数**（可测）。
-		//    `opts.nowMs` 缺省时 shared 侧**不判超时** ⇒ 向后兼容（既有调用点无需改）。
-		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan), { nowMs: Date.now() })
+		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan))
 		switch (decision.kind) {
 			case 'noop':
 				return decision
@@ -400,7 +522,7 @@ export class CreationChainService {
 				return decision
 			case 'dispatch':
 			case 'autoRerun':
-				return this.executeDirective(chainId, chain.sessionId, v.plan, facts, decision)
+				return this.executeDirective(chainId, chain.sessionId, v.plan, facts, decision, opts?.nowMs)
 		}
 	}
 
@@ -410,6 +532,7 @@ export class CreationChainService {
 		plan: ChainPlan,
 		facts: ChainExecutionFacts,
 		decision: Extract<ReturnType<typeof decideChainStep>, { kind: 'dispatch' | 'autoRerun' }>,
+		nowMs?: number,
 	): Promise<ReturnType<typeof decideChainStep>> {
 		const stageId = decision.stageId
 		const directive = this.stageDirectives.get(chainId)?.[stageId]
@@ -430,7 +553,7 @@ export class CreationChainService {
 			if (directive) {
 				return this.markRepair(chainId, stageId, 'missing_stage_directive')
 			}
-			return this.executeDiscoveredStage(chainId, sessionId, plan, facts, decision)
+			return this.executeDiscoveredStage(chainId, sessionId, plan, facts, decision, nowMs)
 		}
 		// S4 冻结唯一 producer 守卫：未冻结不得写定稿正文（AC-3 / AC-11）。
 		if (stageId === plan.gates.hardFreeze) {
@@ -599,11 +722,10 @@ export class CreationChainService {
 				})
 				const nodeIds = contents.map((c) => c.nodeId)
 				if (stageId === plan.gates.hardFreeze) {
-					if (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()
-					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, outcome.canvas, nodeIds)
-					// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，
-					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
-					if (!frozen) throw new ChainFreezeProjectionError()
+					// ⭐ 2026-12-29 裁决：写定稿路径是唯一冻结 producer；链只读核验事实，绝不重复投影。
+					const story = await tx.story.findFirst({ where: { sessionId } })
+					const failure = verifyScriptFreeze(story, contents.map((c) => c.content))
+					if (failure) throw new ChainFreezeProjectionError(failure)
 				}
 				let artifactHash: string
 				if (compiledPlan) {
@@ -658,7 +780,7 @@ export class CreationChainService {
 			})
 		} catch (err) {
 			const reason = err instanceof ChainCanvasWriteError ? `canvas_${err.outcome}`
-				: err instanceof ChainFreezeProjectionError ? 'script_freeze_projection_failed'
+				: err instanceof ChainFreezeProjectionError ? err.reason
 				: err instanceof ChainDirectiveError ? err.reason
 				: 'stage_execution_failed'
 			return this.markRepair(chainId, stageId, reason)
@@ -743,6 +865,7 @@ export class CreationChainService {
 		plan: ChainPlan,
 		facts: ChainExecutionFacts,
 		decision: Extract<ReturnType<typeof decideChainStep>, { kind: 'dispatch' | 'autoRerun' }>,
+		nowMs?: number,
 	): Promise<ReturnType<typeof decideChainStep>> {
 		const stageId = decision.stageId
 		// ① 硬门优先（S4 冻结）：冻结未批准 ⇒ 绝不把 S4 标 done（发现路径不得绕过冻结校验）。
@@ -783,20 +906,20 @@ export class CreationChainService {
 			return this.markRepair(chainId, stageId, 'missing_storyboard_anchor')
 		}
 		if (!discovery.found.length) {
-			// ⭐⭐ D15（等待语义）：产物**尚未沉淀** ⇒ **等待**（**不判死**）。
-			// ⚠️ **与上位规格 §5.3 图 2 的逐字差异（如实登记，勿假装一致）**：
-			//    上位规格图 2 的「G 否 → C」中 `C` = `needs_repair 交回`
-			//    （原文：`B -->|否| C["needs_repair 交回"]`、`G -->|否| C`）
-			//    ⇒ 上位规格在「**服务端派发阶段执行器**」的模型下，把「产物未沉淀」判为 needs_repair。
-			//    本包取的是「**画布发现**」模型（服务端**没有**派发执行器这一步）⇒
-			//    「产物未沉淀」的真实含义是「**用户尚未产出**」⇒ 判死会让链在用户产出产物**之前**
-			//    就落终态（`needs_repair` 不自动重试 ⇒ 用户产出后链也不会自己恢复）⇒ 生产上
-			//    「画布发现路径」几乎永远用不上 ⇒ 故改为**等待**。
-			//    ⚠️ 这是**对上位规格 §5.3 图 2 的有意偏离**（架构模型不同），**待用户裁决**
-			//    （登记在 P3 规格 D15 与 §7 待裁决项）；未裁决前本分支不合并到 master。
-			// 等待态 = **零状态改动**：`state` 仍 `running`、阶段仍 `pending`、`currentStage` 不变
-			//    ⇒ 返回 `{ kind: 'noop' }`（`tick()` 的 `case 'noop'` 直接返回）⇒ 下一 tick 再试。
-			// ⛔ 仅限**可发现阶段**（S2 / S3 / S4 / S5）：S1 / S6 / S7 已按 `not_discoverable` 分流。
+			// ⭐ 2026-12-29 裁决：判据打在「发现不到产物」这条真实路径上，用**活性事实**判活，
+			//    废止原 30 分钟墙钟判死。活门在场 / 最近有活动 ⇒ 等待（零状态改动）；
+			//    agent 已收工且 10 分钟无变化 ⇒ **交回用户**（awaiting_user + stage_artifact_stalled，非判死）。
+			//    ⇒ 产物随后到位时，shared 自愈准入允许重新判定并自动标 done（见 SELF_HEALING_DETAILS）。
+			const liveness = await this.readLiveness(sessionId, nowMs ?? Date.now())
+			if (liveness.stalled) {
+				const stageFact = facts.stages.find((x) => x.stageId === stageId)
+				if (facts.state === 'awaiting_user' && stageFact?.detail === 'stage_artifact_stalled') {
+					return { kind: 'noop' } // 已是停滞交回态 ⇒ 零写库、不刷 updatedAt
+				}
+				await this.updateChainState(chainId, 'awaiting_user', stageId)
+				await this.updateStageDetail(chainId, stageId, 'stage_artifact_stalled')
+				return { kind: 'handoff', stageId, reason: 'stage_artifact_stalled' }
+			}
 			return { kind: 'noop' }
 		}
 		// ④ 集数核验（S3 / S4）：SSOT = `Story.episodeCount`（既有列，零迁移）。
@@ -823,18 +946,15 @@ export class CreationChainService {
 			await this.runInTransaction(async (tx) => {
 				const contents = discovery.found.map((f) => ({ nodeId: f.nodeId, content: f.content }))
 				const nodeIds = contents.map((c) => c.nodeId)
-				// ⭐ F-1：S4 冻结投影（**与写路径逐字一致**：同位置、同判定、同错误类型）。
-				//    写路径既定不变量：「S4 标 done ⇒ Story.contentHash 非 null」。
-				//    发现路径此前**不投影** ⇒ 链说「已冻结」而 Story 实际未锁 ⇒ 硬门语义失效；
-				//    且 `projectOnTextWrite` 内部 `if (story.lockedVersion !== null) return false`
-				//    ⇒ 只投影一次 ⇒ 不投影会把冻结时点漂移到「用户事后改稿时」。
-				//    ⚠️ 顺序：投影与阶段事实 upsert **同一事务** ⇒ 投影失败 ⇒ 一起回滚 ⇒ 零半成品。
+				// ⭐ 2026-12-29 裁决：S4 冻结**单一写者 + 读事实**。
+				//    写定稿路径（`agent-canvas-tools.service.ts`）是唯一冻结 producer；
+				//    发现路径**只读核验** `Story.lockedVersion` + `contentHash` 是否与当前发现的定稿正文一致，
+				//    ⛔ 绝不调用 `projectOnTextWrite` 强制再投影（已锁必返 false ⇒ 必然误判死）。
+				//    ⇒ 天然幂等，且顺带获得「冻结后被篡改」检测（script_modified_after_freeze）。
 				if (stageId === plan.gates.hardFreeze) {
-					if (!this.scriptFreezeProjection) throw new ChainFreezeProjectionError()
-					const frozen = await this.scriptFreezeProjection.projectOnTextWrite(tx, sessionId, canvas, nodeIds)
-					// projectOnTextWrite 吞错返 false：false 即抛错回滚事务并 needs_repair，
-					// 绝不允许 S4 标 done 而 Story.contentHash 仍为 null。
-					if (!frozen) throw new ChainFreezeProjectionError()
+					const story = await tx.story.findFirst({ where: { sessionId } })
+					const failure = verifyScriptFreeze(story, contents.map((c) => c.content))
+					if (failure) throw new ChainFreezeProjectionError(failure)
 				}
 				// ⭐ hash 口径与既有 directive 路径**逐字一致**（多节点按 nodeId 排序做确定性摘要）
 				//    ⇒ 否则 S3 / S4 多节点阶段的 hash 与写路径不一致 ⇒ `anchorViolation` 误判。
@@ -881,7 +1001,7 @@ export class CreationChainService {
 		} catch (err) {
 			// ⭐ F-2：冻结投影失败必须映射到**自己的 reason**（与写路径逐字一致），
 			//    否则会被报成 `stage_execution_failed` ⇒ reason 语义错 ⇒ 上层/用户拿到错误的可执行原因。
-			const reason = err instanceof ChainFreezeProjectionError ? 'script_freeze_projection_failed'
+			const reason = err instanceof ChainFreezeProjectionError ? err.reason
 				: err instanceof ChainDirectiveError ? err.reason
 				: 'stage_execution_failed'
 			return this.markRepair(chainId, stageId, reason)
@@ -917,6 +1037,52 @@ export class CreationChainService {
 		if (outcome.outcome === 'skipped_no_ops' && snapshot) return { outcome: 'ok', canvas: snapshot }
 		if (outcome.outcome === 'skipped_staged') return { outcome: 'staged' }
 		return { outcome: 'missing_session' }
+	}
+
+	/**
+	 * ⭐ 活性判活（2026-12-29 裁决，spec §4.2）：从**既有三份账本**推导 agent 是否还可能产出，
+	 * 零新字段 / 零迁移 / 零新增心跳机制。
+	 * - `PendingInterruption`（`status='pending'` 且 `expiresAt > now`）= 活门（agent 在等用户）⇒ 不判停滞；
+	 * - `AgentEvent`（最新 `ts`/`createdAt`）= agent 最后一次产出活动；
+	 * - `Session.updatedAt` = 画布最后一次写入；
+	 * - 过期门的 `updatedAt` = 用户收到「问题过期」的时刻（停滞宽限从此处起算）。
+	 * 仅当 `!liveGate && now - max(上述活动) > CHAIN_STALL_GRACE_MS` 才判停滞。
+	 */
+	private async readLiveness(sessionId: string, nowMs: number): Promise<{
+		liveGate: boolean
+		lastActivityAtMs: number | undefined
+		stalled: boolean
+	}> {
+		const [pendingGate, lastEvent, session] = await Promise.all([
+			this.prisma.pendingInterruption?.findFirst?.({
+				where: { threadId: sessionId, status: 'pending' },
+				orderBy: { createdAt: 'desc' },
+			}) ?? Promise.resolve(null),
+			this.prisma.agentEvent?.findFirst?.({
+				where: { threadId: sessionId },
+				orderBy: { gSeq: 'desc' },
+				select: { ts: true, createdAt: true },
+			}) ?? Promise.resolve(null),
+			this.prisma.session?.findUnique?.({
+				where: { id: sessionId },
+				select: { updatedAt: true },
+			}) ?? Promise.resolve(null),
+		])
+		const gate = pendingGate as { expiresAt?: Date; updatedAt?: Date } | null
+		const expiresAtMs = gate ? toEpochMs(gate.expiresAt) : undefined
+		const liveGate = expiresAtMs !== undefined && expiresAtMs > nowMs
+		const expiredGateAtMs = gate && !liveGate ? toEpochMs(gate.updatedAt) : undefined
+		const ev = lastEvent as { ts?: Date; createdAt?: Date } | null
+		const sess = session as { updatedAt?: Date } | null
+		const lastActivityAtMs = [
+			toEpochMs(ev?.ts),
+			toEpochMs(ev?.createdAt),
+			toEpochMs(sess?.updatedAt),
+			expiredGateAtMs,
+		].reduce<number | undefined>((max, v) =>
+			(v !== undefined && (max === undefined || v > max) ? v : max), undefined)
+		const stalled = !liveGate && lastActivityAtMs !== undefined && nowMs - lastActivityAtMs > CHAIN_STALL_GRACE_MS
+		return { liveGate, lastActivityAtMs, stalled }
 	}
 
 	/**

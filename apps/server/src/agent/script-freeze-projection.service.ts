@@ -32,6 +32,33 @@ function parseObject(raw: string | null): Record<string, unknown> | null {
   }
 }
 
+/**
+ * ⭐ 2026-12-29 裁决：**冻结指纹唯一口径**（单一写者 + 读事实）。
+ * 写路径 `projectOnTextWrite` 与链路径 `verifyScriptFreeze` 共用本函数，禁另写一份 hash 逻辑。
+ */
+export function computeScriptFreezeHash(content: string): string {
+	return createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12)
+}
+
+export type ScriptFreezeVerifyFailure = 'script_not_frozen' | 'script_modified_after_freeze'
+
+/**
+ * 核验「剧本已冻结」这一**事实**（只读，零写库、零重复投影）。
+ * - `story.lockedVersion == null || story.contentHash == null` ⇒ `script_not_frozen`（真失败：未冻结）；
+ * - 发现到的任一正文的指纹与 `Story.contentHash` 一致 ⇒ `undefined`（冻结成立，锚点未被改）；
+ * - 否则 ⇒ `script_modified_after_freeze`（冻结后锚点正文被改/被删）。
+ *
+ * ⚠️ 判据打在「真实状态」而非「本次投影调用是否返回 true」⇒ 天然幂等，且顺带获得篡改检测。
+ */
+export function verifyScriptFreeze(
+	story: { lockedVersion?: number | null; contentHash?: string | null } | null | undefined,
+	discoveredContents: readonly string[],
+): ScriptFreezeVerifyFailure | undefined {
+	if (story?.lockedVersion == null || story.contentHash == null) return 'script_not_frozen'
+	if (discoveredContents.some((c) => computeScriptFreezeHash(c.trim()) === story.contentHash)) return undefined
+	return 'script_modified_after_freeze'
+}
+
 export function isScriptFreezeApproved(gate: ScriptFreezeGateSnapshot): boolean {
   if (gate.status !== 'answered') return false
   const questions = parseArray(gate.questionsJson)
@@ -70,7 +97,7 @@ export class ScriptFreezeProjectionService {
       }
       if (!content) return false
 
-      const hash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12)
+      const hash = computeScriptFreezeHash(content)
       let story = await tx.story.findFirst({ where: { sessionId } })
       if (!story) {
         const session = await tx.session.findUnique({
