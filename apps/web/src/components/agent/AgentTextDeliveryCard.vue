@@ -92,6 +92,11 @@ function onCardClick() {
   emit('open')
 }
 
+function onCardKeydown(e: KeyboardEvent) {
+  if (e.target !== e.currentTarget) return
+  onCardClick()
+}
+
 onBeforeUnmount(clearPressTimer)
 </script>
 
@@ -110,8 +115,8 @@ onBeforeUnmount(clearPressTimer)
     @touchend.passive="onTouchEnd"
     @touchcancel="onTouchCancel"
     @click.stop="onCardClick"
-    @keydown.enter.prevent="onCardClick"
-    @keydown.space.prevent="onCardClick"
+    @keydown.enter.prevent="onCardKeydown"
+    @keydown.space.prevent="onCardKeydown"
   >
     <span class="delivery-text-card__icon-box" aria-hidden="true">
       <!-- HTML 产物：代码图标（与既有 delivery-tile-icon-html 同源） -->
