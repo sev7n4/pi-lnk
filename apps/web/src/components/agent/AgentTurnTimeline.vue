@@ -263,7 +263,23 @@ const deliveryItems = computed(() => turnDeliveryItems(props.parts ?? [], props.
 const deliveryHidden = computed(
   () => deliveryItems.value.length === 0 || hasRunningGeneration(props.parts ?? []),
 )
-const deliveryExpanded = ref(false)
+/**
+ * 默认展开策略（2026-12-29）：交付条默认展开——≤3 项全展开；>3 项默认展开最近 3 条
+ * （仍按时间正序），底部一行「细线 + 圆形向下按钮 + +N」展开剩余，避免多产物把对话流推走。
+ * 用户可点标题收起，再次展开时重置为最近 3 条。
+ */
+const DELIVERY_DEFAULT_VISIBLE = 3
+const deliveryCollapsed = ref(false)
+const deliveryMoreExpanded = ref(false)
+const deliveryExpanded = computed(() => !deliveryCollapsed.value)
+const deliveryVisibleItems = computed(() =>
+  deliveryMoreExpanded.value || deliveryItems.value.length <= DELIVERY_DEFAULT_VISIBLE
+    ? deliveryItems.value
+    : deliveryItems.value.slice(-DELIVERY_DEFAULT_VISIBLE),
+)
+const deliveryHiddenCount = computed(
+  () => deliveryItems.value.length - deliveryVisibleItems.value.length,
+)
 
 /** §6 打点：impression = 幽灵行首次可渲染即计（一次性，回合内不重复）。 */
 const deliveryImpressionReported = ref(false)
@@ -280,8 +296,15 @@ watch(
 
 /** §6 打点：expand。 */
 function onDeliveryToggle(): void {
-  deliveryExpanded.value = !deliveryExpanded.value
-  if (deliveryExpanded.value) observeDeliveryCard('expand')
+  deliveryCollapsed.value = !deliveryCollapsed.value
+  if (deliveryCollapsed.value) deliveryMoreExpanded.value = false
+  if (!deliveryCollapsed.value) observeDeliveryCard('expand')
+}
+
+/** 展开剩余 N 项：由细线圆形按钮触发，全量展开后该行消失。 */
+function onDeliveryShowMore(): void {
+  deliveryMoreExpanded.value = true
+  observeDeliveryCard('expand')
 }
 
 /** D-c：viewer 打开经 CanvasPage provide（同 NodeRenderer 契约）；null 兜底=独立渲染场景降级定位。 */
@@ -1099,7 +1122,7 @@ const rootClass = computed(() =>
       <div v-if="deliveryExpanded" class="delivery-strip" data-test="delivery-strip">
         <!-- 所有产物（含未知类型）：复刻截图的圆角长条卡（左缩略图/类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
         <AgentDeliveryLongCard
-          v-for="item in deliveryItems"
+          v-for="item in deliveryVisibleItems"
           :key="item.nodeId"
           :item="item"
           :node="deliveryViewerNodeOf(item.nodeId) ?? null"
@@ -1110,6 +1133,22 @@ const rootClass = computed(() =>
           @add-to-canvas="onDeliveryLongCardAdd(item)"
         />
       </div>
+      <!-- 方案 C：细线 + 圆形向下按钮 + +N，无长条框、无边框背景，整行透明热区 -->
+      <button
+        v-if="deliveryExpanded && deliveryHiddenCount > 0"
+        type="button"
+        class="delivery-more"
+        data-test="delivery-more"
+        :aria-label="'展开剩余 ' + deliveryHiddenCount + ' 项产物'"
+        @click="onDeliveryShowMore"
+      >
+        <span class="delivery-more__line" aria-hidden="true" />
+        <span class="delivery-more__circle" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </span>
+        <span class="delivery-more__count">+{{ deliveryHiddenCount }}</span>
+        <span class="delivery-more__line" aria-hidden="true" />
+      </button>
     </div>
 
     <!-- P1a（2026-11-07）画布总览：会话级单一入口，与本轮产物清单解耦。
@@ -1632,6 +1671,45 @@ const rootClass = computed(() =>
   gap: 8px;
   margin-top: 0;
   padding-bottom: 2px;
+}
+/* 方案 C：细线 + 圆形向下按钮 + +N（无框无背景，整行透明热区，仅用 --lnk-* 令牌） */
+.delivery-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--lnk-touch-target);
+  margin-top: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--lnk-text-muted);
+  cursor: pointer;
+}
+.delivery-more:hover {
+  color: var(--lnk-accent-text);
+}
+.delivery-more__line {
+  flex: 1;
+  height: 1px;
+  background: var(--lnk-border);
+}
+.delivery-more__circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--lnk-border);
+  border-radius: 50%;
+}
+.delivery-more__circle svg {
+  width: 12px;
+  height: 12px;
+}
+.delivery-more__count {
+  font-size: 12px;
 }
 @media (prefers-reduced-motion: reduce) {
   .delivery-toggle .chevron { transition: none; }

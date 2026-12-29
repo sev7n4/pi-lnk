@@ -81,10 +81,17 @@ function mountTimeline(opts: {
   })
 }
 
+/** ≤3 项默认全展开；>3 项默认展开最近 3 条 + 更多按钮。判据前置统一走「确保展开」。 */
+async function ensureDeliveryExpanded(w: ReturnType<typeof mountTimeline>): Promise<void> {
+  if (!w.find('[data-test="delivery-strip"]').exists()) {
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+  }
+}
+
 describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
   it('文本与图片产物都走长条卡，定位按钮落在卡内', async () => {
     const w = mountTimeline()
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     expect(w.find('[data-test="delivery-tile-t1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-locate-t1"]').exists()).toBe(true)
@@ -95,7 +102,7 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
   it('单击文本卡 ⇒ 既有阅读器 inject 命中，带节点本体、不带 initialEdit', async () => {
     const viewer = vi.fn()
     const w = mountTimeline({ viewer })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-tile-t1"]').trigger('click')
     expect(viewer).toHaveBeenCalledTimes(1)
     expect(viewer).toHaveBeenCalledWith({
@@ -110,7 +117,7 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
   it('定位按钮 ⇒ 既有 focusNode 行为不变', async () => {
     const viewer = vi.fn()
     const w = mountTimeline({ viewer })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-locate-t1"]').trigger('click')
     expect(w.emitted('focusNode')).toEqual([['t1']])
     expect(viewer).not.toHaveBeenCalled()
@@ -120,7 +127,7 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
   it('编辑按钮 ⇒ 同阅读器 + initialEdit:true（直接进入文本编辑模式）', async () => {
     const viewer = vi.fn()
     const w = mountTimeline({ viewer })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-edit-t1"]').trigger('click')
     expect(viewer).toHaveBeenCalledTimes(1)
     expect(viewer).toHaveBeenCalledWith({
@@ -135,7 +142,7 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
   it('圆形＋号 ⇒ 把该文本产物正文复制到当前画布新文本节点', async () => {
     const createTextNode = vi.fn()
     const w = mountTimeline({ createTextNode })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-add-t1"]').trigger('click')
     expect(createTextNode).toHaveBeenCalledTimes(1)
     expect(createTextNode).toHaveBeenCalledWith({
@@ -151,7 +158,7 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
 describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）', () => {
   it('音频产物走长条卡，定位按钮在卡内', async () => {
     const w = mountTimeline({ withAudio: true })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     expect(w.find('[data-test="delivery-tile-a1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-locate-a1"]').exists()).toBe(true)
     w.unmount()
@@ -160,7 +167,7 @@ describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）
   it('单击音频卡 ⇒ 既有阅读器 inject 命中', async () => {
     const viewer = vi.fn()
     const w = mountTimeline({ viewer, withAudio: true })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-tile-a1"]').trigger('click')
     expect(viewer).toHaveBeenCalledWith({
       id: 'a1',
@@ -177,7 +184,7 @@ describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）
 
   it('音频定位按钮 ⇒ 既有 focusNode 行为不变', async () => {
     const w = mountTimeline({ withAudio: true })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-locate-a1"]').trigger('click')
     expect(w.emitted('focusNode')).toEqual([['a1']])
     w.unmount()
@@ -187,7 +194,7 @@ describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）
     const editor = vi.fn()
     const viewer = vi.fn()
     const w = mountTimeline({ editor, viewer, withAudio: true })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-edit-a1"]').trigger('click')
     expect(editor).toHaveBeenCalledTimes(1)
     expect(editor).toHaveBeenCalledWith({
@@ -207,7 +214,7 @@ describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）
   it('音频圆形＋号 ⇒ 复制产物 url/时长等字段为新音频节点', async () => {
     const createTextNode = vi.fn()
     const w = mountTimeline({ createTextNode, withAudio: true })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-add-a1"]').trigger('click')
     expect(createTextNode).toHaveBeenCalledTimes(1)
     expect(createTextNode).toHaveBeenCalledWith({
@@ -231,7 +238,7 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
     const editor = vi.fn()
     const createTextNode = vi.fn()
     const w = mountTimeline({ viewer, editor, createTextNode })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
 
     expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-tile-i1"] [data-testid="delivery-tile-thumb"]').attributes('src')).toBe('https://x/a.png')
@@ -267,7 +274,7 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
     const editor = vi.fn()
     const createTextNode = vi.fn()
     const w = mountTimeline({ viewer, editor, createTextNode, withVideo: true })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
 
     expect(w.find('[data-test="delivery-tile-v1"]').classes()).toContain('delivery-text-card')
     expect(w.find('[data-test="delivery-tile-v1"] [data-testid="delivery-tile-thumb"]').attributes('src')).toBe('https://x/v.mp4')
@@ -317,7 +324,7 @@ describe('AgentTurnTimeline — 未知类型产物接线兜底', () => {
       },
       attachTo: document.body,
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     expect(w.find('[data-test="delivery-tile-u1"]').classes()).toContain('delivery-text-card')
     await w.find('[data-test="delivery-edit-u1"]').trigger('click')
     await w.find('[data-test="delivery-add-u1"]').trigger('click')

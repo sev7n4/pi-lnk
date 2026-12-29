@@ -44,6 +44,13 @@ function mountTimeline(
   })
 }
 
+/** ≤3 项默认全展开；>3 项默认展开最近 3 条 + 更多按钮。判据前置统一走「确保展开」。 */
+async function ensureDeliveryExpanded(w: ReturnType<typeof mountTimeline>): Promise<void> {
+  if (!w.find('[data-test="delivery-strip"]').exists()) {
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+  }
+}
+
 describe('AgentTurnTimeline — 幽灵摘要显隐（D-b）', () => {
   it('done≥1 且无 running ⇒ 渲染，文案含「查看本轮产物 · 2」', () => {
     const w = mountTimeline(
@@ -89,16 +96,17 @@ describe('AgentTurnTimeline — 幽灵摘要显隐（D-b）', () => {
 })
 
 describe('AgentTurnTimeline — 展开两态与 tile（D-d/E-d）', () => {
-  it('默认收起；点击展开出现 tile 条，再点收起', async () => {
+  it('≤3 默认全展开；点击标题收起，再点展开', async () => {
     const w = mountTimeline([artifact({ nodeId: 'n1', url: 'https://x/a.png' })], {
       nodes: [canvasNode('n1', 'image', { url: 'https://x/a.png' })],
     })
-    expect(w.find('[data-test="delivery-strip"]').exists()).toBe(false)
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
     expect(w.find('[data-test="delivery-strip"]').exists()).toBe(true)
     expect(w.findAll('[data-test^="delivery-tile-"]').length).toBe(1)
     await w.find('[data-test="delivery-toggle"]').trigger('click')
     expect(w.find('[data-test="delivery-strip"]').exists()).toBe(false)
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    expect(w.find('[data-test="delivery-strip"]').exists()).toBe(true)
+    w.unmount()
   })
 
   it('无图产物（audio/text）渲染类型 tile，video 带时长徽标', async () => {
@@ -113,7 +121,7 @@ describe('AgentTurnTimeline — 展开两态与 tile（D-d/E-d）', () => {
         canvasNode('n3', 'video', { url: 'https://x/v.mp4', durationMs: 84_000 }),
       ],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     const strip = w.find('[data-test="delivery-strip"]').text()
     expect(strip).toContain('1:24')
   })
@@ -126,7 +134,7 @@ describe('AgentTurnTimeline — viewer 直开路由（D-c）', () => {
       viewer,
       nodes: [canvasNode('n1', 'image', { url: 'https://x/a.png' })],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-tile-n1"]').trigger('click')
     expect(viewer).toHaveBeenCalledTimes(1)
     expect(viewer).toHaveBeenCalledWith({ id: 'n1', type: 'image', data: { url: 'https://x/a.png' } })
@@ -137,7 +145,7 @@ describe('AgentTurnTimeline — viewer 直开路由（D-c）', () => {
     const w = mountTimeline([artifact({ nodeId: 'n1', url: 'https://x/a.png' })], {
       nodes: [canvasNode('n1', 'image', { url: 'https://x/a.png' })],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-tile-n1"]').trigger('click')
     expect(w.emitted('focusNode')).toEqual([['n1']])
   })
@@ -148,7 +156,7 @@ describe('AgentTurnTimeline — viewer 直开路由（D-c）', () => {
       viewer,
       nodes: [canvasNode('n1', 'image', { url: 'https://x/a.png' })],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-locate-n1"]').trigger('click')
     expect(w.emitted('focusNode')).toEqual([['n1']])
   })
@@ -162,7 +170,7 @@ describe('AgentTurnTimeline — viewer 直开路由（D-c）', () => {
       { nodes: [canvasNode('n1', 'image', { url: 'https://x/a.png' })] },
     )
     expect(w.find('[data-test="delivery-summary"]').text(), '计数只含存活节点').toContain('· 1')
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     expect(w.find('[data-test="delivery-tile-n1"]').exists()).toBe(true)
     expect(w.find('[data-test="delivery-tile-n2"]').exists(), '已删节点不留幽灵 tile').toBe(false)
   })
@@ -222,7 +230,7 @@ describe('AgentTurnTimeline — 交付条文本系产物可区分', () => {
     const w = mountTimeline([artifact({ nodeId: 't1', nodeType: 'text', title: '文案' })], {
       nodes: [canvasNode('t1', 'text', { content: '一段文案' })],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     const tile = w.find('[data-test="delivery-tile-t1"]')
     expect(tile.exists()).toBe(true)
     expect(tile.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(false)
@@ -235,7 +243,7 @@ describe('AgentTurnTimeline — 交付条文本系产物可区分', () => {
     const w = mountTimeline([artifact({ nodeId: 't1', nodeType: 'text', title: '落地页' })], {
       nodes: [canvasNode('t1', 'text', { format: 'html', content: '<html><title>落地页</title></html>' })],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     const tile = w.find('[data-test="delivery-tile-t1"]')
     expect(tile.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(true)
     expect(tile.find('[data-testid="delivery-tile-name"]').text()).toBe('落地页')
@@ -250,7 +258,7 @@ describe('AgentTurnTimeline — 交付条文本系产物可区分', () => {
         canvasNode('d1', 'text', { digest: true, format: 'html', source: 'system-digest' }),
       ],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     expect(w.find('[data-test="delivery-tile-n1"]').exists()).toBe(true)
     expect(w.find('[data-test="delivery-tile-d1"]').exists()).toBe(false)
     expect(w.find('[data-test="digest-entry"]').exists()).toBe(false)
@@ -291,7 +299,7 @@ describe('AgentTurnTimeline — 交付条产物长条卡统一', () => {
         ],
       },
     )
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     const video = w.find('[data-test="delivery-tile-v1"]')
     const image = w.find('[data-test="delivery-tile-i1"]')
     expect(video.classes()).toContain('delivery-text-card')
@@ -307,7 +315,7 @@ describe('AgentTurnTimeline — 交付条产物长条卡统一', () => {
     const w = mountTimeline([artifact({ nodeId: 'v1', nodeType: 'video', title: '宣传片', url: 'https://x/v.mp4' })], {
       nodes: [canvasNode('v1', 'video', { url: 'https://x/v.mp4' })],
     })
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     const tile = w.find('[data-test="delivery-tile-v1"]')
     expect(tile.find('[data-testid="delivery-tile-name"]').text()).toBe('宣传片')
     expect(tile.attributes('aria-label')).toContain('视频')
@@ -320,7 +328,7 @@ describe('AgentTurnTimeline — 交付条产物长条卡统一', () => {
       [artifact({ nodeId: 'u1', nodeType: 'unknown-kind', title: '未知产物' })],
       { nodes: [canvasNode('u1', 'unknown-kind', {})] },
     )
-    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    await ensureDeliveryExpanded(w)
     const tile = w.find('[data-test="delivery-tile-u1"]')
     expect(tile.classes()).toContain('delivery-text-card')
     expect(tile.find('[data-testid="delivery-tile-icon-unknown"]').exists()).toBe(true)
@@ -339,5 +347,75 @@ describe('AgentTurnTimeline — 交付条产物长条卡统一', () => {
     expect(src).not.toContain('.delivery-locate {')
     expect(src).toContain('.delivery-strip {')
     expect(src).toContain('flex-direction: column;')
+  })
+})
+
+describe('AgentTurnTimeline — 多产物默认展开与方案 C 细线圆形按钮（2026-12-29）', () => {
+  const sixParts = (): TimelinePart[] =>
+    Array.from({ length: 6 }, (_, i) =>
+      artifact({ nodeId: `n${i + 1}`, title: `产物 ${i + 1}`, url: 'https://x/a.png' }),
+    )
+  const sixNodes = () =>
+    Array.from({ length: 6 }, (_, i) => canvasNode(`n${i + 1}`, 'image', { url: 'https://x/a.png' }))
+
+  it('≤3 项默认全展开，无「展开剩余」行', () => {
+    for (const count of [1, 2, 3]) {
+      const w = mountTimeline(
+        Array.from({ length: count }, (_, i) =>
+          artifact({ nodeId: `n${i + 1}`, title: `产物 ${i + 1}`, url: 'https://x/a.png' }),
+        ),
+        { nodes: Array.from({ length: count }, (_, i) => canvasNode(`n${i + 1}`, 'image', { url: 'https://x/a.png' })) },
+      )
+      expect(w.find('[data-test="delivery-strip"]').exists(), `${count} 项默认展开`).toBe(true)
+      expect(w.findAll('[data-test^="delivery-tile-"]').length).toBe(count)
+      expect(w.find('[data-test="delivery-more"]').exists()).toBe(false)
+      w.unmount()
+    }
+  })
+
+  it('>3 项默认展开最近 3 条（仍按时间正序），底部细线圆形按钮显示 +N', async () => {
+    const w = mountTimeline(sixParts(), { nodes: sixNodes() })
+    expect(w.find('[data-test="delivery-toggle"]').text()).toContain('查看本轮产物 · 6')
+    expect(w.findAll('[data-test^="delivery-tile-"]').map((t) => t.attributes('data-test'))).toEqual([
+      'delivery-tile-n4',
+      'delivery-tile-n5',
+      'delivery-tile-n6',
+    ])
+    const more = w.find('[data-test="delivery-more"]')
+    expect(more.exists()).toBe(true)
+    expect(more.attributes('aria-label')).toBe('展开剩余 3 项产物')
+    expect(more.find('.delivery-more__line').exists()).toBe(true)
+    expect(more.find('.delivery-more__circle svg').exists()).toBe(true)
+    expect(more.find('.delivery-more__count').text()).toBe('+3')
+    await more.trigger('click')
+    expect(w.findAll('[data-test^="delivery-tile-"]').map((t) => t.attributes('data-test'))).toEqual([
+      'delivery-tile-n1', 'delivery-tile-n2', 'delivery-tile-n3',
+      'delivery-tile-n4', 'delivery-tile-n5', 'delivery-tile-n6',
+    ])
+    expect(w.find('[data-test="delivery-more"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('收起后重新展开重置为最近 3 条 + 更多按钮', async () => {
+    const w = mountTimeline(sixParts(), { nodes: sixNodes() })
+    await w.find('[data-test="delivery-more"]').trigger('click')
+    expect(w.findAll('[data-test^="delivery-tile-"]').length).toBe(6)
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    expect(w.find('[data-test="delivery-strip"]').exists()).toBe(false)
+    await w.find('[data-test="delivery-toggle"]').trigger('click')
+    expect(w.findAll('[data-test^="delivery-tile-"]').length).toBe(3)
+    expect(w.find('[data-test="delivery-more"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('静态契约：更多按钮为细线 + 圆形无框按钮，非长条框，仅用 --lnk-* 令牌', () => {
+    const src = readSelf()
+    expect(src).toContain('.delivery-more {')
+    expect(src).toContain('background: transparent;')
+    expect(src).toContain('.delivery-more__line {')
+    expect(src).toContain('.delivery-more__circle {')
+    expect(src).toContain('border-radius: 50%;')
+    const block = src.slice(src.indexOf('/* E2-A-DELIVERY-BEGIN'), src.indexOf('/* E2-A-DELIVERY-END */'))
+    expect(block).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
   })
 })
