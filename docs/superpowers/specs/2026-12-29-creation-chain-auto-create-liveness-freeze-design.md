@@ -3,6 +3,7 @@
 > 日期：2026-12-29 · 分支：`feat/creation-chain-m4-prod-verify`
 > 上游：[P3 规格](./2026-12-28-seven-step-chain-p3-design.md) §7 第 6/8/9 条 · [M4 生产取证报告](../../ops/2026-12-29-creation-chain-m4-ui-verify.md) §11/§12
 > 本规格承接用户 2026-12-29 21:11「按建议推进」裁决，把 M4 暴露的三类缺陷从「登记待裁决」落成**设计契约**。
+> **2026-12-29 23:55 生产取证修订**：PR #1181 合并部署后真实 UI 取证发现当前 `drama-script-writing` 参数卡把「单集格式/时长」题生成成 `id='duration'`（旧卡为 `id='format'`）⇒ 原 `id==='format'` 单值判据漏触发；§1/§4.1 已扩展为结构化 id 闭集 `format`/`duration` ∪ 题面+选项语义判据，A7-6/A7-7 补真实形状判据（修复分支 `fix/creation-chain-param-card-duration`）。
 
 ---
 
@@ -24,7 +25,7 @@
 
 | 需求 | 检索到的既有等价物 | 结论 |
 |---|---|---|
-| 「用户在做短剧」的结构化判据 | `skills/drama-script-writing/SKILL.md` 步骤 1 的 `ask_user` 参数卡（`questionsJson` 含 `id:'format'`、`answerJson['format']` 非空数组）；生产 DB `PendingInterruption` 实录 | **接线**：以该结构化回答为建链触发点，⛔ 不做用户提示词关键词猜测（P3-M1 复审已否决） |
+| 「用户在做短剧」的结构化判据 | `skills/drama-script-writing/SKILL.md` 步骤 1 的 `ask_user` 参数卡（生产 DB `PendingInterruption` 实录：旧卡 `id:'format'`，当前卡 `id:'duration'` + 题面「单集时长按哪种标准？」+ 选项 `60–90 秒/集 快节奏短剧` / `60-90s`；`answerJson[该题 id]` 非空数组） | **接线**：以该结构化回答为建链触发点（id 闭集 `format`/`duration` ∪ 题面+选项语义判据），⛔ 不做用户提示词关键词猜测（P3-M1 复审已否决） |
 | 建链事务与 S1 完成判据 | `creation-chain.controller.ts` 的 `GET :sessionId?create=true` 事务块（`storyProjectGateError` + `compilePlan` + `S1 done`） | **下沉复用**：抽成 `CreationChainService.createForSession()` 单一 producer，控制器与自动建链都调用它 |
 | 链格式 `format` | `parseChainFormat()` 缺省 `drama_short`；`ChainFormat` 两档 stages/gates 逐字段相同，只差篇幅镜像 | **接线**：沿用缺省，⛔ 不自造「短剧/漫剧/短片 → drama_short/drama_long」的臆测映射 |
 | agent 是否还在产出 | `AgentEvent`（按 `threadId` 的最新 `ts`/`createdAt`）、`PendingInterruption`（`status='pending'` + `expiresAt`）、`Session.updatedAt` | **接线**：三份既有账本组合判活，⛔ 不新建心跳/探活机制 |
@@ -91,7 +92,7 @@ skill 步骤 7 明确写「用户确认后第一件事 `set_node_text` 写定稿
 **唯一触发点**：`POST /api/agent/sessions/:sessionId/answers` 成功返回后，服务端调用 `CreationChainService.autoCreateFromParameterAnswer(sessionId, userId, threadId)`：
 
 1. `CreationChain.findUnique({ where: { sessionId } })` ⇒ 已有链则直接返回（`@unique` 幂等）。
-2. 读 `PendingInterruption`：`threadId = threadId || sessionId`、`status='answered'`、按 `createdAt desc` 取最近一条；要求 `questionsJson` 数组含 `id === 'format'` 的题，且 `answerJson['format']` 为非空数组 ⇒ **结构化事实，零关键词猜测**。
+2. 读 `PendingInterruption`：`threadId = threadId || sessionId`、`status='answered'`、按 `createdAt desc` 取最近一条；要求 `questionsJson` 数组含「单集格式/时长」结构化题：id ∈ `{format, duration}`（生产实测旧卡 `format` / 当前卡 `duration`）或题面含「格式/时长/形式」且选项含 `60–90 秒/集` / `短剧` / `漫剧` / `短片` 等时长规格；且 `answerJson[该题 id]` 为非空数组 ⇒ **结构化事实，零用户提示词关键词猜测**。
 3. 校验 `Story` 归属（与既有 `storyProjectGateError` 同一口径：`findFirst({ where: { sessionId, userId } })`）⇒ 无 Story 则静默返回，不建链（AC-9 保持）。
 4. 调 `createForSession(sessionId, userId, 'drama_short')` —— 从控制器抽出的**单一建链 producer**（同一事务、S1 随建链 `done`、currentStage=S2、`runner.register`）。
 
