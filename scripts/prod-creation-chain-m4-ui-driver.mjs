@@ -58,6 +58,14 @@ const cfg = {
 	synopsis: argOf('--synopsis', 'M4 真实 UI 取证：七步链路生产探针（短剧）。'),
 	episodes: argOf('--episodes', '3'),
 	keepChrome: argv.includes('--keep-chrome'),
+	/**
+	 * ⭐ `--start-via-api`：生产上「启动剧情七步链路」按钮**不渲染**
+	 *   （M4 实测 P0，修复见 PR #1181）⇒ 此模式**跳过按钮点击**，改用
+	 *   **按钮发出的同一条请求**建链：`GET /api/creation-chains/:sessionId?create=true&format=drama_short`。
+	 *   前端门控（`storyProjectState` / 篇幅选择器）已由 P6/P7 在**真实 UI** 上验过 ⇒
+	 *   此处只跳过「不可渲染的按钮」这一步，事实如实登记（不冒充按钮点击成功）。
+	 */
+	startViaApi: argv.includes('--start-via-api'),
 }
 
 if (!cfg.sub) {
@@ -97,6 +105,19 @@ async function api(path) {
 	const text = await res.text()
 	if (!res.ok) throw new Error(`HTTP ${res.status} ${path} :: ${text.slice(0, 200)}`)
 	return JSON.parse(text)?.data
+}
+
+/**
+ * ⚠️ `GET /api/creation-chains/:sessionId` 返回**裸对象**（controller 直返 view，
+ *   **不套** `{code,message,data}` 信封）⇒ 用信封口径 `.data` 读会得到 undefined
+ *   （M4 首轮误判「链没建成」的一环）⇒ 这里显式区分两种口径。
+ */
+async function apiRaw(path) {
+	const res = await fetch(cfg.base + path, { headers: { authorization: `Bearer ${token}` } })
+	const text = await res.text()
+	if (!res.ok) throw new Error(`HTTP ${res.status} ${path} :: ${text.slice(0, 200)}`)
+	if (!text) return null
+	return JSON.parse(text)
 }
 
 // --------------------------------------------------------------- chrome ----
@@ -244,13 +265,29 @@ async function main() {
 		await sleep(500)
 		record('P7 篇幅已选 drama_short（短剧）', selected === 'drama_short', { selected })
 
-		await cdp.evalJs(`(() => {
-			const b = document.querySelector('[data-testid="creation-chain-start"]');
-			if (!b) throw new Error('启动按钮不存在');
-			b.click();
-			return true;
-		})()`)
-		await sleep(6000)
+		// ⭐ `--start-via-api`：生产上启动按钮**不渲染**（P0，PR #1181）⇒ 跳过点击，
+		//    改用**按钮发出的同一条请求**建链（事实如实登记，不冒充按钮点击成功）。
+		if (cfg.startViaApi) {
+			record('P7b 跳过启动按钮点击（--start-via-api）：按钮在生产不渲染，改用按钮同一条请求建链', true, {
+				reason: 'creation-chain-start button not rendered in production (P0, PR #1181)',
+			})
+			const created = await apiRaw(`/api/creation-chains/${sessionId}?create=true&format=drama_short`)
+			await sleep(3000)
+			console.log('[m4-ui-driver] 建链结果：' + JSON.stringify({
+				id: created?.id,
+				state: created?.state,
+				currentStage: created?.currentStage,
+				stages: (created?.stages ?? []).map((s) => `${s.stageId}:${s.status}`),
+			}))
+		} else {
+			await cdp.evalJs(`(() => {
+				const b = document.querySelector('[data-testid="creation-chain-start"]');
+				if (!b) throw new Error('启动按钮不存在');
+				b.click();
+				return true;
+			})()`)
+			await sleep(6000)
+		}
 
 		const after = await cdp.evalJs(`JSON.stringify({
 			href: location.href,
@@ -263,8 +300,8 @@ async function main() {
 		})`)
 		record('P8 链路条已显示 7 个阶段行', JSON.parse(after).steps.length === 7, JSON.parse(after))
 
-		// ⑧ 服务端权威核对（不靠 DOM 自证）
-		const chain = await api(`/api/creation-chains/${sessionId}`)
+		// ⑧ 服务端权威核对（不靠 DOM 自证）—— ⚠️ creation-chains 端点返回**裸对象** ⇒ 用 apiRaw。
+		const chain = await apiRaw(`/api/creation-chains/${sessionId}`)
 		record('P9 服务端已建链（7 阶段 + S1 建链即完成 D16）',
 			!!chain && chain.stages?.length === 7 && chain.stages.find((s) => s.stageId === 'S1')?.status === 'done',
 			{

@@ -385,6 +385,7 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
 | P3-AC-7 | 画布发现器：按命名约定回读 S2/S3/S4 产物；发现数 ≠ 计划集数 ⇒ `needs_repair` | 单测（真实画布夹具）+ 变异自检 |
 | P3-AC-8 | 商业画布零回归：UI 无入口 + 服务端拒绝 + 生产 `CreationChain` 行数不增长 | 回归集 + 生产探针 |
 | P3-AC-9 | **生产探针**：生产上 **S1→S5** 走通（真实 UI 驱动）；**S6 判死 `missing_stage_directive`** 作为**已知缺口**如实登记（不粉饰成「已闭环」） | 生产探针（真实 UI 驱动）+ M4 取证报告 |
+| ⭐ **P3-AC-9 状态注（2026-12-29 M4 生产实证）** | **S1→S3 已走通**（生产 DB 阶段行实证：`S2:done` 锚点=大纲节点 id、`S3:done`；产物落画布后 **runner 5s tick 自动发现并推进**）；**S4 被 §7 待裁决 9 的投影冲突挡死**（`script_freeze_projection_failed`，写路径先锁 ⇒ 发现路径投影必失败）⇒ **S4/S5 当前不可达**；**S6/S7** 仍受待裁决 7（零执行器）限制 ⇒ **AC-9 全量达成仍待两个裁决落地**。⛔ **本状态注只登记事实，不改 AC-9 表述、不改实现**（同 §7 第 8/9 条的裁决口径） | M4 取证报告 §11 / §12 |
 | P3-AC-10 | 计划集数取 `Story.episodeCount`（既有列）⇒ **零新字段**；`ChainPlan` 内**不存在** `episodeCount` 字段 | shared 单测（断言 plan 结构无该键）+ schema 零迁移 |
 | P3-AC-11 | 画布发现只认 `type==='text'` 且正文非空 ⇒ 空节点不计数；发现数 ≠ `Story.episodeCount`（>1 时）⇒ `needs_repair` | 单测（真实画布夹具）+ 变异自检 |
 | P3-AC-13 | **篇幅参数的类型面真相**（D2b）：①`ChainPlan.length` 类型**可选**（既有链运行时确实缺 ⇒ 不谎报）⇒ 直接解引用被 TS 拦住（`@ts-expect-error` 负向判据，挂在 `tsc --noEmit`）；②`compileChainPlan` / `compilePlan` 返回**收窄类型** ⇒ 新链类型面必带 `length`；③`resolveChainLength` 是唯一读入口：旧链回落同 format SSOT、非法 format 抛错、**绝不写回**（写回 ⇒ 旧链摘要变化 ⇒ 全部 `needs_repair`） | shared 单测（运行时三态）+ **类型层负向判据**（`tsc` ⇒ TS2578）+ 变异自检（M-H 回落 / M-I 改回必填） |
@@ -442,6 +443,14 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
      但**成因不同**（退让 vs 用户未产出）⇒ 是否复用同一上界仍需用户裁决。
 6. ⭐ **等待上界的数值本身**（2026-12-29 **已裁决**，D15b）：30 分钟（用户裁决）⇒ 已在实现中落地为
    `CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS`；**若将来要改数值**，只需改这一个常量（判据 2 / 3 会守住「不误杀 / 不提前」）。
+   - ⛔⭐⭐ **2026-12-29 M4 生产实证推翻该数值的可用性**（不改裁决、只登记事实）：
+     生产链 `cmy8j87zp00urnt01y9qgkavb` 在建链后 **30.02 分钟**（`createdAt=09:57:15Z` → `updatedAt=10:27:16Z`）判死
+     `stage_artifact_timeout`，而用户的 S2 产物（`全剧大纲 · …`）与 S3 产物（`EP01/02/03 梗概 · …`）
+     在 **10:29:59Z / 10:30:24Z** 才落地 ⇒ **产物比判死晚 1.7–3.2 分钟**；探针直到 10:45:36Z 末轮仍是 `needs_repair`。
+     ⇒ 成因是**真实交互周期本身**：ask_user 门只有 **120 秒**（`timeoutMs=120000`）+ 单个 agent 回合约 **4 分钟**，
+     用户走完一个阶段常需多轮往返 ⇒ **单阶段就可能超过 30 分钟** ⇒ 30 分钟这个「按墙钟」的数值
+     **在真实节奏下会先于用户产出产物而到期**。⇒ 数值是否仍取 30 分钟、或改为「按交互次数 / 按阶段」，
+     已随第 8 条一并提请用户裁决（**本轮不改实现、不改本条裁决**）。
 7. ⭐⭐ **S6 / S7 的生产阶段执行器缺口**（2026-12-29 **用户已裁决：M4 收窄为 S1→S5，S6/S7 另立 P3-B**）：
    - **事实（回代码核实，非推测）**：`creationChainDiscovery.ts` 的三态判定里 **S1 / S6 / S7 一律 `not_discoverable`**
      ⇒ 上层按「无指令」既有语义处理 ⇒ 必判死 `missing_stage_directive`；
@@ -450,3 +459,28 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
    - ⇒ **P3-B 的新范围**：落地 S6 / S7 的**生产阶段执行器**（含 S6 确定性切片的产出路径、S7 执行器与付费硬门），
      属**另立规格 / 另开包**，不在 M4 内顺手补（避免「取证与实现同框 ⇒ 证据等级下降」）。
    - ⚠️ **本裁决只改本规格的表述**，⛔ **未改上位规格** `2026-12-27-seven-step-creation-chain-architecture-design.md`。
+8. ⛔⭐⭐ **`needs_repair` 的救回路径缺失**（2026-12-29 M4 生产实证新增，**待用户裁决**）：
+   - **事实（回代码 + 生产双证）**：`creationChainStep.ts` 里 `facts.state === 'needs_repair'` ⇒ **直接 `noop`**
+     ⇒ 判死后**永久不再推进**（哪怕产物随后全部落地）。
+     而**唯一**能改链状态的端点是 `POST /api/creation-chains/:id/impact/confirm`（`CHAIN_REENTRY_PRECONDITIONS = ['impact_reconfirmed']`）
+     ⇒ 它把受影响阶段标 **`stale`** ⇒ `decideChainStep` 对 stale 非硬门阶段返回 **`autoRerun`** ⇒ 走**执行器**路径
+     ⇒ 而 `setStageDirective` **零生产调用方** ⇒ 必判死 `missing_stage_directive`。
+     ⇒ **净效果**：一条因「等待上界到期」落 `needs_repair` 的链，**没有任何用户可用路径能回到「画布发现」路径**。
+   - **候选修法（⛔ 本轮不擅自改，属交付语义）**：① 让 `needs_repair` 在「画布上产物已就位」时**自愈回 `running`**
+     （幂等、零写画布）；② 给 `needs_repair` 一条**保持发现路径**的重入端点（不经过 `stale`→`autoRerun`）；
+     ③ 把等待上界改成「按交互次数 / 按阶段」而非固定墙钟（见第 6 条）。
+   - ⛔ 本轮**只登记，不改实现**；修法需用户裁决后另立包（涉及链状态机语义）。
+9. ⛔⭐⭐ **S4 冻结的「写路径先锁 vs 发现路径强制再投影」冲突**（2026-12-29 M4 生产实证新增，**待用户裁决**）：
+   - **事实**：`skills/drama-script-writing/SKILL.md` 步骤 7 规定「确认 `execute` 后**第一件事**必须 `set_node_text` 写定稿
+     （确认后的第一份正文写入即冻结锚，服务端自动投影 `Story.contentHash/lockedAt/lockedVersion`）」；
+     而**写路径**（`agent-canvas-tools.service.ts`）与**发现路径**（`creation-chain.service.ts` 的 S4 标 done）
+     都会调 `ScriptFreezeProjectionService.projectOnTextWrite`，而它内部 `if (story.lockedVersion !== null) return false`
+     ⇒ **写路径先锁 ⇒ 发现路径投影必失败 ⇒ 必判死 `script_freeze_projection_failed`**（非偶发竞态，是必然）。
+   - **生产实证**：第二轮链 `cmy8kmpl601svnt011pwoj16t` 的 `Story.lockedAt=10:41:16Z`（写路径）
+     ⇒ 随后 `POST /confirm` 拉回 `running` ⇒ **下一 tick 立刻** `needs_repair`，`S4.detail='script_freeze_projection_failed'`。
+   - ⚠️ **代码注释与实现自相矛盾**：注释写「`projectOnTextWrite` 内部 `lockedVersion !== null ⇒ return false` ⇒ **只投影一次**」，
+     而实现是「**强制再投影 + false 即抛错判死**」⇒ 「只投影一次」被写成了「只许我投影，别人锁过我就死」。
+   - **候选修法（⛔ 本轮不擅自改）**：① 投影**幂等化**（已锁且 hash 与本次锚点一致 ⇒ 视为成功，不抛错）；
+     ② 发现路径发现「Story 已由写路径锁」⇒ 只**校验** hash 一致性，不重复投影；
+     ③ 冻结唯一 producer 收敛到写路径，发现路径只核验。
+   - ⇒ **净效果**：**S4 在生产上不可达 `done`** ⇒ S5 机检无法触达 ⇒ AC-9「S1→S5 走通」当前**不可能达成**。
