@@ -19,7 +19,7 @@ const argOf = (name, dflt) => {
 const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')
 const cfg = {
   base: (process.env.LNKPI_BASE_URL ?? 'http://119.29.173.89:8888').replace(/\/$/, ''),
-  sub: process.env.LNKPI_JWT_SUB ?? 'cmrn3ghmt000hpi01fdl0gkjp',
+  sub: process.env.LNKPI_JWT_SUB ?? '',
   sshHost: process.env.LNKPI_SSH_HOST ?? 'deploy-cvm',
   apiContainer: process.env.LNKPI_API_CONTAINER ?? 'lnkpi-api',
   cdpPort: Number(process.env.LNKPI_CDP_PORT ?? 9231),
