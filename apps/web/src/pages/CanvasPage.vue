@@ -41,6 +41,7 @@ import {
 import { formatMediaDuration } from '@/utils/mediaInfoFormat'
 import { shouldBlockCanvasOverwrite, type CanvasLoadState } from './canvas/canvasLoadGuard'
 import { computeContentViewport, createViewportRestorer, createViewportTracker } from '@/composables/useCanvasViewport'
+import { focusNodesInViewport } from '@/composables/useCanvasNodeFocus'
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace'
 import { annotateEdgesForSelection } from '@/utils/edgeHighlight'
 import { isValidCanvasConnection } from '@/utils/canvasEdgeValidation'
@@ -1965,7 +1966,9 @@ async function handleAgentTurnComplete() {
   try {
     if (newNodeIds.length > 0) {
       // 有新节点：只把新区域带入视口，不劫持用户的全局缩放（SP-A 规格 §5.4）
-      await vueFlowRef.value?.fitView({ nodes: newNodeIds, padding: 0.45, maxZoom: 1.05, duration: 360 })
+      await focusNodesInViewport(vueFlowRef.value, nodes.value, newNodeIds, focusViewSize(), {
+        padding: 0.45, maxZoom: 1.05, duration: 360,
+      })
     }
     // ⛔ SP-C（N3）：无新节点的回合**不再**拉全览 —— 视角是用户的状态，
     //    系统没有明确理由时不得替用户改视角。要回全览：底部控制条既有「回到全览」按钮。
@@ -2037,6 +2040,14 @@ function triggerLocateFlash(ids: string[]) {
   }, 1200)
 }
 
+/** 画布可视尺寸：focusNodesInViewport 兜底算视口用；隐藏画布时为 0 ⇒ 不聚焦 */
+function focusViewSize() {
+  return {
+    width: canvasAreaRef.value?.clientWidth ?? 0,
+    height: canvasAreaRef.value?.clientHeight ?? 0,
+  }
+}
+
 async function focusNodeById(id: string) {
   // 2026-10-01 修：节点尚未上屏（或已被删除）时点击定位是静默 no-op，
   // 必须给出与 focusNodesByIds 一致的提示，让定位失败可感知。
@@ -2067,8 +2078,11 @@ async function focusNodeById(id: string) {
   }
   selectOnlyNode(id)
   await nextTick()
-  await vueFlowRef.value?.fitView({ nodes: [id], padding: 0.45, duration: 320, maxZoom: 1.05 })
-  triggerLocateFlash([id])
+  const focused = await focusNodesInViewport(vueFlowRef.value, nodes.value, [id], focusViewSize(), {
+    padding: 0.45, duration: 320, maxZoom: 1.05,
+  })
+  // 视口真的变了才闪烁：避免 fitView 静默失败时制造「已定位」假信号
+  if (focused) triggerLocateFlash([id])
 }
 
 async function focusNodesByIds(ids: string[]) {
@@ -2087,8 +2101,10 @@ async function focusNodesByIds(ids: string[]) {
   }
   selectOnlyNode(valid[0])
   await nextTick()
-  await vueFlowRef.value?.fitView({ nodes: valid, padding: 0.55, duration: 360, maxZoom: 1.0 })
-  triggerLocateFlash(valid)
+  const focused = await focusNodesInViewport(vueFlowRef.value, nodes.value, valid, focusViewSize(), {
+    padding: 0.55, duration: 360, maxZoom: 1.0,
+  })
+  if (focused) triggerLocateFlash(valid)
 }
 
 /** 发布弹窗「定位」：选中节点并聚焦；可选关闭弹窗 */
