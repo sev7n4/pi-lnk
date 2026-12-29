@@ -57,6 +57,26 @@ describe('NodeViewerView（共享查看器渲染主体）', () => {
     w.unmount()
   })
 
+  it('initialEdit: SSE 文本产物「编辑」入口打开即进入就地编辑态（预填正文）', () => {
+    const w = mount(NodeViewerView, {
+      global: { stubs: { teleport: true } },
+      props: { type: 'text', data: { content: '镜头一：撞杯泼酒', format: 'plain' }, initialEdit: true },
+    })
+    const edit = w.find('[data-testid="mobile-viewer-content-edit"]')
+    expect(edit.exists()).toBe(true)
+    expect((edit.element as HTMLTextAreaElement).value).toBe('镜头一：撞杯泼酒')
+    w.unmount()
+  })
+
+  it('initialEdit: HTML 文本不裸编辑源码', () => {
+    const w = mount(NodeViewerView, {
+      global: { stubs: { teleport: true } },
+      props: { type: 'text', data: { content: '<p>正文</p>', format: 'html' }, initialEdit: true },
+    })
+    expect(w.find('[data-testid="mobile-viewer-content-edit"]').exists()).toBe(false)
+    w.unmount()
+  })
+
   it('pending + 无产物 ⇒ 渲染审核内容层（非空白黑媒体区）', () => {
     const w = mount(NodeViewerView, {
       global: { stubs: { teleport: true } },

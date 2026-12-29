@@ -46,6 +46,8 @@ const props = withDefaults(
       url?: string
       poster?: string
       content?: string
+      /** 文本节点产物格式（plain / markdown / html；与 isHtmlNode 判据同源） */
+      format?: string
       status?: string
       prompt?: string
       imageModel?: string
@@ -70,8 +72,10 @@ const props = withDefaults(
      * 打开时轻暂停媒体；关闭时恢复此前播放态（仅在播才恢复）。
      */
     menuOpen?: boolean
+    /** SSE 文本产物「编辑」入口：打开阅读器时直接进入文本就地编辑态 */
+    initialEdit?: boolean
   }>(),
-  { bottomActions: () => [], menuOpen: false },
+  { bottomActions: () => [], menuOpen: false, initialEdit: false },
 )
 
 const emit = defineEmits<{
@@ -408,6 +412,18 @@ const editText = ref('')
  *  底栏【编辑】⇄【退出编辑】透明胶囊切换（对标圈选态【取消圈选】）。 */
 const contentEditing = ref(false)
 const contentDraft = ref('')
+
+/** SSE 文本产物「编辑」入口：阅读器挂载即进就地编辑态（与底栏【编辑】同一条分支）。 */
+watch(
+  () => [props.initialEdit, props.type, props.data] as const,
+  ([initialEdit, type]) => {
+    if (initialEdit && type === 'text' && !isPendingNode.value && !isHtmlNode.value) {
+      contentDraft.value = String((props.data as Record<string, unknown> | undefined)?.content ?? '')
+      contentEditing.value = true
+    }
+  },
+  { immediate: true },
+)
 
 /** 进入标注态（§17-③：底栏【批注】1 步进入）。
  * v1.5 Q（G-23）：视频先暂停再记当前帧时刻 ⇒ 胶囊草稿自动前缀「第 m:ss 帧：」。 */

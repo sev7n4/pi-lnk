@@ -24,6 +24,7 @@ const props = withDefaults(
       url?: string
       poster?: string
       content?: string
+      format?: string
       status?: string
       prompt?: string
       imageModel?: string
@@ -48,8 +49,10 @@ const props = withDefaults(
      * 打开时轻暂停媒体；关闭时恢复此前播放态（仅在播才恢复）。
      */
     menuOpen?: boolean
+    /** SSE 文本产物「编辑」入口：打开即进入就地编辑态（透传给共享 NodeViewerView） */
+    initialEdit?: boolean
   }>(),
-  { bottomActions: () => [], menuOpen: false },
+  { bottomActions: () => [], menuOpen: false, initialEdit: false },
 )
 
 const emit = defineEmits<{
