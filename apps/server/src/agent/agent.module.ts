@@ -43,6 +43,7 @@ import { SkillsModule } from '../skills/skills.module'
 import { ScriptFreezeProjectionService } from './script-freeze-projection.service'
 import { PinVersionProjectionService } from './pin-version-projection.service'
 import { CharacterCardController } from './character-card/character-card.controller'
+import { CharacterCardsController } from './character-card/character-cards.controller'
 import { CharacterCardService } from './character-card/character-card.service'
 import { CharacterCardLockService, defaultMaxImageRefsForModel } from './character-card/character-card-lock.service'
 
@@ -62,7 +63,7 @@ import { CharacterCardLockService, defaultMaxImageRefsForModel } from './charact
     // M1-3：用户技能发起方接线（SkillsModule 仅依赖 @Global PrismaModule，无环）。
     SkillsModule,
   ],
-  controllers: [AgentController, AgentCanvasToolsController, VideoTimelineController, VideoTimelineBrowserController, DeliveryMetricsController, CharacterCardController],
+  controllers: [AgentController, AgentCanvasToolsController, VideoTimelineController, VideoTimelineBrowserController, DeliveryMetricsController, CharacterCardController, CharacterCardsController],
   providers: [
     AgentService,
     // P2：gate 表权威层 + 1min 过期扫描 handler（onModuleInit 注册到 AutomationScheduler）
