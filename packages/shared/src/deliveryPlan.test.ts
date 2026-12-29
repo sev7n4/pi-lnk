@@ -204,3 +204,13 @@ describe('交付计划对象 · 归一化闭包（写侧落盘 ⇒ 读侧校验�
     expect(validateDeliveryPlan(normalized).ok).toBe(true)
   })
 })
+
+it('DeliveryClip 可选 characterCardVersionIds 不破坏存量计划校验', () => {
+  const baseline = basePlan()
+  expect(validateDeliveryPlan(baseline).ok).toBe(true)
+  const withLock = {
+    ...baseline,
+    clips: baseline.clips.map((c, i) => (i === 0 ? { ...c, characterCardVersionIds: ['v1'] } : c)),
+  }
+  expect(validateDeliveryPlan(withLock).ok).toBe(true)
+})
