@@ -44,6 +44,7 @@ import { ScriptFreezeProjectionService } from './script-freeze-projection.servic
 import { PinVersionProjectionService } from './pin-version-projection.service'
 import { CharacterCardController } from './character-card/character-card.controller'
 import { CharacterCardService } from './character-card/character-card.service'
+import { CharacterCardLockService, defaultMaxImageRefsForModel } from './character-card/character-card-lock.service'
 
 @Module({
   imports: [
@@ -78,6 +79,16 @@ import { CharacterCardService } from './character-card/character-card.service'
           sha256Hex: (s: string) => createHash('sha256').update(s).digest('hex'),
         }),
       inject: [PrismaService],
+    },
+    {
+      provide: CharacterCardLockService,
+      useFactory: (cards: CharacterCardService) =>
+        new CharacterCardLockService({
+          findBindingsForNode: (u, s, n) => cards.findBindingsForNode(u, s, n),
+          loadBindingSnapshots: (u, b) => cards.loadBindingSnapshots(u, b),
+          maxImageRefsForModel: defaultMaxImageRefsForModel,
+        }),
+      inject: [CharacterCardService],
     },
     // A4b：交付执行事务（服务端以计划驱动）。独立于 AgentCanvasToolsService
     // （直接用 PrismaService + transactGovernedCanvasOps 读写画布）⇒ 不成环。

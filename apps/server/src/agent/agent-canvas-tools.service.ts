@@ -93,6 +93,7 @@ import { PinVersionProjectionService } from './pin-version-projection.service'
 import { loadReadMediaImage } from './read-media'
 import { loadReadAudio } from './read-audio'
 import { registerVoiceProfile } from './voice-profile-registry'
+import { assertLockApplied, CharacterCardLockService, type CharacterCardLockPatch } from './character-card/character-card-lock.service.js'
 // 授权自动生成（2026-11-22 规格 §3.2）：审批分级纯函数——判定权在服务端 SSOT。
 import { resolveAutoApproveTier, type AutoApproveReason } from './generation-approval'
 import { PLATFORM_CHANNEL_ID, ProviderService } from '../provider/provider.service'
@@ -1015,7 +1016,21 @@ export class AgentCanvasToolsService {
     @Optional()
     @Inject(PinVersionProjectionService)
     private readonly pinVersionProjection?: PinVersionProjectionService,
+    // 角色卡确定性锁定注入（P1）：无绑定时恒 no-op，零回归
+    @Optional()
+    @Inject(CharacterCardLockService)
+    private readonly characterCardLock?: CharacterCardLockService,
   ) {}
+
+  private lockDataPatchOf(patch: CharacterCardLockPatch | undefined): Record<string, unknown> {
+    if (!patch?.applied) return {}
+    return {
+      ...(patch.localRefs ? { localRefs: patch.localRefs } : {}),
+      ...(patch.prompt ? { prompt: patch.prompt } : {}),
+      ...(patch.audioVoice ? { audioVoice: patch.audioVoice } : {}),
+      ...(patch.audioRoles ? { audioRoles: patch.audioRoles } : {}),
+    }
+  }
 
   /** 运行时惰性解析回注服务（构造环见上）。解析失败 = 未装配 = 不发射（fail-open）。 */
   private get generationRecovery(): GenerationRecoveryService | undefined {
@@ -1628,7 +1643,13 @@ export class AgentCanvasToolsService {
     const node = canvas.nodes.find((n) => n.id === input.nodeId)
     if (!node) throw new NotFoundException('节点不存在')
 
-    const prompt = String(node.data?.prompt ?? '').trim()
+    // 角色卡 P1：显式绑定即确定性锁定，覆盖 agent 传入的 localRefs / prompt / audioVoice / audioRoles
+    const lockPatch = this.characterCardLock
+      ? assertLockApplied(await this.characterCardLock.applyAtPropose(input.userId, input.sessionId, node))
+      : undefined
+    const lockDataPatch: Record<string, unknown> = this.lockDataPatchOf(lockPatch)
+
+    const prompt = String(lockDataPatch.prompt ?? node.data?.prompt ?? '').trim()
     if (!prompt) {
       throw new BadRequestException('节点缺少 prompt，无法提出生成确认')
     }
@@ -1807,6 +1828,9 @@ export class AgentCanvasToolsService {
       const normalizedPlan = normalizeDeliveryPlan(checked.plan)
       inlineDataPatch = { ...(inlineDataPatch ?? {}), deliveryPlan: normalizedPlan }
       planDigest = deliveryPlanDigest(normalizedPlan)
+    }
+    if (Object.keys(lockDataPatch).length) {
+      inlineDataPatch = { ...(inlineDataPatch ?? {}), ...lockDataPatch }
     }
     // P1-B B6（spec 2026-11-01-p1b-generation-job-design §4.1 幂等/epoch）：每次
     // propose（含撤回后重提）mark pending_confirm 时递增节点 proposalEpoch。撤回
@@ -2696,7 +2720,7 @@ export class AgentCanvasToolsService {
     deduped?: boolean
   }> {
     const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
-    const node = canvas.nodes.find((n) => n.id === input.nodeId)
+    let node = canvas.nodes.find((n) => n.id === input.nodeId)
     if (!node) throw new NotFoundException('节点不存在')
     this.assertProposalEpoch(node, input)
 
@@ -2727,6 +2751,15 @@ export class AgentCanvasToolsService {
       }
     }
 
+    // 角色卡 P1：二次从 DB 绑定核验（防跳过 propose 直调 / 伪造参数）
+    const lockPatch = this.characterCardLock
+      ? assertLockApplied(await this.characterCardLock.verifyAtStart(input.userId, input.sessionId, node))
+      : undefined
+    const lockDataPatch = this.lockDataPatchOf(lockPatch)
+    if (Object.keys(lockDataPatch).length) {
+      node = { ...node, data: { ...node.data, ...lockDataPatch } }
+    }
+
     const prompt = String(node.data?.prompt ?? node.data?.content ?? '').trim()
     if (!prompt) throw new NotFoundException('节点缺少 prompt')
 
@@ -2738,6 +2771,7 @@ export class AgentCanvasToolsService {
           data: {
             status: 'generating',
             generationStartedAt: new Date().toISOString(),
+            ...lockDataPatch,
           },
         },
       },
@@ -2951,7 +2985,7 @@ export class AgentCanvasToolsService {
     proposalEpoch?: number
   }): Promise<{ generationRecordId: string; status: string; actions: CanvasAction[]; deduped?: boolean }> {
     const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
-    const node = canvas.nodes.find((n) => n.id === input.nodeId)
+    let node = canvas.nodes.find((n) => n.id === input.nodeId)
     if (!node) throw new NotFoundException('节点不存在')
     this.assertProposalEpoch(node, input)
 
@@ -2967,6 +3001,18 @@ export class AgentCanvasToolsService {
         actions: [],
         deduped: true,
       }
+    }
+
+    // 角色卡 P1：二次从 DB 绑定核验，锁定图与 anchor 写回节点后再规范化视频请求
+    const lockPatch = this.characterCardLock
+      ? assertLockApplied(await this.characterCardLock.verifyAtStart(input.userId, input.sessionId, node))
+      : undefined
+    const lockDataPatch = this.lockDataPatchOf(lockPatch)
+    if (Object.keys(lockDataPatch).length) {
+      node = { ...node, data: { ...node.data, ...lockDataPatch } }
+      await this.persist(input.sessionId, [
+        { type: 'update_node', payload: { id: node.id, data: lockDataPatch } },
+      ])
     }
 
     const prefs = await this.loadAccountGenPrefs(input.userId)
@@ -3210,6 +3256,23 @@ export class AgentCanvasToolsService {
         actions: [],
         deduped: true,
       }
+    }
+    // 角色卡 P1：二次从 DB 绑定核验，voice/roles 不可被直调参数覆盖
+    const lockPatch = this.characterCardLock
+      ? assertLockApplied(await this.characterCardLock.verifyAtStart(input.userId, input.sessionId, node))
+      : undefined
+    const lockDataPatch = this.lockDataPatchOf(lockPatch)
+    if (lockPatch?.applied && (lockPatch.audioVoice || lockPatch.audioRoles)) {
+      input = {
+        ...input,
+        ...(lockPatch.audioVoice ? { voice: lockPatch.audioVoice } : {}),
+        ...(lockPatch.audioRoles ? { roles: lockPatch.audioRoles } : {}),
+      }
+    }
+    if (Object.keys(lockDataPatch).length) {
+      await this.persist(input.sessionId, [
+        { type: 'update_node', payload: { id: input.nodeId, data: lockDataPatch } },
+      ])
     }
     // detached：同 startTextGeneration；内联参数透传语义与 run-audio 逐字节一致
     void this.runAudioGeneration(input).catch((err) => {
