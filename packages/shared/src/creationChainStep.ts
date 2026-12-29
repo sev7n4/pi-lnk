@@ -1,6 +1,7 @@
 import {
 	CHAIN_AUTO_RERUN_ELIGIBLE,
 	CHAIN_AUTO_RERUN_MAX,
+	CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS,
 	type ChainExecutionFacts,
 	type ChainPlan,
 	type ChainStageFact,
@@ -50,11 +51,35 @@ function firstIncomplete(facts: ChainExecutionFacts): ChainStageFact | undefined
 	return facts.stages.find((s) => s.status !== 'done' || anchorViolation(facts, s) !== undefined)
 }
 
-/** 纯逻辑：同一 (plan, facts, currentPlanDigest) 必返回同一决策；不碰 IO、不造数。 */
+/**
+ * 等待超时判定（D15 补充裁决：**等待 + 上界后交回**）——**纯函数**：
+ *
+ * - **时钟只能由调用方传入**（`opts.nowMs`）⇒ 函数体内**绝不**调 `Date.now()`
+ *   （否则同一 (plan, facts) 会随时间返回不同决策 ⇒ 不可测）；
+ * - **计时基准 = 链级 `CreationChain.updatedAt`**（`facts.chainUpdatedAtMs`）：
+ *   链的 `updatedAt` 在「上一阶段完成 / 链状态变化」时刷新 ⇒ **≈ 当前阶段进入等待的时刻**；
+ *   等待态**零状态改动**（不写库）⇒ 等待期间链 `updatedAt` 不变 ⇒ 计时稳定；
+ * - **缺省即不判超时**：`opts.nowMs` 或 `facts.chainUpdatedAtMs` 任一缺失 ⇒ 不判超时
+ *   （向后兼容：既有调用点不传时钟也能编译 + 行为不变；纯函数可测）；
+ * - **边界**：差值**恰好等于**上界 ⇒ **不**超时（严格 `>`，不是 `>=`）。
+ */
+function stageArtifactWaitTimedOut(facts: ChainExecutionFacts, nowMs: number | undefined): boolean {
+	if (nowMs === undefined) return false
+	const since = facts.chainUpdatedAtMs
+	if (since === undefined) return false
+	return nowMs - since > CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS
+}
+
+/** 纯逻辑：同一 (plan, facts, currentPlanDigest) 必返回同一决策；不碰 IO、不造数。
+ *
+ *  `opts.nowMs` = **调用方传入的当前时刻**（epoch ms）：⛔ 本函数内**绝不**取时钟
+ *  （时钟只在服务端边界取）⇒ 缺省即「不判超时」（向后兼容 + 可测）。
+ */
 export function decideChainStep(
 	plan: ChainPlan,
 	facts: ChainExecutionFacts,
 	currentPlanDigest: string,
+	opts?: { nowMs?: number },
 ): ChainDecision {
 	if (facts.planDigest !== currentPlanDigest) {
 		return { kind: 'repair', stageId: 'S1', reason: 'plan_digest_mismatch' }
@@ -101,11 +126,21 @@ export function decideChainStep(
 	}
 
 	// ③ 硬门检查（S1 软门不挂起；S4 需 script_freeze 批准；S7 需执行确认）。
+	//    ⚠️ **硬门 handoff 必须排在「等待超时」之前**：S4 未冻结 ⇒ handoff ⇒ 链进 `awaiting_user`
+	//    ⇒ `decideChainStep` 下一 tick 直接 noop（终态）⇒ 永远撞不到超时判定（口径正确：交回 ≠ 等待）。
 	if (contract.confirmation === 'hard_freeze' && !facts.pendingScriptFreezeApproved && !stage.confirmed) {
 		return { kind: 'handoff', stageId: stage.stageId, reason: 'script_freeze_required' }
 	}
 	if (contract.confirmation === 'hard_execute' && !stage.confirmed) {
 		return { kind: 'handoff', stageId: stage.stageId, reason: 'execution_confirm_required' }
+	}
+
+	// ④ ⭐ 等待上界（D15 补充裁决）：阶段「等产物」超过上界仍未沉淀 ⇒ 交回用户（`needs_repair`）。
+	//    **优先级（位置纪律）**：排在摘要不符 / 终态 noop / failed / stale / done / 硬门 handoff **之后**
+	//    （更强的信号优先）⇒ ⛔ 排在最终 `dispatch` **之前**（否则永远等不到超时判定）。
+	//    ⚠️ 只对 `pending` 阶段生效（`pending` = 尚未沉淀、正在等；`done` 不是等待）。
+	if (stage.status === 'pending' && stageArtifactWaitTimedOut(facts, opts?.nowMs)) {
+		return { kind: 'repair', stageId: stage.stageId, reason: 'stage_artifact_timeout' }
 	}
 	return { kind: 'dispatch', stageId: stage.stageId }
 }

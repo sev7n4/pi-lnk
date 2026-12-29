@@ -79,6 +79,12 @@ export interface ChainExecutionFacts {
 	storyContentHash?: string
 	storyLockedVersion?: number
 	pendingScriptFreezeApproved: boolean
+	/** 链级最后变更时刻（epoch ms）：**等待超时**的计时基准（≈ 当前阶段进入等待的时刻）。
+	 *  ⚠️ **零新字段 / 零迁移**：取自既有列 `CreationChain.updatedAt`（facts 是**内存结构**，不是 DB 列）。
+	 *  ⛔ **不能用 stage 级 `updatedAt`**（`CreationChainStage.updatedAt` = 该**阶段行**最后写入时刻）：
+	 *  S3 完成后 S4 那一行的 `updatedAt` 仍是**建链时刻** ⇒ 若前面阶段花了 40 分钟，
+	 *  S4 一进入等待就「已超时 40 分钟」⇒ 立即误判超时。 */
+	chainUpdatedAtMs?: number
 }
 
 export interface ChainImpact {
@@ -91,6 +97,15 @@ export interface ChainImpact {
 
 export const CHAIN_AUTO_RERUN_MAX = 3
 export const CHAIN_AUTO_RERUN_ELIGIBLE: readonly ChainStageId[] = ['S2', 'S3', 'S5', 'S6']
+
+/** 阶段产物**等待上界**（毫秒）：某阶段「等产物」超过此上界仍未沉淀 ⇒ 从「等待」转为「交回」（`needs_repair`）。
+ *
+ *  ⚠️ **为什么必须有上界**：D15 的「等待」是 **M3「画布发现」模型**下引入的语义 ——
+ *  上位规格 §5.3 图 2 在「**服务端派发阶段执行器**」模型下把「产物未沉淀」**直接交回**
+ *  ⇒ 本包取**折中**：**等待 + 上界后交回** ⇒ 没有上界时链会**永久悬挂**在等待态
+ *  （用户一直不产出产物 ⇒ 链永远 `running` + 阶段永远 `pending` ⇒ 无人察觉）。
+ *  ⚠️ 数值 = **用户裁决**（30 分钟）⇒ **禁造数**（不得自造其它数值）。 */
+export const CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS = 30 * 60 * 1000
 
 /** 修复重入证据键（D-R1：必须是**前置条件名**，不是动作 kind）。
  *  'impact_reconfirmed' = 事实态「影响面已重新确认」，对应 POST /api/creation-chains/:id/impact/confirm 的用户显式确认。 */

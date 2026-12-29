@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
 	CHAIN_AUTO_RERUN_MAX,
 	CHAIN_LENGTH_PROFILES,
+	CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS,
 	CHAIN_STAGE_IDS,
 	type ChainExecutionFacts,
 	type ChainPlan,
@@ -171,5 +172,93 @@ describe('decideChainStep', () => {
 				reason: stageId === 'S4' ? 'script_freeze_reconfirm_required' : 'execution_confirm_required',
 			})
 		}
+	})
+})
+
+/**
+ * P3-M3 补全波 · D15 补充裁决：**等待 + 上界后交回**（等待超时 ⇒ `needs_repair`）。
+ *
+ * ⭐ **计时基准 = 链级 `CreationChain.updatedAt`**（`facts.chainUpdatedAtMs`）⇒ **零新字段 / 零迁移**。
+ * ⛔ **不能用 stage 级 `updatedAt`**（`CreationChainStage.updatedAt` = 该**阶段行**最后写入时刻）：
+ * S3 完成后 S4 那一行仍是**建链时刻** ⇒ 若前面阶段花了 40 分钟，S4 一进入等待就「已超时 40 分钟」⇒ 误判。
+ * ⏱️ **纯函数性**：时钟**只能**由调用方传入（`opts.nowMs`）⇒ 函数体内绝不取时钟；
+ * `opts.nowMs` 缺省 ⇒ **不判超时**（向后兼容 + 可测）。
+ */
+describe('decideChainStep · 等待上界（D15 补充裁决：等待 + 上界后交回）', () => {
+	/** 链级最后变更时刻（epoch ms）= 等待起点的计时基准（任意固定值即可，禁造数只针对产品常量）。 */
+	const SINCE = 1_700_000_000_000
+	/** 等待时长**恰好等于**上界（边界）⇒ 不超时。 */
+	const AT_LIMIT = CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS
+	/** 等待时长**超过**上界 ⇒ 超时。 */
+	const OVER_LIMIT = CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS + 1
+
+	it('上界判据 1：pending 阶段等待超过上界 ⇒ repair + reason 精确 stage_artifact_timeout', () => {
+		const f = facts({ chainUpdatedAtMs: SINCE })
+		expect(decideChainStep(plan, f, digest, { nowMs: SINCE + OVER_LIMIT }))
+			.toMatchObject({ kind: 'repair', stageId: 'S1', reason: 'stage_artifact_timeout' })
+	})
+
+	it('上界判据 2：pending 阶段等待未超过上界 ⇒ 仍 dispatch（不误杀）', () => {
+		const f = facts({ chainUpdatedAtMs: SINCE })
+		expect(decideChainStep(plan, f, digest, { nowMs: SINCE + AT_LIMIT - 1 }))
+			.toMatchObject({ kind: 'dispatch', stageId: 'S1' })
+	})
+
+	it('上界判据 3（边界）：等待差值恰好等于上界 ⇒ 不超时（严格 > 而非 >=）', () => {
+		const f = facts({ chainUpdatedAtMs: SINCE })
+		expect(decideChainStep(plan, f, digest, { nowMs: SINCE + AT_LIMIT }))
+			.toMatchObject({ kind: 'dispatch', stageId: 'S1' })
+	})
+
+	it('上界判据 4（向后兼容）：opts.nowMs 缺省 ⇒ 不判超时（仍 dispatch）', () => {
+		// 既有调用点（3 参）必须**行为不变** ⇒ 缺省即「不判超时」。
+		const f = facts({ chainUpdatedAtMs: SINCE })
+		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'dispatch', stageId: 'S1' })
+	})
+
+	it('上界判据 5（向后兼容）：facts.chainUpdatedAtMs 缺省 ⇒ 不判超时', () => {
+		const f = facts()
+		expect(decideChainStep(plan, f, digest, { nowMs: SINCE + OVER_LIMIT }))
+			.toMatchObject({ kind: 'dispatch', stageId: 'S1' })
+	})
+
+	it('上界判据 6（优先级）：终态链（awaiting_user）+ 超时条件 ⇒ noop（不是 repair）', () => {
+		const f = facts({ state: 'awaiting_user', chainUpdatedAtMs: SINCE })
+		expect(decideChainStep(plan, f, digest, { nowMs: SINCE + OVER_LIMIT })).toMatchObject({ kind: 'noop' })
+	})
+
+	it('上界判据 7（优先级）：done 阶段 + 超时条件 ⇒ 走 done 分支（不是 stage_artifact_timeout）', () => {
+		// ⚠️ 既有实现里 `firstIncomplete` 只选「非 done」或「done 但锚点核验不通过」的阶段
+		// ⇒ `advance` 分支当前**不可达** ⇒ 可观测的优先级断言 = **超时判定不得抢占 done 分支**。
+		const f = facts({
+			chainUpdatedAtMs: SINCE,
+			stages: [
+				// done 但缺 hash ⇒ 锚点核验不通过（⇒ 被 firstIncomplete 选中 ⇒ 走 done 分支）
+				{ stageId: 'S1', status: 'done', artifactNodeId: 'nS1', autoRerunCount: 0 },
+				...CHAIN_STAGE_IDS.slice(1).map((stageId) => ({ stageId, status: 'pending' as const, autoRerunCount: 0 })),
+			],
+		})
+		const d = decideChainStep(plan, f, digest, { nowMs: SINCE + OVER_LIMIT })
+		expect(d).toMatchObject({ kind: 'repair', stageId: 'S1', reason: 'missing_artifact_anchor' })
+		expect((d as { reason?: string }).reason).not.toBe('stage_artifact_timeout')
+	})
+
+	it('上界判据 8（优先级）：stale 阶段 + 超时条件 ⇒ 仍走自动重跑分支（不是 repair）', () => {
+		const f = facts({
+			chainUpdatedAtMs: SINCE,
+			stages: [
+				{ stageId: 'S1', status: 'done', artifactNodeId: 'nS1', artifactHash: 'hS1', autoRerunCount: 0 },
+				{ stageId: 'S2', status: 'stale', staleFromStage: 'S1', autoRerunCount: 0 },
+				...CHAIN_STAGE_IDS.slice(2).map((stageId) => ({ stageId, status: 'pending' as const, autoRerunCount: 0 })),
+			],
+		})
+		expect(decideChainStep(plan, f, digest, { nowMs: SINCE + OVER_LIMIT }))
+			.toMatchObject({ kind: 'autoRerun', stageId: 'S2' })
+	})
+
+	it('上界判据 9（优先级）：planDigest 不符 + 超时条件 ⇒ plan_digest_mismatch（不是 timeout）', () => {
+		const f = facts({ chainUpdatedAtMs: SINCE })
+		expect(decideChainStep(plan, f, 'deadbeefdead', { nowMs: SINCE + OVER_LIMIT }))
+			.toMatchObject({ kind: 'repair', stageId: 'S1', reason: 'plan_digest_mismatch' })
 	})
 })

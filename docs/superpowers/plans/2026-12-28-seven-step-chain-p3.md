@@ -391,6 +391,82 @@
 3. ⛔ **未改** `packages/shared/src/creationChain.ts` / `creationChainDiscovery.ts`（M2 / D14 已闭环）——
    等待语义与 S1 判据**全部落在 server 侧**。
 
+#### Task 3 实现回填 · 第三波（P3-M3：等待**上界** = 30 分钟 ⇒ 超时交回，2026-12-29）
+
+**用户裁决**：D15 的「等待」**必须加上界** ⇒ 某阶段等待超过 **30 分钟**仍未沉淀 ⇒ 转 `needs_repair` 交回用户
+（与上位规格 §5.3 图 2 的「交回」口径一致 ⇒ 链**不会永久悬挂**）。
+
+**实现（F-1 … F-4）**：
+
+- **F-1（shared 常量）**：`packages/shared/src/creationChain.ts` 新增
+  `CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS = 30 * 60 * 1000`（**用户裁决** ⇒ 禁造数）。
+- **F-2（facts + 纯函数）**：
+  - `ChainExecutionFacts` 新增**可选**字段 `chainUpdatedAtMs?: number`（**链级** `CreationChain.updatedAt` 的 epoch ms）；
+  - `decideChainStep(plan, facts, currentPlanDigest, opts?: { nowMs?: number })` 新增**第 4 个可选参数**
+    （既有 3 参调用点**零改动**即可编译且行为不变 ⇒ 向后兼容）；
+  - 超时判定放在**单一判定入口** `decideChainStep` 内：阶段 `status === 'pending'` **且** `opts.nowMs` 与
+    `facts.chainUpdatedAtMs` **都存在** **且** `nowMs - chainUpdatedAtMs > 上界` ⇒
+    `{ kind: 'repair', stageId, reason: 'stage_artifact_timeout' }`；
+  - ⏱️ **纯函数性**：时钟**只能**由调用方传入 ⇒ 函数体内**绝不**调 `Date.now()`；`opts.nowMs` 缺省 ⇒ **不判超时**。
+- **F-3（server 接线）**：`apps/server/src/agent/creation-chain.service.ts`
+  - `readFacts(...)` 复用**已查到的** `chain` 行填 `chainUpdatedAtMs = toEpochMs(chain?.updatedAt)`
+    （**零新字段 / 零迁移**；`toEpochMs` 容错 `Date` / 字符串 / 其它 ⇒ 测试 fake 里 `updatedAt` 是字符串也不会抛 TypeError）；
+  - `tick(...)` 调 `decideChainStep(v.plan, facts, chainPlanDigest(v.plan), { nowMs: Date.now() })`
+    ⇒ **时钟只在服务端边界取**；
+  - ⛔ **未改** `executeDiscoveredStage` 的等待分支（仍是「返回 noop、零状态改动」）。
+- **F-4（判据 + 变异自检）**：见下表。
+
+**⭐ 计时基准为什么用链级 `CreationChain.updatedAt`（而非 stage 级）**：
+
+| | 链级 `CreationChain.updatedAt` ✅ | stage 级 `CreationChainStage.updatedAt` ❌ |
+|---|---|---|
+| 语义 | 链的**最后变更时刻**：上一阶段完成 / 链状态变化时刷新 ⇒ **≈ 当前阶段进入等待的时刻** | **该阶段行**的最后写入时刻 ⇒ S3 完成后 S4 那一行**仍是建链时刻** |
+| 等待期间 | 等待态**零状态改动**（不写库）⇒ 值**不变** ⇒ 计时稳定 | 同左，但基准点错 |
+| 误判形态 | 无 | 前序阶段花了 40 分钟 ⇒ S4 一进入等待就「已超时 40 分钟」⇒ **立即误判超时** |
+| schema | **既有列** ⇒ 零新字段 / 零迁移 | 同左（但语义错） |
+
+⇒ 结论：**只能用链级**。事实（`chainUpdatedAtMs`）经 `readFacts` 装配，判定**只在 shared 纯函数里**做。
+
+**优先级（位置纪律，判据 6–9 逐条钉住）**：超时判定排在「摘要不符 → repair」「终态 noop」「`failed` → repair」
+「`stale` 自动重跑 / 硬门确认」「`done` 分支」「硬门 handoff（`script_freeze_required` / `execution_confirm_required`）」
+**之后**，⛔ 排在最终 `dispatch` **之前**。
+⇒ 硬门阶段（S4/S7）：S4 未冻结 ⇒ `handoff` ⇒ 链进 `awaiting_user` ⇒ 下一 tick 直接 `noop` ⇒ **不会**撞超时判定。
+
+**实际变异点编号**（`scripts/creation-chain-p3-m3-mutation.py`，共 **12** 点，全部「首个 FAIL 精确命中目标用例」+ 源码逐字节还原）：
+
+| 编号 | 变异内容 | 红点用例 |
+|---|---|---|
+| **M-S（第三波）** | 把「等待超时」判定整段去掉（等待永不交回 ⇒ 链可永久悬挂） | **上界判据 1**（超过上界 ⇒ repair + reason 精确 `stage_artifact_timeout`） |
+| **M-T（第三波）** | 把超时判定的 `>` 改成 `>=`（边界提前一拍） | **上界判据 3**（差值恰好等于上界 ⇒ 不超时） |
+| **M-U（第三波）** | 把「缺省 `opts.nowMs` ⇒ 不判超时」的守卫改成「缺省 ⇒ 判超时」 | **上界判据 4**（`opts.nowMs` 缺省 ⇒ 不判超时） |
+
+⚠️ **M-U 的形态偏差（如实登记）**：任务书原措辞是「把缺省时的行为改成『用 0 当 now』」——
+但在 `elapsed = now - since` 的口径下 `now = 0` ⇒ `elapsed` **恒为负** ⇒ **恒不超时** ⇒ 该形态**咬不住**判据 4
+（判据 4 不会红 ⇒ 台架会判「假绿」）。故改为**同守卫的等价可咬形态**（缺省 ⇒ 直接判超时），
+咬住的**同一条**不变量：「缺省时钟 ⇒ 不判超时」。
+
+**本波新增判据**（用例数只增不减）：
+
+| 判据 | 用例 | 文件 |
+|---|---|---|
+| 判据 1 | pending 阶段等待 **> 上界** ⇒ `repair` + reason **精确** `stage_artifact_timeout` | `packages/shared/src/creationChainStep.test.ts` |
+| 判据 2 | pending 阶段等待 **未超过**上界 ⇒ 仍 `dispatch`（不误杀） | 同上 |
+| 判据 3（边界） | 差值**恰好等于**上界 ⇒ **不**超时（严格 `>` 而非 `>=`） | 同上 |
+| 判据 4（向后兼容） | `opts.nowMs` **缺省** ⇒ 不判超时（仍 `dispatch`）⇒ 既有 3 参调用点行为零变化 | 同上 |
+| 判据 5（向后兼容） | `facts.chainUpdatedAtMs` **缺省** ⇒ 不判超时 | 同上 |
+| 判据 6（优先级） | 终态链（`awaiting_user`）+ 超时条件 ⇒ `noop`（不是 repair） | 同上 |
+| 判据 7（优先级） | `done` 阶段 + 超时条件 ⇒ 走 **done 分支**（**不是** `stage_artifact_timeout`） | 同上 |
+| 判据 8（优先级） | `stale` 阶段 + 超时条件 ⇒ 仍走**自动重跑**分支（不是 repair） | 同上 |
+| 判据 9（优先级） | `planDigest` 不符 + 超时条件 ⇒ `plan_digest_mismatch`（不是 timeout） | 同上 |
+| 判据 10 | 链 pending 且等待超过上界 ⇒ tick 后链 `needs_repair` + 阶段 `detail` 精确 `stage_artifact_timeout` | `apps/server/src/agent/creation-chain.discovery.test.ts` |
+| 判据 11（回归红线） | 链 pending 且等待**未**超过上界 ⇒ tick 后链**仍 `running`**、阶段**仍 `pending`**、链级 `updatedAt` **不变**（计时稳定） | 同上 |
+| 判据 12（端到端） | 等待超时交回后，用户走**既有**重入路径（`POST /:chainId/impact/confirm` + `evidence=impact_reconfirmed` ⇒ `applyImpact`）⇒ 链回 `running` 且能继续推进（S2 `done` ⇒ 链到 S3） | 同上 |
+
+⚠️ **判据 7 的口径修正（如实登记）**：任务书写「`done` 阶段 + 超时条件 ⇒ 返回 `advance`」——
+但既有实现里 `firstIncomplete` 只选「非 `done`」或「`done` 但锚点核验不通过」的阶段 ⇒ **`advance` 分支当前不可达**
+（全部阶段 `done` 且锚点齐 ⇒ 直接 `complete`）。⇒ 判据 7 改为断言**可观测**的优先级：
+「超时判定**不得**抢占 done 分支」（收到的 reason 是锚点核验原因 `missing_artifact_anchor`，**不是** `stage_artifact_timeout`）。
+
 ---
 
 ### Task 4 (M4): 全链路生产探针 + 生产取证

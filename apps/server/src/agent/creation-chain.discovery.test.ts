@@ -90,6 +90,8 @@ interface FakeState {
 		planDigest: string
 		state: string
 		currentStage: string
+		/** 链级最后变更时刻（Prisma `DateTime`）＝**等待超时的计时基准**（零新字段：既有列）。 */
+		updatedAt: Date
 	}
 	stages: FakeStage[]
 	gate: { status: string; questionsJson: string | null; answerJson: string | null } | null
@@ -106,6 +108,9 @@ function makeFakePrisma(s: FakeState) {
 				s.chain.id === where.id ? { ...s.chain } : null),
 			update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
 				Object.assign(s.chain, data)
+				// 模拟 Prisma `@updatedAt`：链行每次写入都会刷新 `updatedAt`
+				// ⇒ 等待超时的计时基准在「链状态变化 / 阶段完成」时重置。
+				s.chain.updatedAt = new Date()
 				return { ...s.chain }
 			}),
 		},
@@ -116,6 +121,11 @@ function makeFakePrisma(s: FakeState) {
 				const row = s.stages.find((x) => x.chainId === where.chainId && x.stageId === where.stageId)
 				if (row) Object.assign(row, data)
 				return { count: row ? 1 : 0 }
+			}),
+			update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+				const row = s.stages.find((x) => x.id === where.id)
+				if (row) Object.assign(row, data)
+				return row ? { ...row } : null
 			}),
 			upsert: vi.fn(async ({
 				where, create, update,
@@ -198,6 +208,8 @@ function makeState(opts: {
 	episodeCount?: number
 	gate?: FakeState['gate']
 	nodes?: FakeState['canvas']['nodes']
+	/** 链级最后变更时刻（epoch ms）＝等待超时的计时基准（默认 = 现在 ⇒ 等待未超时）。 */
+	chainUpdatedAtMs?: number
 } = {}): FakeState {
 	const s: FakeState = {
 		chain: {
@@ -209,6 +221,7 @@ function makeState(opts: {
 			planDigest: chainPlanDigest(plan),
 			state: 'running',
 			currentStage: 'S1',
+			updatedAt: new Date(opts.chainUpdatedAtMs ?? Date.now()),
 		},
 		stages: CHAIN_STAGE_IDS.map((stageId) => ({
 			id: `stage-${stageId}`,
@@ -770,5 +783,87 @@ describe('P3-M3 修复波：发现路径 S4 冻结投影 + reason 精确化', ()
 		expect(decision).toMatchObject({ kind: 'noop' })
 		expect(s.chain.state).toBe('running')
 		expect(s.sessionUpdates).toBe(0)
+	})
+})
+
+/**
+ * P3-M3 补全波 D15 · **等待上界**（等待超时 ⇒ 交回 `needs_repair`）。
+ *
+ * ⭐ 计时基准 = **链级** `CreationChain.updatedAt`（既有列，零新字段 / 零迁移）：
+ * 链在「上一阶段完成 / 链状态变化」时刷新 ⇒ ≈ 当前阶段进入等待的时刻；
+ * 等待态**零状态改动**（不写库）⇒ 等待期间该值不变 ⇒ 计时稳定。
+ * ⚠️ **不能用 stage 级 `updatedAt`**（S3 完成后 S4 那一行仍是建链时刻 ⇒ 会误判超时）。
+ */
+describe('P3-M3 补全波 D15 · 等待上界（等待超时 ⇒ 交回 needs_repair）', () => {
+	it('上界判据 10：链 pending 且等待超过上界 ⇒ tick 后链进 needs_repair + 阶段 detail 精确 stage_artifact_timeout', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S2'),
+			// 链级 updatedAt 距今 31 分钟 ⇒ 超过 30 分钟上界
+			chainUpdatedAtMs: Date.now() - 31 * 60 * 1000,
+		})
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'stage_artifact_timeout' })
+		// ① 链交回用户（needs_repair）
+		expect(s.chain.state).toBe('needs_repair')
+		// ② 阶段 detail **精确**（可执行原因）
+		expect(s.stages.find((x) => x.stageId === 'S2')?.detail).toBe('stage_artifact_timeout')
+		// ③ 阶段未被标 done（只是交回，不是「产物已沉淀」）
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
+		// ④ 零画布写（超时判定只改链状态 + 阶段 detail）
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('上界判据 11：链 pending 且等待未超过上界 ⇒ tick 后链仍 running + 阶段仍 pending（等待语义不被破坏）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S2'),
+			// 链级 updatedAt 距今 1 分钟 ⇒ 未超过 30 分钟上界
+			chainUpdatedAtMs: Date.now() - 60 * 1000,
+		})
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const chainUpdatedAtBefore = s.chain.updatedAt.getTime()
+
+		const decision = await svc.tick('chain-1')
+		// ① 仍是「等待」（noop），**不是** repair
+		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S2')
+		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('pending')
+		// ② ⭐ 等待态**零状态改动** ⇒ 链级 updatedAt 不变 ⇒ 计时稳定（不会「越等越久」地漂移）
+		expect(s.chain.updatedAt.getTime()).toBe(chainUpdatedAtBefore)
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('上界判据 12（端到端）：等待超时交回后，用户走既有重入路径（impact/confirm + impact_reconfirmed）⇒ 链恢复并能继续推进', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S2'),
+			chainUpdatedAtMs: Date.now() - 31 * 60 * 1000,
+		})
+		s.chain.currentStage = 'S2'
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		// ① 等待超时 ⇒ 交回（needs_repair）
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S2', reason: 'stage_artifact_timeout' })
+		expect(s.chain.state).toBe('needs_repair')
+
+		// ② 用户重入（**既有**路径：`POST /:chainId/impact/confirm` + evidence=`impact_reconfirmed`
+		//    ⇒ 服务端走 `applyImpact`；⛔ 不新造端点）
+		await svc.applyImpact('chain-1', plan, 'S2', { evidence: 'impact_reconfirmed' })
+		expect(s.chain.state).toBe('running')
+
+		// ③ 用户在真实对话里产出大纲（画布真实节点）⇒ 下一 tick 自动推进（计时基准随重入重置）
+		s.canvas.nodes.push(textNode('node-outline', { title: '全剧大纲 · 某剧', content: '大纲正文' }))
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S2')!
+		expect(row.status).toBe('done')
+		expect(row.artifactNodeId).toBe('node-outline')
+		expect(row.artifactHash).toBe(svc.computeArtifactHash('大纲正文'))
+		expect(s.chain.currentStage).toBe('S3')
 	})
 })

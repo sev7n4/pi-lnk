@@ -123,6 +123,27 @@ export function parseArtifactNodeIds(raw: unknown): string[] | undefined {
 	}
 }
 
+/**
+ * 容错取 epoch ms（等待超时的计时基准 = **链级** `CreationChain.updatedAt`）：
+ * - `Date` 实例（Prisma `DateTime` 真值）⇒ `getTime()`；
+ * - 字符串（测试 fake / 序列化形态）⇒ `Date.parse()`；
+ * - 其它（缺字段 / 非法值）⇒ `undefined`（⇒ **不判超时**，不误杀）。
+ *
+ * ⛔ **不得**直接 `chain.updatedAt.getTime()`：测试替身里 `updatedAt` 可能是字符串 ⇒ 会抛 TypeError。
+ */
+export function toEpochMs(value: unknown): number | undefined {
+	if (value instanceof Date) {
+		const t = value.getTime()
+		return Number.isFinite(t) ? t : undefined
+	}
+	if (typeof value === 'string') {
+		const t = Date.parse(value)
+		return Number.isFinite(t) ? t : undefined
+	}
+	if (typeof value === 'number' && Number.isFinite(value)) return value
+	return undefined
+}
+
 class ChainCanvasWriteError extends Error {
 	constructor(readonly outcome: string) {
 		super(`governed canvas write not applied: ${outcome}`)
@@ -233,6 +254,12 @@ export class CreationChainService {
 			storyContentHash: story?.contentHash ?? undefined,
 			storyLockedVersion: story?.lockedVersion ?? undefined,
 			pendingScriptFreezeApproved,
+			// ⭐ 等待超时的**计时基准**（D15 补充裁决）：**链级** `CreationChain.updatedAt`
+			//    （≈ 当前阶段进入等待的时刻；等待态零状态改动 ⇒ 等待期间该值不变 ⇒ 计时稳定）。
+			//    ⚠️ **零新字段 / 零迁移**（既有列）；⛔ **不得**改用 stage 级 `updatedAt`
+			//    （S3 完成后 S4 那一行仍是建链时刻 ⇒ 会误判超时）。
+			//    ⚠️ **复用上方已查到的 `chain` 行** ⇒ 不额外查库。
+			chainUpdatedAtMs: toEpochMs(chain?.updatedAt),
 		}
 	}
 
@@ -354,7 +381,9 @@ export class CreationChainService {
 		if (!v.ok) return this.markRepair(chainId, 'S1', 'invalid_plan')
 
 		const facts = await this.readFacts(chainId, v.plan, chain.planDigest)
-		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan))
+		// ⚠️ **时钟只在服务端边界取**（`Date.now()`）⇒ shared 判定保持**纯函数**（可测）。
+		//    `opts.nowMs` 缺省时 shared 侧**不判超时** ⇒ 向后兼容（既有调用点无需改）。
+		const decision = decideChainStep(v.plan, facts, chainPlanDigest(v.plan), { nowMs: Date.now() })
 		switch (decision.kind) {
 			case 'noop':
 				return decision

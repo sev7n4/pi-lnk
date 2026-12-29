@@ -180,8 +180,9 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
 ⇒ **上位规格在「服务端派发阶段执行器」的模型下，把「产物未沉淀」判为 `needs_repair`**。
 本包取的是「**画布发现**」模型（服务端**没有**派发执行器这一步 ⇒ 「产物未沉淀」的真实含义是
 「**用户尚未产出**」）⇒ 故改为「**等待**」。
-> ⚠️ **这是对上位规格 §5.3 图 2 的有意偏离**（上位规格在「服务端派发执行器」模型下判 `needs_repair`；本包取「画布发现」模型，服务端**没有**派发这一步）⇒ **待用户裁决**（见 §7 待裁决项）。未裁决前不合并到 master。
-⚠️ 这是**对上位规格 §5.3 图 2 的有意偏离**（偏离理由 = 架构模型不同 + 判死会让链在用户产出前终态化），
+> ✅ **已裁决（2026-12-29，用户裁决）**：**等待 + 上界后交回**（不是裸等待）。
+> 具体上界与口径见 **D15b**（等待上界 = 30 分钟 ⇒ 超时 ⇒ `needs_repair` + reason `stage_artifact_timeout`）。
+⚠️ 这是**对上位规格 §5.3 图 2 的有意偏离**（上位规格在「服务端派发执行器」模型下判 `needs_repair`；本包取「画布发现」模型，服务端**没有**派发这一步 ⇒ 折中为「**等待 + 上界后交回**」），
 显式登记在此，不含糊。
 
 **决策（三分法，判据互斥）**：
@@ -198,6 +199,38 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
 - **等待态的可观测性**：链停在 `running` + 阶段 `pending` ⇒ web 链路条显示「**待开始**」（现状，web 本次不改）；
   链**仍在 runner 活跃集合**（`running` 非终态 ⇒ 不摘除）⇒ 5s 一 tick ⇒ 用户产出后**自动推进**。
 - **判据**：P3-AC-14（runtime 单测 + 变异自检 M-P / M-R）。
+
+### D15b ⭐ 等待**上界** = 30 分钟 ⇒ 超时**交回**（用户裁决：等待 + 上界后交回）
+
+**问题**：裸等待 ⇒ 链可能**永久悬挂**（用户一直不产出产物 ⇒ 链永远 `running` + 阶段永远 `pending` ⇒ 无人察觉）。
+
+**裁决（用户，2026-12-29）**：**等待 + 上界后交回** —— 某阶段等待超过 **30 分钟**仍未沉淀 ⇒ 转 `needs_repair` 交回用户
+（与上位规格 §5.3 图 2 的「交回」口径一致，但**不是裸等待** ⇒ 链不会永久悬挂）。
+
+| 项 | 取值 / 口径 | 依据 |
+|---|---|---|
+| **上界** | `CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS = 30 * 60 * 1000`（**30 分钟**） | ⛔ **用户裁决** ⇒ 禁造数（不得自造其它数值）。常量落在 `packages/shared/src/creationChain.ts` |
+| **触发条件** | 该阶段 `status === 'pending'`（尚未沉淀、正在等）**且** `nowMs` 与 `facts.chainUpdatedAtMs` **都存在** **且** `nowMs - chainUpdatedAtMs > 上界` | 只对「正在等」的阶段生效；`done` / `stale` / `failed` 不是等待 |
+| **结果** | `{ kind: 'repair', stageId: <该阶段>, reason: 'stage_artifact_timeout' }` ⇒ 链 `needs_repair` + 阶段 `detail = 'stage_artifact_timeout'` | 与其它判死 reason 同一套「精确可执行原因」口径 |
+| **计时基准** | ⭐ **链级 `CreationChain.updatedAt`**（`facts.chainUpdatedAtMs`，**既有列** ⇒ 零新字段 / 零迁移） | 链的 `updatedAt` 在「上一阶段完成 / 链状态变化」时刷新 ⇒ **≈ 当前阶段进入等待的时刻**；等待态**零状态改动**（不写库）⇒ 等待期间该值**不变** ⇒ 计时稳定；上一阶段完成 ⇒ 下一阶段计时从此刻开始 |
+| **⛔ 为什么不能用 stage 级 `updatedAt`** | `CreationChainStage.updatedAt` = **该阶段行**的最后写入时刻 ⇒ S3 完成后，S4 那一行的 `updatedAt` **仍是建链时刻** ⇒ 若前面阶段花了 40 分钟，S4 一进入等待就「已超时 40 分钟」⇒ **立即误判超时** | 这是**零新字段**方案里最容易踩的坑 ⇒ 判据 3（边界）与判据 11（未超时仍等待）都覆盖了它 |
+| **判定入口** | 仍走**单一判定入口** `decideChainStep`（shared 纯函数）；**时钟只能由调用方传入**（第 4 参 `opts.nowMs`）⇒ 函数体内绝不调 `Date.now()`（保持纯函数可测） | `Date.now()` 只在**服务端边界**（`CreationChainService.tick`）取 |
+| **向后兼容** | `opts.nowMs` **缺省** ⇒ **不判超时**（既有 3 参调用点行为**零变化**）；`facts.chainUpdatedAtMs` 缺省 ⇒ **不判超时** | 纯函数缺省即不判 ⇒ 老调用点零改动即可编译且行为不变 |
+| **优先级（位置纪律）** | 排在「摘要不符 → repair」「终态 noop」「`failed` → repair」「`stale` 自动重跑 / 硬门确认」「`done` 分支」「硬门 handoff」**之后**，⛔ 排在最终 `dispatch` **之前** | 更强的信号优先；硬门 handoff 优先 ⇒ S4 未冻结 ⇒ 链进 `awaiting_user` ⇒ 下一 tick 直接 noop ⇒ **不会**撞超时判定（交回 ≠ 等待） |
+| **边界** | 差值**恰好等于**上界 ⇒ **不**超时（严格 `>`，不是 `>=`） | 写死并断言（判据 3） |
+| **恢复路径** | 交回后走**既有**重入路径（`POST /:chainId/impact/confirm` + `evidence=impact_reconfirmed` ⇒ `applyImpact`）⇒ 链回 `running` 且**计时基准随写入刷新** ⇒ 用户产出产物后自动推进 | ⛔ 不新造端点 |
+
+⚠️ **已知副作用（如实登记，不假装一致）**：超时判定落在 `decideChainStep` 内（**dispatch 之前**）⇒
+**非可发现阶段**（S1 / S6 / S7）的 `pending` 阶段也会命中它 ⇒
+**建链于 D16 之前的旧链**（S1 `pending`）在「开闸后第一个 tick」若距建链已 > 30 分钟，
+首报 reason 会是 `stage_artifact_timeout`（而不是 `s1_not_completed_at_creation`）⇒
+**终态与恢复路径不变**（同样 `needs_repair`、同样不自动重试；用户重入后第二次 tick 仍会给出 `s1_not_completed_at_creation`）
+⇒ 差别只在**首报 reason 的精确度**。
+新链（S1 建链即 `done`，D16）**不受影响**。
+⇒ 若将来要求「旧链首报 reason 仍精确」，需把超时判定**限定在可发现阶段**（S2 / S3 / S4 / S5）——
+本轮**不做**（偏离任务书的触发条件「`status === 'pending'`」⇒ 登记待裁决）。
+
+- **判据**：P3-AC-16（shared 纯函数单测 1–9 + server 集成单测 10–12 + 变异自检 **M-S / M-T / M-U**）。
 
 ### D16 ⭐ S1 完成判据 = **Story 行就绪** ⇒ 建链即完成（P3-M3 补全波 · 缺口 B）
 
@@ -355,6 +388,7 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
 | P3-AC-12 | **旧形态分集标题**（`EP01 归来 · 声纹追凶`，中间是集标题）⇒ **不得**被当成 S3 或 S4（生产 29/52 个画布是旧形态；误分类会把「剧本」当「梗概」⇒ S4 冻结锚错）⇒ 必须给可执行的 `stage_artifact_legacy_ep_title` 失败原因 | 单测（生产真实标题夹具）+ 变异自检 |
 | P3-AC-14 | ⭐ **等待语义**（D15）：画布上**发现不到**产物 ⇒ 链**仍 `running`** + 阶段**仍 `pending`** + `currentStage` 不变（**不判死**）；放入合规产物后**下一 tick 自动推进**；**真异常**（有 directive 但不完整 / 旧形态 / 集数不符 / S5 缺机检输入 / S6·S7 无执行器）**仍判死** | server 单测（`creation-chain.discovery.test.ts` 判据 1/2/3a/3b/4a/4b/4c）+ 变异自检（M-P / M-R） |
 | P3-AC-15 | ⭐ **S1 建链即完成**（D16）：建链后 S1 行 `status='done'`（锚点 = `story_row` + hash 非空）+ `currentStage='S2'` + 其余 6 阶段**仍 `pending`**；且 `'story_row'` **不流入**用户可见影响面（`affectedNodeIds`） | server 单测（`creation-chain.controller.test.ts` 判据 5 + 影响面用例）+ 变异自检（M-Q） |
+| P3-AC-16 | ⭐ **等待上界**（D15b）：pending 阶段等待 **> 30 分钟**（`CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS`）仍未沉淀 ⇒ `needs_repair` + reason **精确** `stage_artifact_timeout`；未超时 ⇒ **仍 `running` / 仍 `pending`**（等待语义不被破坏）；计时基准 = **链级 `CreationChain.updatedAt`**（⛔ 不用 stage 级）；差值**恰好等于**上界 ⇒ 不超时；`opts.nowMs` / `facts.chainUpdatedAtMs` 缺省 ⇒ **不判超时** | shared 单测（`creationChainStep.test.ts` 判据 1–9）+ server 集成单测（`creation-chain.discovery.test.ts` 判据 10–12）+ 变异自检（M-S / M-T / M-U） |
 
 ## 5. 里程碑（每个里程碑独立可合并、独立取证）
 
@@ -399,3 +433,9 @@ C = needs_repair 交回        （原文：B -->|否| C["needs_repair 交回"]�
      但它与「画布上确实没有产物」是**不同成因**（前者是通道退让，后者是用户尚未产出）
      ⇒ 若改等待，需要额外的「退让次数 / 超时」上界，否则链可能**永久停在等待态**而无人察觉。
    - ⇒ 需要用户裁决：是否在后续把「快照不可用」也并入等待语义（并补超时上界），或维持判死。
+   - ⭐ **2026-12-29 更新（D15b 已落地）**：「等待」路径的**超时上界基础设施已就位**
+     （`CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS` + 链级 `updatedAt` 计时基准 + `stage_artifact_timeout` reason）
+     ⇒ 若将来把「快照不可用」也并入等待语义，**可直接复用**同一套上界口径（不必再造计时基准），
+     但**成因不同**（退让 vs 用户未产出）⇒ 是否复用同一上界仍需用户裁决。
+6. ⭐ **等待上界的数值本身**（2026-12-29 **已裁决**，D15b）：30 分钟（用户裁决）⇒ 已在实现中落地为
+   `CHAIN_STAGE_ARTIFACT_WAIT_TIMEOUT_MS`；**若将来要改数值**，只需改这一个常量（判据 2 / 3 会守住「不误杀 / 不提前」）。
