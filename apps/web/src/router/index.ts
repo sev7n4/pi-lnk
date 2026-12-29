@@ -61,6 +61,11 @@ const router = createRouter({
       component: () => import('@/pages/StoriesPage.vue'),
     },
     {
+      path: '/character-cards',
+      name: 'character-cards',
+      component: () => import('@/pages/CharacterCardsPage.vue'),
+    },
+    {
       path: '/profile',
       name: 'profile',
       component: () => import('@/pages/ProfilePage.vue'),
