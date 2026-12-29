@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   clampVideoGenerationInput,
@@ -13,7 +12,10 @@ const ANCHOR = '林晚，二十五六岁，茶褐色齐耳短发，左眼下泪�
 const TURNAROUND_URL = 'https://cdn.example.com/linwan/v1.png'
 const SNAP = { slot: 'primary', cardVersionId: 'v1', turnaroundUrl: TURNAROUND_URL, voiceProfileId: 'vp-linwan-1', anchorPhrase: ANCHOR }
 
-const SRC = readFileSync(resolve(process.cwd(), 'apps/server/src/agent/agent-canvas-tools.service.ts'), 'utf8')
+// ⚠️ 路径必须相对**测试文件自身**（import.meta.url），不能用 process.cwd()：
+//   本仓 server 定向测试的约定 cwd = apps/server（`pnpm --filter @lnkpi/server exec vitest run ...`），
+//   用 cwd 拼仓库根路径会在包内跑时指向不存在的 apps/server/apps/server/... ⇒ 读文件直接 ENOENT。
+const SRC = readFileSync(new URL('../agent-canvas-tools.service.ts', import.meta.url), 'utf8')
 
 function methodBody(name: string): string {
   const start = SRC.indexOf(`  async ${name}(`)
