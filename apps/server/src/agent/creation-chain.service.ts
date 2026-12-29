@@ -59,6 +59,34 @@ export function storyProjectGateError(): BadRequestException {
  */
 export const CHAIN_STALL_GRACE_MS = 10 * 60 * 1000
 
+/**
+ * 参数卡「单集格式 / 时长」题的**结构化判据**（生产 DB 实测：
+ * 旧卡 `id='format'`，当前 `drama-script-writing` 步骤 1 动态生成 `id='duration'`）。
+ * ⛔ 只读 `PendingInterruption.questionsJson` 的结构化题目/选项，绝不读用户提示词、不猜模型意图。
+ */
+const AUTO_CREATE_PARAM_QUESTION_IDS: readonly string[] = ['format', 'duration']
+const AUTO_CREATE_PARAM_QUESTION_TEXT = /格式|时长|形式/
+const AUTO_CREATE_PARAM_OPTION = /(?:60\s*[–-]\s*90|秒\/集|短剧|漫剧|短片|\d+\s*[-–]\s*\d+\s*min|\d+s)/i
+
+function findParameterFormatQuestion(questions: unknown): { id: string } | null {
+	if (!Array.isArray(questions)) return null
+	for (const q of questions) {
+		if (!q || typeof q !== 'object') continue
+		const item = q as { id?: unknown; question?: unknown; options?: unknown }
+		if (typeof item.id !== 'string' || !item.id.trim()) continue
+		const idHit = AUTO_CREATE_PARAM_QUESTION_IDS.includes(item.id)
+		const textHit = typeof item.question === 'string'
+			&& AUTO_CREATE_PARAM_QUESTION_TEXT.test(item.question)
+			&& Array.isArray(item.options)
+			&& item.options.some((o) => o && typeof o === 'object'
+				&& AUTO_CREATE_PARAM_OPTION.test(
+					`${String((o as { label?: unknown }).label ?? '')} ${String((o as { value?: unknown }).value ?? '')}`,
+				))
+		if (idHit || textHit) return { id: item.id }
+	}
+	return null
+}
+
 /** 链行形状（与 Prisma `CreationChain` 模型逐字段对齐，供控制器零额外读回消费）。 */
 export interface CreationChainRow {
 	id: string
@@ -310,8 +338,9 @@ export class CreationChainService {
 
 	/**
 	 * ⭐ 2026-12-29 裁决：**自动建链唯一触发点 = skill 参数卡的 `format` 结构化回答**。
-	 * 判据是 `PendingInterruption.questionsJson` 存在 `id='format'` 且 `answerJson['format']` 非空数组
-	 * ⇒ 零用户提示词关键词猜测、零模型判断「这是不是剧情」。
+	 * 判据是 `PendingInterruption.questionsJson` 存在「单集格式/时长」结构化题
+	 * （生产实测 `id='format'` 旧卡 / `id='duration'` 当前卡，或题面+选项语义命中），
+	 * 且 `answerJson[该题 id]` 为非空数组 ⇒ 零用户提示词关键词猜测、零模型判断「这是不是剧情」。
 	 * 非短剧画布/未回答参数卡 ⇒ 静默返回 null（AC-9「不静默建链」保持）。
 	 * `format` 沿用 `parseChainFormat` 缺省 `drama_short`（不自造「短剧/漫剧/短片」臆测映射）。
 	 * 新建链由 `CreationChainRunner.recover()`（≤60s）自动纳入活跃集合，零循环依赖。
@@ -336,12 +365,12 @@ export class CreationChainService {
 		} catch {
 			return null
 		}
-		const hasFormatQuestion = Array.isArray(questions) && questions.some((q) =>
-			q !== null && typeof q === 'object' && (q as { id?: unknown }).id === 'format')
+		const formatQuestion = findParameterFormatQuestion(questions)
+		if (!formatQuestion) return null
 		const formatAnswer = answers && typeof answers === 'object'
-			? (answers as Record<string, unknown>)['format']
+			? (answers as Record<string, unknown>)[formatQuestion.id]
 			: undefined
-		if (!hasFormatQuestion || !Array.isArray(formatAnswer) || formatAnswer.length === 0) return null
+		if (!Array.isArray(formatAnswer) || formatAnswer.length === 0) return null
 		const story = await this.prisma.story?.findFirst?.({ where: { sessionId, userId } })
 		if (!story) return null
 		return this.createForSession(sessionId, userId, 'drama_short')

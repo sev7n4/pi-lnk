@@ -113,4 +113,37 @@ describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决
 		expect(call.where.threadId).toBe('session-1:thread-a')
 		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
 	})
+
+	it('A7-6（生产实测当前卡）：id=duration（单集时长按哪种标准？60–90 秒/集 短剧…）⇒ 自动建链', async () => {
+		const { prisma, tx, created } = fixture({
+			questions: [
+				{ id: 'genre', question: '《裁决落地取证》走什么题材方向？', options: [{ label: '法纪悬疑', value: '法纪悬疑' }] },
+				{
+					id: 'duration',
+					question: '单集时长按哪种标准？',
+					options: [
+						{ label: '60–90 秒/集 快节奏短剧（推荐）', value: '60-90s' },
+						{ label: '3–5 分钟/集 短剧', value: '3-5min' },
+						{ label: '10–15 分钟/集 长剧集', value: '10-15min' },
+					],
+				},
+				{ id: 'visual', question: '后续视觉走什么画风？', options: [] },
+			],
+			answers: { genre: ['法纪悬疑'], duration: ['60-90s'], visual: ['写实影视风'] },
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+
+	it('A7-7（AC-9 护栏）：即使题面语义命中，无 Story 归属的商业画布仍不建链', async () => {
+		const { prisma, tx } = fixture({
+			questions: [{ id: 'duration', question: '单集时长按哪种标准？', options: [{ label: '60–90 秒/集 短剧', value: '60-90s' }] }],
+			answers: { duration: ['60-90s'] },
+			hasStory: false,
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
+		expect(tx.creationChain.create).not.toHaveBeenCalled()
+	})
 })
