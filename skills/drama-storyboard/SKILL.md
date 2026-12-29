@@ -181,3 +181,8 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
   - Shot ID / Beat / Blocking / Audio / 连续性锚点字段表、"连续性锚点必须写进每条 prompt（不假设模型记得前镜）"、参考六类路由（构图/连续性/负面参考…）、禁止克隆在世艺术家与版权角色借鉴 storyboard-previsualization（calesthio generative-media-skills）
   - hero prop / action prop / set dressing 道具分类借鉴 a5c-ai world-building；J-cut / L-cut 音画关系与静默点设计取自影视剪辑规范
   - 画布工具链：`upsert_media_node`（资产表 target_type=text；image·audio 分镜与音轨）/ `attach_refs` / `apply_sidebar_attachments` / `connect_nodes` / `arrange_nodes(along_edges)` / `propose_generation` / `focus_node`；跨会话走 `save_memory` / `recall_memory`
+
+### 角色卡资产库（B-1，身份锚点唯一 SSOT）
+- 建角色/引用角色前先经 `tool_search` 搜「角色卡」加载角色卡能力（在延迟集，勿直呼工具名）；**先查用户级角色卡库**，命中即直接使用该卡版本的四格三视图设定图与音色 `profile_id`，并把故事角色名录 `StoryCharacterRef` 与该卡对齐。
+- 角色卡 = 1 张四格三视图合成图 + 1 个音色；**角色卡版本是身份锚点唯一 SSOT**。**不得把角色卡内容再抄一份进画布记忆基准卡**（防双写冲突），无卡时才回退 B-0 memory 文本基准卡补充叙事设定。
+- 节点绑定角色卡后由服务端确定性注入锁定图与音色，agent 不可覆盖；改卡只追加新版本，旧绑定保持原版本。

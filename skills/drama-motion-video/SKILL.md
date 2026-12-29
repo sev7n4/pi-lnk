@@ -171,3 +171,7 @@ description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提�
   - 运镜情感意图与声音描述公式（voice/SFX/BGM 三分类）借鉴 Alibaba Model-Studio 视频提示词指南
   - 工作流（静帧先获批 → 便宜短测 → 批量 take → 全速审看 → 末帧延长）借鉴 domer.io 的 image-to-video 工作流
   - 平台参数面回代码核对：`videoSettings`（aspectRatio / duration 4–15 / resolution / crop / generateAudio）、末帧 `lastFrameUrl`（shared/src/index.ts:195、material.service.ts:1224）
+
+### 角色卡锁定（B-1）
+- 取 anchor 短语与参考图前，先经 `tool_search` 搜「角色卡」加载角色卡能力并查询已绑定版本；**角色卡版本是身份锚点唯一 SSOT**，B-0 记忆基准卡仅在无角色卡时作叙事补充，禁止把卡内容双写进记忆。
+- 已绑定节点由服务端把该版本的三视图设定图与音色确定性注入生成请求；不得用其他图或其他音色覆盖，也不得自行拆图。

@@ -156,3 +156,7 @@ description: 短剧/漫剧原创 IP 角色定位与视觉设计、角色设定�
   - QA 闸门与"防大于治"原则借鉴 omer-metin/skills-for-antigravity 的 art-consistency
   - 基准图 → 衍生图连线、fidelity lock、canvas 工具链（upsert_media_node / apply_sidebar_attachments / connect_nodes / arrange_nodes / propose_generation / focus_node）沿用 ecommerce-product-photo 0.4.0 已验证骨架
   - 角色档案跨会话登记走 save_memory / recall_memory（P1 工具）
+
+### 角色卡沉淀（B-1）
+- 三视图（character-turnaround）产出的是**单张四格横排设定图**；与 VoiceStudio 已登记音色一起经 `tool_search` 搜「角色卡」加载角色卡能力后组装成用户级角色卡（1 张图 + 1 个音色）。
+- 后续换装/换造型走追加新版本，旧镜头继续锁旧版本；禁止把角色卡内容再抄进画布记忆基准卡。

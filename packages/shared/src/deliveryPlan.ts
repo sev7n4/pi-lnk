@@ -46,6 +46,8 @@ export interface DeliveryClip {
   modelKey: string
   /** 参考素材的画布节点 id。 */
   refNodeIds?: string[]
+  /** 角色卡锁定版本 id（P2 可选向后兼容字段：S7 执行器据此解析不可变快照）。 */
+  characterCardVersionIds?: string[]
   /** 音频策略。 */
   audio?: DeliveryAudioStrategy
   /** 已存在的画布节点 id（复用而非新建）。 */

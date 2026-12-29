@@ -210,6 +210,24 @@ export class CharacterCardService {
     )
   }
 
+  async getNodeBindings(userId: string, sessionId: string, nodeId: string) {
+    const bindings = await this.repo.findBindingsForNode(userId, sessionId, nodeId)
+    return Promise.all(
+      bindings.map(async (b) => {
+        const version = await this.repo.findVersion(userId, b.cardVersionId)
+        const card = version ? await this.repo.findCard(userId, version.cardId) : null
+        return {
+          slot: b.slot,
+          cardVersionId: b.cardVersionId,
+          cardId: card?.id ?? null,
+          cardName: card?.name ?? '',
+          versionNo: version?.versionNo ?? null,
+          status: card?.status ?? null,
+        }
+      }),
+    )
+  }
+
   async getImpact(userId: string, cardId: string) {
     const bindingCount = await this.repo.countBindingsByCard(cardId)
     const storyNames = await this.repo.findStoryNames(cardId)
