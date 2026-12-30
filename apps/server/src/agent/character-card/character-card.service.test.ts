@@ -49,9 +49,22 @@ function makeDeps(overrides: Record<string, any> = {}) {
     characterCardBinding: {
       count: async () => bindings.length,
       findFirst: async () => bindings[0] ?? null,
-      findMany: async () => bindings,
+      findMany: async ({ where }: any = {}) => {
+        if (!where) return bindings
+        return bindings.filter((b) =>
+          Object.entries(where).every(([k, v]) => b[k] === v),
+        )
+      },
       upsert: async ({ create }: any) => { bindings.push(create); return create },
-      deleteMany: async () => ({ count: 1 }),
+      deleteMany: async ({ where }: any = {}) => {
+        if (!where) return { count: 0 }
+        const before = bindings.length
+        for (let i = bindings.length - 1; i >= 0; i--) {
+          const b = bindings[i]
+          if (Object.entries(where).every(([k, v]) => b[k] === v)) bindings.splice(i, 1)
+        }
+        return { count: before - bindings.length }
+      },
     },
     storyCharacterRef: { findMany: async () => [{ story: { title: '第一季' } }] },
     $transaction: async (fn: any) => fn(basePrisma),
@@ -105,5 +118,103 @@ describe('CharacterCardService', () => {
     prisma.voiceProfileRecord.findFirst = async () => ({ userId: 'u1', profileId: SNAP_V1.voiceProfileId, source: 'cloned', refUrl: null })
     const svc = new CharacterCardService(deps as any)
     await expect(svc.create('u1', { name: '林晚', snapshot: SNAP_V1 })).rejects.toThrow(/refUrl/)
+  })
+})
+
+/**
+ * ⭐⭐ 乙方案落地判据：绑定是 SSOT，画布边只是它的视图。
+ *
+ * 关键语义：**版本落后**（绑定钉的版本 < 角色卡当前版本）必须被如实标出 ——
+ * 旧镜头仍用旧版正是「版本冻结」不变式（不是缺陷），但用户必须能看见它，
+ * 否则角色漂移会静默发生。
+ */
+describe('CharacterCardService：会话绑定事实（锁定边的数据源）', () => {
+  it('绑定钉住 v1、角色卡已更新到 v2 ⇒ stale=true 且两侧版本号都对', async () => {
+    const { deps, versions, bindings } = makeDeps()
+    const svc = new CharacterCardService(deps as any)
+    await svc.create('u1', { name: '林晚', snapshot: SNAP_V1 })
+    await svc.update('u1', 'c1', { snapshot: { ...SNAP_V1, anchorPhrase: SNAP_V1.anchorPhrase + '她常驻城南旧书店。' } })
+    expect(versions).toHaveLength(2)
+
+    bindings.push({
+      id: 'b1',
+      userId: 'u1',
+      sessionId: 's1',
+      nodeId: 'n1',
+      slot: 'primary',
+      cardVersionId: versions[0].id,
+      sourceNodeId: 'cc1',
+      edgeId: 'e-cc1-n1',
+    })
+
+    const rows = await svc.getSessionBindings('u1', 's1')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      nodeId: 'n1',
+      slot: 'primary',
+      boundVersionNo: 1,
+      currentVersionNo: 2,
+      stale: true,
+      sourceNodeId: 'cc1',
+      edgeId: 'e-cc1-n1',
+    })
+  })
+
+  it('绑定钉住当前版本 ⇒ stale=false', async () => {
+    const { deps, versions, bindings } = makeDeps()
+    const svc = new CharacterCardService(deps as any)
+    await svc.create('u1', { name: '林晚', snapshot: SNAP_V1 })
+    bindings.push({
+      id: 'b1',
+      userId: 'u1',
+      sessionId: 's1',
+      nodeId: 'n1',
+      slot: 'primary',
+      cardVersionId: versions[0].id,
+      sourceNodeId: 'cc1',
+      edgeId: 'e-cc1-n1',
+    })
+    const rows = await svc.getSessionBindings('u1', 's1')
+    expect(rows[0].stale).toBe(false)
+    expect(rows[0].boundVersionNo).toBe(rows[0].currentVersionNo)
+  })
+
+  it('⭐ bind 携带来源节点与边锚点 ⇒ 落库（乙方案的一对多来源）', async () => {
+    const { deps, bindings } = makeDeps()
+    const svc = new CharacterCardService(deps as any)
+    await svc.create('u1', { name: '林晚', snapshot: SNAP_V1 })
+    await svc.bind('u1', {
+      sessionId: 's1',
+      nodeId: 'n1',
+      slot: 'primary',
+      cardVersionId: 'v1',
+      sourceNodeId: 'cc1',
+      edgeId: 'e-cc1-n1',
+    })
+    expect(bindings[0]).toMatchObject({ sourceNodeId: 'cc1', edgeId: 'e-cc1-n1' })
+  })
+
+  it('⭐ 按边解绑 ⇒ 只命中该 edgeId 的绑定', async () => {
+    const { deps, bindings } = makeDeps()
+    const svc = new CharacterCardService(deps as any)
+    bindings.push(
+      { id: 'b1', userId: 'u1', sessionId: 's1', nodeId: 'n1', slot: 'primary', cardVersionId: 'v1', sourceNodeId: 'cc1', edgeId: 'e-cc1-n1' },
+      { id: 'b2', userId: 'u1', sessionId: 's1', nodeId: 'n2', slot: 'primary', cardVersionId: 'v1', sourceNodeId: 'cc1', edgeId: 'e-cc1-n2' },
+    )
+    const count = await svc.unbindByEdge('u1', 's1', 'e-cc1-n1')
+    expect(count).toBe(1)
+    expect(bindings.map((b) => b.id)).toEqual(['b2'])
+  })
+
+  it('⭐ 删除角色卡复合节点 ⇒ 按来源节点级联解绑（不留悬空绑定）', async () => {
+    const { deps, bindings } = makeDeps()
+    const svc = new CharacterCardService(deps as any)
+    bindings.push(
+      { id: 'b1', userId: 'u1', sessionId: 's1', nodeId: 'n1', slot: 'primary', cardVersionId: 'v1', sourceNodeId: 'cc1', edgeId: 'e-cc1-n1' },
+      { id: 'b2', userId: 'u1', sessionId: 's1', nodeId: 'n2', slot: 'primary', cardVersionId: 'v1', sourceNodeId: 'cc2', edgeId: 'e-cc2-n2' },
+    )
+    const count = await svc.unbindBySourceNode('u1', 's1', 'cc1')
+    expect(count).toBe(1)
+    expect(bindings.map((b) => b.id)).toEqual(['b2'])
   })
 })

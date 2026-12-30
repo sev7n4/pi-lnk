@@ -1300,10 +1300,17 @@ model CharacterCardBinding {
   slot          String               @default("primary") // primary | cast:<roleName>
   cardVersionId String
   cardVersion   CharacterCardVersion @relation(fields: [cardVersionId], references: [id], onDelete: Restrict)
+  /// 画布上「角色卡复合节点」的 id（角色卡不在画布时为空）。
+  /// 乙方案：绑定是 SSOT，画布边只是它的视图（见 spec 2026-12-30-character-card-canvas-lock-edge-design §2.1）
+  sourceNodeId  String?
+  /// 对应的画布边 id：锁定边的渲染锚点 + 删边时的级联解绑定位
+  edgeId        String?
   createdAt     DateTime             @default(now())
   updatedAt     DateTime             @updatedAt
 
   @@unique([sessionId, nodeId, slot])
   @@index([userId, sessionId])
   @@index([cardVersionId])
+  @@index([edgeId])
+  @@index([sourceNodeId])
 }

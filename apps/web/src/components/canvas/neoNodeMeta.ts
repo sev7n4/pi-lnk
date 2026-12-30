@@ -3,7 +3,7 @@ export type NeoNodeStatus = 'idle' | 'running' | 'success' | 'error'
 export interface NeoNodeMeta {
   label: string
   variant: string
-  icon: 'prompt' | 'text' | 'image' | 'video' | 'audio'
+  icon: 'prompt' | 'text' | 'image' | 'video' | 'audio' | 'character'
   defaultWidth: number
   defaultHeight: number
 }
@@ -16,6 +16,12 @@ export const NEO_NODE_META: Record<string, NeoNodeMeta> = {
   /** 视频：默认 1:1 兜底 320×320（长边基准 320，尺寸随 videoSettings/mediaInfo 比例推导） */
   video: { label: '视频', variant: 'node-video', icon: 'video', defaultWidth: 320, defaultHeight: 320 },
   audio: { label: '音频', variant: 'node-audio', icon: 'audio', defaultWidth: 280, defaultHeight: 140 },
+  /**
+   * ⭐ 角色卡复合节点（2026-12-30，spec 2026-12-30-character-card-canvas-lock-edge-design §4）。
+   * 推翻 D1「画布不做角色卡节点类型」：画布角色卡 = 三视图图 + 音色胶囊 + 版本徽标。
+   * 宽 280（与图片节点一致），高 140+（三视图 2:1 = 280×140 + 信息栏 + 状态行）。
+   */
+  characterCard: { label: '角色卡', variant: 'node-character-card', icon: 'character', defaultWidth: 280, defaultHeight: 210 },
   // 2026-10-19 节点下线：mediaInput / shot / sceneComposer / videoComposition / worldModel / group
   // 已退出创建与编辑入口（存量节点仅走兜底渲染，见 getNeoNodeMeta 兜底分支）。
 }

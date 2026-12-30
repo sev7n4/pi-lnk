@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>方案 A · 画布角色卡产物（复合节点）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+  .cv-a .node { left: 60px; top: 120px; }
+  .cv-a .cc-node { width: 280px; }
+  .cv-a .cc-node .node-card { width: 280px; }
+  .cv-a .dock-lock { position: absolute; left: 60px; top: 460px; width: 380px; }
+  .cv-a .ghost { position: absolute; left: 400px; top: 130px; }
+</style>
+</head>
+<body>
+<div class="shot" style="width:1280px;height:860px;display:flex;flex-direction:column">
+
+  <div class="plan-bar">
+    <span class="code">A</span>
+    <span class="name">画布 · 复合节点（角色卡自成一节点）</span>
+    <span class="desc">三视图 + 声纹胶囊合成一张卡节点；节点下方给出「被哪些镜头锁定」的影响面</span>
+    <span class="spacer"></span>
+    <span class="rec">推荐主方案</span>
+  </div>
+
+  <div class="cv-scene cv-a" style="flex:1">
+    <div class="cv-toolbar">
+      <span>画布</span><span>·</span><span>短剧《夜色将至》</span>
+      <span style="margin-left:auto;color:var(--lnk-text-muted)">角色卡 2 · 节点 14</span>
+    </div>
+
+    <!-- 角色卡节点 -->
+    <div class="node cc-node">
+      <div class="node-ext-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 15.5l-4.5-4.5L6 21"/></svg>
+        <span>简宁</span>
+        <span class="ver">v3</span>
+      </div>
+      <div class="node-card dim outline">
+        <div class="cc-node-media dim outline">
+          <img src="turnaround-sheet.jpg" alt="简宁三视图合成图">
+          <div class="wave-cap dim outline">
+            <button class="play" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+            <span class="wave" data-bars="19" data-seed="jianing-qinglie" data-played="0.28"></span>
+            <span class="time">00:07</span>
+          </div>
+        </div>
+        <div class="cc-node-info">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--lnk-text-muted)"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <span>清冽少年·男</span>
+          <span class="spacer"></span>
+          <span class="ver">v3</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 影响面 / 锁定区 -->
+    <div class="dock-lock">
+      <span class="lock-ic">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+      </span>
+      <div style="line-height:1.5;min-width:0">
+        <div style="color:var(--lnk-text-primary);white-space:nowrap">简宁 · v3 被 3 个镜头锁定</div>
+        <div style="white-space:nowrap">S-012 / S-018 / S-031 · 改版本需逐个确认</div>
+      </div>
+      <span class="spacer"></span>
+      <button>版本</button>
+      <button>解除</button>
+    </div>
+
+    <!-- 使用该角色的普通节点（幽灵示意） -->
+    <div class="ghost">
+      <div class="node-ext-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="19" height="18" rx="3"/><circle cx="8" cy="9" r="2"/><path d="M21.5 15.5l-5-5L4 21"/></svg>
+        <span>S-012 · 分镜 12</span>
+      </div>
+      <div class="node-card" style="width:180px;height:101px">
+        <img src="turnaround-sheet.jpg" alt="">
+        <span class="node-badge">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+          简宁 <span class="t">v3</span>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div class="spec">
+    <h4>尺寸规格</h4>
+    <table>
+      <tr><td>节点卡宽</td><td>280px（对齐图片节点包络 IMAGE_NODE_ENVELOPE）</td></tr>
+      <tr><td>三视图区</td><td>280 × 140（2:1，单张连续图）</td></tr>
+      <tr><td>底部信息条</td><td>高 34（音色名 + 版本）</td></tr>
+      <tr><td>声纹胶囊</td><td>≈140 × 28，距右/下 8px</td></tr>
+      <tr><td>外置标题</td><td>12px + 版本 10px mono</td></tr>
+      <tr><td>锁定区</td><td>宽 260，高 44</td></tr>
+      <tr><td>锁标记角标</td><td>22px 高，radius-full</td></tr>
+    </table>
+  </div>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>

@@ -43,6 +43,10 @@ export interface BindCharacterCardInput {
   nodeId: string
   slot?: string
   cardVersionId: string
+  /** 画布上角色卡复合节点的 id（乙方案：来源锚点，角色卡不在画布时可省略）。 */
+  sourceNodeId?: string
+  /** 对应画布边 id（乙方案：边是绑定的视图，此处是渲染锚点 + 删边解绑定位）。 */
+  edgeId?: string
 }
 
 @Injectable()
@@ -207,7 +211,56 @@ export class CharacterCardService {
       input.nodeId,
       input.slot ?? 'primary',
       version.id,
+      input.sourceNodeId,
+      input.edgeId,
     )
+  }
+
+  /**
+   * 会话内全部绑定（画布渲染锁定边用）。
+   *
+   * ⭐ 每条绑定同时给出「绑定钉住的版本号」与「角色卡当前版本号」⇒ 前端据此判定
+   * **版本落后**（stale）并转琥珀告警。落后不是缺陷：旧镜头仍用旧版正是版本冻结不变式。
+   */
+  async getSessionBindings(userId: string, sessionId: string) {
+    const bindings = await this.repo.findBindingsForSession(userId, sessionId)
+    return Promise.all(
+      bindings.map(async (b) => {
+        const version = await this.repo.findVersion(userId, b.cardVersionId)
+        const card = version ? await this.repo.findCard(userId, version.cardId) : null
+        const current = card ? await this.repo.findCurrentVersion(userId, card.id) : null
+        const boundVersionNo = version?.versionNo ?? null
+        const currentVersionNo = current?.versionNo ?? null
+        return {
+          id: b.id,
+          nodeId: b.nodeId,
+          slot: b.slot,
+          cardVersionId: b.cardVersionId,
+          cardId: card?.id ?? null,
+          cardName: card?.name ?? '',
+          boundVersionNo,
+          currentVersionNo,
+          // ⛔ 只有双方都解析得出、且当前版本更高时才算落后
+          stale:
+            boundVersionNo !== null && currentVersionNo !== null && boundVersionNo < currentVersionNo,
+          sourceNodeId: b.sourceNodeId,
+          edgeId: b.edgeId,
+          status: card?.status ?? null,
+        }
+      }),
+    )
+  }
+
+  /** 按画布边解绑（删锁定边 ⇒ 解除约束）。返回解绑条数。 */
+  async unbindByEdge(userId: string, sessionId: string, edgeId: string): Promise<number> {
+    await this.assertSessionOwner(userId, sessionId)
+    return this.repo.deleteBindingByEdge(userId, sessionId, edgeId)
+  }
+
+  /** 角色卡复合节点被删除时级联解绑（不留悬空绑定）。 */
+  async unbindBySourceNode(userId: string, sessionId: string, sourceNodeId: string): Promise<number> {
+    await this.assertSessionOwner(userId, sessionId)
+    return this.repo.deleteBindingsBySourceNode(userId, sessionId, sourceNodeId)
   }
 
   async getNodeBindings(userId: string, sessionId: string, nodeId: string) {

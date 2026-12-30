@@ -28,6 +28,27 @@ export interface CharacterCardView {
   updatedAt?: string
 }
 
+/**
+ * 会话内角色卡绑定事实（锁定边 / 节点锁标记的数据源）。
+ *
+ * ⭐ `boundVersionNo` = 绑定钉住的版本；`currentVersionNo` = 角色卡当前版本；
+ * 两者不等即「版本落后」⇒ 锁定边与节点锁标记转琥珀告警。
+ */
+export interface CharacterCardSessionBinding {
+  id: string
+  nodeId: string
+  slot: string
+  cardVersionId: string
+  cardId: string | null
+  cardName: string
+  boundVersionNo: number | null
+  currentVersionNo: number | null
+  stale: boolean
+  sourceNodeId: string | null
+  edgeId: string | null
+  status: string | null
+}
+
 export const characterCardsApi = {
   list: (status?: string) =>
     api.get<{ data: CharacterCardView[] }>(`/character-cards${status ? `?status=${encodeURIComponent(status)}` : ''}`),
@@ -36,6 +57,11 @@ export const characterCardsApi = {
   nodeBindings: (sessionId: string, nodeId: string) =>
     api.get<{ data: Array<{ slot: string; cardVersionId: string; cardId: string | null; cardName: string; versionNo: number | null; status: string | null }> }>(
       `/character-cards/binding?sessionId=${encodeURIComponent(sessionId)}&nodeId=${encodeURIComponent(nodeId)}`,
+    ),
+  /** 会话内全部绑定（画布渲染锁定边 + 节点锁标记）。 */
+  sessionBindings: (sessionId: string) =>
+    api.get<{ data: CharacterCardSessionBinding[] }>(
+      `/character-cards/session-bindings?sessionId=${encodeURIComponent(sessionId)}`,
     ),
   create: (data: { name: string; alias?: string; snapshot: Record<string, unknown> }) =>
     api.post<{ data: { cardId: string; versionId: string; versionNo: number } }>('/character-cards', data),
@@ -46,8 +72,12 @@ export const characterCardsApi = {
   bind: (data: {
     action?: 'bind' | 'unbind'
     sessionId: string
-    nodeId: string
+    nodeId?: string
     slot?: string
     cardVersionId?: string
+    /** 画布上角色卡复合节点的 id（乙方案：来源锚点） */
+    sourceNodeId?: string
+    /** 对应画布边 id（乙方案：边是绑定的视图） */
+    edgeId?: string
   }) => api.post<{ data: Record<string, unknown> }>('/character-cards/bind', data),
 }

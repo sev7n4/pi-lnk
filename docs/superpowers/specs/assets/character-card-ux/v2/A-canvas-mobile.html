@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>方案 A · 移动端画布角色卡产物</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+  .mcanvas {
+    flex: 1; position: relative;
+    background:
+      radial-gradient(circle at 1px 1px, var(--lnk-border-subtle) 1px, transparent 0) 0 0 / 20px 20px,
+      var(--lnk-surface-canvas);
+  }
+  .mcanvas .mnode { position: absolute; left: 50%; transform: translateX(-50%); top: 46px; }
+  .mcanvas .msheet {
+    position: absolute; left: 10px; right: 10px; bottom: 66px;
+    border-radius: var(--lnk-radius-lg);
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-raised);
+    padding: 10px 12px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: var(--lnk-text-2xs);
+    color: var(--lnk-text-secondary);
+  }
+  .mcanvas .msheet .spacer { flex: 1; }
+  .mcanvas .mthumb {
+    width: 40px; height: 40px; flex: 0 0 40px;
+    border-radius: var(--lnk-radius-sm);
+    overflow: hidden; border: 1px solid var(--lnk-border-default);
+  }
+  .mcanvas .mthumb img { width: 100%; height: 100%; object-fit: cover; object-position: 14% 30%; display: block; }
+  .mcanvas .mhandle {
+    position: absolute; left: 50%; transform: translateX(-50%); bottom: 14px;
+    display: flex; align-items: center; gap: 8px;
+    font-size: var(--lnk-text-2xs); color: var(--lnk-text-muted);
+  }
+</style>
+</head>
+<body>
+<div class="shot" style="width:420px;height:860px;display:flex;flex-direction:column">
+
+  <div class="plan-bar" style="padding:9px 14px">
+    <span class="code">A</span>
+    <span class="name">移动端画布 · 角色卡磁贴</span>
+    <span class="spacer"></span>
+    <span class="desc" style="font-size:11px">复用 NodeTileView 磁贴规格</span>
+  </div>
+
+  <div class="phone" style="flex:1">
+    <div class="phone-status"><span>9:41</span><span>5G ▮▮▮</span></div>
+    <div class="phone-nav">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M15 19l-7-7 7-7"/></svg>
+      <span>短剧《夜色将至》</span>
+      <span style="margin-left:auto;font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted)">14 节点</span>
+    </div>
+
+    <div class="mcanvas">
+      <!-- 角色卡磁贴 -->
+      <div class="mnode">
+        <div class="t-head dim outline">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 15.5l-4.5-4.5L6 21"/></svg>
+          <span>简宁</span>
+          <span style="font-family:var(--lnk-font-mono);font-size:10px;color:var(--lnk-text-muted)">v3</span>
+        </div>
+        <div class="tile dim outline">
+          <div class="t-media dim outline">
+            <img src="turnaround-sheet.jpg" alt="简宁三视图合成图">
+            <div class="wave-cap dim outline" style="right:6px;bottom:6px;height:26px;padding:0 8px 0 3px">
+              <button class="play" aria-label="播放" style="width:20px;height:20px;flex:0 0 20px">
+                <svg viewBox="0 0 24 24" style="width:11px;height:11px"><path d="M8 5v14l11-7z"/></svg>
+              </button>
+              <span class="wave" data-bars="16" data-seed="jianing-qinglie" data-played="0.28" style="width:40px;height:16px"></span>
+              <span class="time">00:07</span>
+            </div>
+          </div>
+          <div class="t-foot">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span>清冽少年·男</span>
+            <span class="spacer"></span>
+            <span style="font-family:var(--lnk-font-mono)">v3</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 锁定条（底部 sheet） -->
+      <div class="msheet">
+        <span class="mthumb"><img src="turnaround-sheet.jpg" alt=""></span>
+        <div style="line-height:1.5;min-width:0">
+          <div style="color:var(--lnk-text-primary);font-size:var(--lnk-text-xs)">简宁 · v3 已锁定</div>
+          <div style="font-size:10px;color:var(--lnk-text-muted)">S-012 / S-018 / S-031</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="cc-btn" style="height:30px;font-size:var(--lnk-text-2xs)">换版本</span>
+      </div>
+
+      <div class="mhandle">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 20V10M18 14V6M6 18v-4"/></svg>
+        <span>长按磁贴进入编辑态</span>
+      </div>
+    </div>
+
+    <div class="phone-tabbar"><span class="on">画布</span><span>对话</span><span>资产</span><span>我的</span></div>
+  </div>
+
+  <div class="spec" style="flex-direction:column;align-items:flex-start;gap:2px;padding:8px 14px">
+    <h4 style="margin:0 0 2px">尺寸规格 · 移动端画布</h4>
+    <table style="flex-wrap:wrap;gap:0 14px">
+      <tr><td>磁贴宽</td><td>280px（对齐 NodeTileView）</td></tr>
+      <tr><td>三视图区</td><td>280 × 140（2:1 单张图）</td></tr>
+      <tr><td>磁贴底条</td><td>高 28（音色名 + 版本）</td></tr>
+      <tr><td>外置标题</td><td>12px + 版本 10px mono</td></tr>
+      <tr><td>声纹胶囊</td><td>≈112 × 26，距右/下 6px</td></tr>
+      <tr><td>锁定 sheet</td><td>高 60，缩略 40×40</td></tr>
+      <tr><td>编辑入口</td><td>长按磁贴（沿用既有长按手势）</td></tr>
+    </table>
+  </div>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>

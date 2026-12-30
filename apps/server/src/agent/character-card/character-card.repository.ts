@@ -46,6 +46,10 @@ export interface CharacterCardBindingRow {
   nodeId: string
   slot: string
   cardVersionId: string
+  /** 画布上角色卡复合节点的 id（角色卡不在画布时为 null） */
+  sourceNodeId: string | null
+  /** 对应画布边 id（锁定边的渲染锚点 / 删边解绑定位） */
+  edgeId: string | null
 }
 
 export interface CharacterCardLockSnapshot {
@@ -204,11 +208,27 @@ export class CharacterCardRepository {
     nodeId: string,
     slot: string,
     cardVersionId: string,
+    sourceNodeId?: string | null,
+    edgeId?: string | null,
   ): Promise<CharacterCardBindingRow> {
     return this.prisma.characterCardBinding.upsert({
       where: { sessionId_nodeId_slot: { sessionId, nodeId, slot } },
-      create: { userId, sessionId, nodeId, slot, cardVersionId },
-      update: { userId, cardVersionId },
+      create: {
+        userId,
+        sessionId,
+        nodeId,
+        slot,
+        cardVersionId,
+        sourceNodeId: sourceNodeId ?? null,
+        edgeId: edgeId ?? null,
+      },
+      update: {
+        userId,
+        cardVersionId,
+        // ⛔ 只在「显式传入」时覆盖来源/边锚点 —— 否则历史绑定（无来源）会被写成 null 而丢锚点
+        ...(sourceNodeId === undefined ? {} : { sourceNodeId }),
+        ...(edgeId === undefined ? {} : { edgeId }),
+      },
     })
   }
 
@@ -218,6 +238,30 @@ export class CharacterCardRepository {
 
   async findBindingsForNode(userId: string, sessionId: string, nodeId: string): Promise<CharacterCardBindingRow[]> {
     return this.prisma.characterCardBinding.findMany({ where: { userId, sessionId, nodeId } })
+  }
+
+  /** 会话内全部绑定（画布渲染锁定边用：边 → 绑定 → 版本/槽位）。 */
+  async findBindingsForSession(userId: string, sessionId: string): Promise<CharacterCardBindingRow[]> {
+    return this.prisma.characterCardBinding.findMany({
+      where: { userId, sessionId },
+      orderBy: { createdAt: 'asc' },
+    })
+  }
+
+  /** 按画布边解绑（删锁定边 ⇒ 解除约束）。只影响命中该 edgeId 的绑定。 */
+  async deleteBindingByEdge(userId: string, sessionId: string, edgeId: string): Promise<number> {
+    const res = await this.prisma.characterCardBinding.deleteMany({
+      where: { userId, sessionId, edgeId },
+    })
+    return res.count
+  }
+
+  /** 角色卡复合节点被删除时级联解绑（不得留悬空绑定）。 */
+  async deleteBindingsBySourceNode(userId: string, sessionId: string, sourceNodeId: string): Promise<number> {
+    const res = await this.prisma.characterCardBinding.deleteMany({
+      where: { userId, sessionId, sourceNodeId },
+    })
+    return res.count
   }
 
   /** 从 DB 绑定读到不可变版本快照；任一缺失或归属不匹配返回 null（由上层显式拒绝）。 */

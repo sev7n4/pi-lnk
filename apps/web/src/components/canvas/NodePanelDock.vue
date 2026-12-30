@@ -12,6 +12,8 @@ export type DockNodeType =
   | 'image'
   | 'video'
   | 'audio'
+  // ⭐ 角色卡复合节点（2026-12-30）：选中后先弹角色卡选择器，再落节点。
+  | 'characterCard'
   // 2026-10-19 节点下线：sceneComposer / mediaInput / videoComposition / worldModel / group / shot 退出联合类型。
 
 const emit = defineEmits<{

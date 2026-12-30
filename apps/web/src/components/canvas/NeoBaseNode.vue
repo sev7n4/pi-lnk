@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, watch, type Ref } from 'vue'
 import { Handle, Position, useNode } from '@vue-flow/core'
 import { parseRepairHandoff } from '@lnkpi/shared'
 import {
@@ -21,9 +21,16 @@ import {
   CANVAS_REF_PICK_ACTIVE_KEY,
   CANVAS_REF_PICK_NODE_IDS_KEY,
   CANVAS_REF_PICK_REJECT_KEY,
+  CANVAS_CHARACTER_CARD_BINDINGS_KEY,
 } from '@/composables/canvasNodeActions'
 import CanvasRefTargetIcon from '@/components/shared/CanvasRefTargetIcon.vue'
 import { incompleteBadgeLabel, isIncompleteNode } from '@/utils/incompleteNode'
+import {
+  groupBindingsByTargetNode,
+  resolveNodeLockLabel,
+  resolveNodeLockTitle,
+  type CharacterCardBindingFact,
+} from '@/utils/characterCardBindings'
 
 const props = withDefaults(
   defineProps<{
@@ -54,6 +61,29 @@ const nodeStatus = computed(() => {
   if (props.status) return resolveNeoNodeStatus(String(props.status))
   return resolveNeoNodeStatus(String(props.data?.status ?? ''))
 })
+
+/**
+ * ⭐⭐ **角色卡锁标记（2026-12-30）**。
+ *
+ * 形态决策（C6，spec 2026-12-30-character-card-canvas-lock-edge-design §1.2）：
+ * **画面上不放任何浮层胶囊** —— 视频节点的核心信息是画面本身，浮层会遮挡分镜。
+ * 锁标记改放在**节点标题栏**（`neo-node-external-title`，位于节点外部）⇒ 零遮挡。
+ *
+ * 标题栏是既有元信息区（已有 icon / 标题 / 状态点 / 未完成角标 / 交付交回徽标 /
+ * 加入 Agent 引用），加锁标记与既有模式一致，不需要新造容器。
+ *
+ * 数据来自画布页注入的**绑定事实**（服务端真相）：本节点被哪些角色卡锁定、钉的是哪一版。
+ */
+const characterCardBindings = inject<Ref<CharacterCardBindingFact[]> | null>(CANVAS_CHARACTER_CARD_BINDINGS_KEY, null)
+const nodeLockFacts = computed<CharacterCardBindingFact[]>(() => {
+  const all = characterCardBindings?.value
+  if (!all || all.length === 0) return []
+  return groupBindingsByTargetNode(all).get(nodeId) ?? []
+})
+const nodeLockLabel = computed(() => resolveNodeLockLabel(nodeLockFacts.value))
+const nodeLockTitle = computed(() => resolveNodeLockTitle(nodeLockFacts.value))
+/** 版本落后（绑定钉的版本 < 角色卡当前版本）⇒ 转琥珀告警。 */
+const nodeLockStale = computed(() => nodeLockFacts.value.some((f) => f.stale))
 
 /**
  * 「未完成」态（批次 3.1）。
@@ -222,6 +252,11 @@ const { bindings: longPressBindings } = useLongPress(() => {
           <circle cx="6" cy="18" r="3" />
           <circle cx="18" cy="16" r="3" />
         </svg>
+        <svg v-else-if="meta.icon === 'character'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <circle cx="9" cy="10" r="2.1" />
+          <path d="M20 15.5l-4.4-4.2L6.5 20" />
+        </svg>
         <svg v-else-if="meta.icon === 'input'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="17 8 12 3 7 8" />
@@ -243,6 +278,14 @@ const { bindings: longPressBindings } = useLongPress(() => {
         @mousedown.stop
       >
       <span v-else class="neo-node-title min-w-0 flex-1 truncate">{{ displayTitle }}</span>
+      <!-- ⭐ 角色卡锁标记：标题栏内承载，**画面上零浮层**（C6 裁决） -->
+      <span
+        v-if="nodeLockLabel"
+        class="neo-node-card-lock nodrag nopan shrink-0"
+        :class="{ 'is-stale': nodeLockStale }"
+        data-testid="node-character-card-lock"
+        :title="nodeLockTitle"
+      >{{ nodeLockLabel }}</span>
       <span class="neo-node-status shrink-0" :class="nodeStatus" />
       <!-- 未完成角标（批次 3.1）：回合中断时该节点没跑完 ⇒ 用户直接看得见「卡在哪」 -->
       <span
