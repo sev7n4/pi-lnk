@@ -190,6 +190,7 @@ import {
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
   CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
   CANVAS_CHARACTER_CARD_BINDINGS_KEY,
+  CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY,
   type CanvasCreateNodeFromDeliveryPayload,
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
@@ -2927,6 +2928,29 @@ function renameNodeById(nodeId: string, title: string) {
 provide(CANVAS_NODE_LOCATE_FLASH_KEY, locateFlashNodeIds)
 /** ⭐ 角色卡绑定事实 ⇒ 节点标题栏锁标记（零遮挡形态，C6 裁决） */
 provide(CANVAS_CHARACTER_CARD_BINDINGS_KEY, characterCardBindings)
+/**
+ * SSE 角色卡产物卡 B′「锁定到节点」CTA：按 cardId 回读角色卡，投影成画布角色卡复合节点。
+ * ⚠️ 只投影、不建绑定 —— 绑定仍由用户拖线完成（乙方案：绑定是 SSOT）。
+ */
+provide(CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY, (cardId: string) => {
+  void (async () => {
+    try {
+      const card = (await characterCardsApi.get(cardId)).data.data
+      const version =
+        card.versions?.find((v) => v.id === card.currentVersionId) ??
+        card.versions?.[0] ??
+        card.currentVersion ??
+        null
+      if (!version) {
+        ElMessage.error('该角色卡没有可用版本')
+        return
+      }
+      createCharacterCardNode({ ...card, currentVersion: version })
+    } catch {
+      ElMessage.error('读取角色卡失败，请稍后重试')
+    }
+  })()
+})
 provide(CANVAS_NODE_RENAME_KEY, renameNodeById)
 
 /**

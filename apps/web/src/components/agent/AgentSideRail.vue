@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { computed, inject, ref, reactive, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useAgentMobileLayout } from '@/composables/useAgentMobileLayout'
 import { useThinkingByModel } from '@/composables/useThinkingByModel'
 import { useModelSelectorOptions } from '@/composables/useModelSelectorOptions'
@@ -45,6 +45,7 @@ import anchorBadge from '@/assets/icons/anchor-badge.png'
 // 收窄用 `as GroupColorKey`（与 groupColors.ts 的 normalizeGroupColorKey 同范式；
 // 运行时仍由 includes 真正把关，as 只为过类型系统）。
 import { GROUP_COLOR_KEYS, type GroupColorKey } from '@/components/canvas/groupColors'
+import { CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY } from '@/composables/canvasNodeActions'
 import { buildTurnReceipt } from './composer/turnReceipt'
 import type { AgentStreamMessage } from '@/stores/agent'
 import ConversationShareSheet from '@/components/agent/ConversationShareSheet.vue'
@@ -1055,6 +1056,11 @@ const openSubagentPart = ref<SubagentTaskPart | null>(null)
 function onOpenSubagentTask(part: SubagentTaskPart): void {
   openSubagentPart.value = part
   subagentTaskOpen.value = true
+}
+/** B′ 角色卡产物卡「锁定到节点」CTA：透传到 CanvasPage 投影角色卡节点（null 兜底=独立渲染降级）。 */
+const addCharacterCardById = inject(CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY, null)
+function onLockCharacterCard(cardId: string): void {
+  addCharacterCardById?.(cardId)
 }
 // M1-3：动态并入下拉；二轮 R4（2026-11-18）：dockSkills 加载抽为 useDockSkills 组合式，
 // 与 MobileCanvasShell（移动端技能中心）共用同一数据源——单一事实源，禁第二份加载逻辑。
@@ -3867,6 +3873,7 @@ defineExpose({
                   @ask-submit="propose.onAskSubmit"
                   @ask-cancel="propose.onAskCancel"
                   @open-subagent-task="onOpenSubagentTask"
+                  @lock-character-card="onLockCharacterCard"
                 />
                 <!-- 流式归一补位（2026-11-03 移动端复测）：钉底块退役后，「发消息 → 首个
                      timeline part（【思考】）到达」的空窗期什么都不渲染，「正在准备…」

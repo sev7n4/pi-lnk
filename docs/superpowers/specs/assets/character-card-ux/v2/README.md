@@ -121,6 +121,17 @@ agent 的 `character_card_bind`（`services/pi-runtime/src/tools/character-card.
 它建的绑定没有 `edgeId` ⇒ 画布上**不出现锁定边**，只在**节点标题栏锁标记**上可见。
 这是乙方案的必然结果（边是视图，agent 不连线就没有边），不是缺陷。
 
+## 0.3 · 第 7 轮：SSE 产物卡 B′ 落地（已完成）
+
+**范围**：把第 3 轮定稿的 **B′ 分栏精简版**真正落到 SSE 对话流（规格 `2026-12-30-character-card-canvas-lock-edge-design.md` §8.1.2，从 §10 非目标移出）。
+
+| 层 | 落点 |
+|---|---|
+| 数据单源 | `CharacterCardService.create`/`update` 返回附 `name`/`turnaroundUrl`/`voiceProfileId`/`voiceRefUrl`/`voiceSource` ⇒ `tool_result` 单帧自包含，live 与历史回放同源；**pi-runtime 零改动**（原本即透传 `res.data`） |
+| 时间线 | `turnTimeline.ts` 新增 `kind:'character_card'` part + `parseCharacterCardToolResult`，由 `character_card_create`/`update` 成功回执派生；稳定 id `character-card:<cardId>` |
+| 组件 | `AgentCharacterCardB2.vue`：PC 440×188（左图 288×144 `contain` 零裁切 / 右栏 152 仅类型徽标+vN+名称+18 根波形音色胶囊 / 底条 🔒+🕐 纯图标 tooltip + 唯一 CTA）；窄栏/移动端 container query 切上下结构 |
+| CTA | 「锁定到节点」→ `CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY` → `CanvasPage` 投影角色卡复合节点；**只投影、不建绑定**（乙方案不变式，绑定仍由拖线完成） |
+
 ## 0.05 · 第 4 轮：连线即绑定 vs 锁定到节点（待裁决）
 
 **用户提问**：如果角色卡作为画布上【图片+音频】复合节点，连线到视频分镜节点就完成了管线绑定，视频节点显示该角色的两个参考芯片 —— 为什么还需要「锁定到节点」？

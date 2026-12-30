@@ -23,7 +23,7 @@
 
 | # | 裁决 | 状态 |
 |---|---|---|
-| C1 | SSE 对话流产物卡 = **B′ 分栏精简版**（左图 288×144 = 2:1 原比例零裁切 / 右栏仅名称 + 音色胶囊 + 当前版本 / 底条 🔒 + 🕐 图标） | ✅ 已定稿（**本轮不落地**，见 §10） |
+| C1 | SSE 对话流产物卡 = **B′ 分栏精简版**（左图 288×144 = 2:1 原比例零裁切 / 右栏仅名称 + 音色胶囊 + 当前版本 / 底条 🔒 + 🕐 图标） | ✅ 已定稿并落地（见 §8.1.2） |
 | C2 | 绑定机制 = **乙方案**：绑定是 SSOT，连线是视图 | ✅ 已确认 |
 | C3 | **正式推翻 D1**「画布不做角色卡节点类型」⇒ 画布角色卡 = **复合节点** | ✅ 已确认 |
 | C4 | 锁定边信息承载 = **V1**（线上小锁徽标 + 节点侧锁标记） | ✅ 本轮确认 |
@@ -357,6 +357,22 @@ flowchart TD
 客户端写面 = `PATCH /sessions/:id/canvas`（`add_node` / `add_edge` / `set_viewport`）。
 `add_node` 的 `nodeType` **不**受 `agentContract.NODE_TYPES` 约束（那个白名单只管 agent 动作）⇒
 `characterCard` 可正常落库；但 `status` 属服务端专属键（`SERVER_OWNED_NODE_DATA_KEYS`）会被客户端 PATCH 剥除（对本功能无影响）。
+`characterCard` 可正常落库；但 `status` 属服务端专属键（`SERVER_OWNED_NODE_DATA_KEYS`）会被客户端 PATCH 剥除（对本功能无影响）。
+
+### 8.1.2 SSE 产物卡 B′ 落地（第 7 轮）
+
+**裁决**：C1 定稿的 **B′ 分栏精简版**正式落地（从 §10 非目标移至已实现）。
+
+| 层 | 落点 | 口径 |
+| --- | --- | --- |
+| 自包含快照 | `CharacterCardService.create` / `update` 返回附 `name` / `turnaroundUrl` / `voiceProfileId` / `voiceRefUrl` / `voiceSource` | 角色卡是 user 级资产、无 `node_status`/`artifact` 事件 ⇒ 让 `tool_result` 单帧自包含，**live SSE 与历史 executionEvents 重放同源**、零异步回读、零第二份真相 |
+| 时间线派生 | `turnTimeline.ts` 新增 `kind:'character_card'` part + `parseCharacterCardToolResult` | 由 `character_card_create`/`character_card_update` 的成功 `tool_result` 派生；稳定 id `character-card:<cardId>` ⇒ update 追加版本时原地刷新；失败回执不派生；不计入「已生成 N 个产物」 |
+| 渲染 | `AgentCharacterCardB2.vue` + `AgentTurnTimeline.vue` | PC 440×188（左图 288×144 = 2:1 `contain` 零裁切 / 右栏 152 仅类型徽标 + vN + 名称 + 18 根波形音色胶囊 / 底条 🔒+🕐 纯图标 + tooltip + 唯一 CTA）；窄栏/移动端用 container query 切上下结构（图上 2:1 整张 + 紧凑信息条） |
+| CTA 接线 | `CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY` → `CanvasPage` | 「锁定到节点」按 cardId 回读角色卡并投影成画布角色卡复合节点；**只投影、不建绑定** —— 绑定仍由用户拖线完成（乙方案不变式） |
+| 令牌 / 零遮挡 | 全 `--lnk-*` 令牌；音色胶囊在右栏内（不压图面） | 与画布角色卡节点 `CanvasNodeCharacterCard.vue` 同一套尺寸语言；无 `voiceRefUrl` 时禁用播放、时长保持 `00:00`（不造假） |
+
+⚠️ **pi-runtime 零改动**：runtime 原本就透传 `res.data`（`services/pi-runtime/src/tools/character-card.ts` 的 `call()`），服务端扩展返回值即自动进入 `tool_result` ⇒ 无需发版 runtime。
+
 
 ---
 
@@ -376,7 +392,6 @@ flowchart TD
 
 | 项 | 理由 |
 |---|---|
-| SSE 对话流产物卡 B′ 落地 | C1 已定稿，但属对话流渲染管线，与画布侧相互独立，本轮先落画布侧闭环 |
 | 编辑态（长按 → 图片/语音 studio → 每次更新产生新版本） | C7 用户明确暂缓 |
 | 角色卡管理台（`CharacterCardsPage`）重设计 | 本轮不动（见 §6） |
 | 锁定边噪音治理开关（「显示锁定边」） | 短剧规模下的真实需求，但属画布工具栏增强，可在锁定边落地后单独一轮 |
