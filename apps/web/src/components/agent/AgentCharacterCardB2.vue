@@ -370,12 +370,14 @@ const historyTitle = computed(() =>
 }
 .sse-cc-b2__wave i {
   display: block;
-  width: 1.5px;
-  min-width: 1.5px;
+  flex: 1 1 0;
+  min-width: 1px;
   border-radius: 1px;
   background: var(--lnk-text-muted);
 }
 .sse-cc-b2__duration {
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-family: var(--lnk-font-mono);
   font-size: var(--lnk-text-2xs);
   color: var(--lnk-text-muted);

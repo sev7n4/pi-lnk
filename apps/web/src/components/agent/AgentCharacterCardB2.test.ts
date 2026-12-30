@@ -49,6 +49,13 @@ describe('AgentCharacterCardB2 — B′ 分栏精简版', () => {
     expect(w.findAll('[data-testid="sse-cc-wave"] i')).toHaveLength(18)
   })
 
+  it('音色胶囊波形条自适应收缩、时长单行不换行（44px 波形区不溢出）', () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'AgentCharacterCardB2.vue'), 'utf8')
+    expect(src).toMatch(/\.sse-cc-b2__wave\s*\{[^}]*width:\s*44px[^}]*overflow:\s*hidden/)
+    expect(src).toMatch(/\.sse-cc-b2__wave i\s*\{[^}]*flex:\s*1 1 0[^}]*min-width:\s*1px/)
+    expect(src).toMatch(/\.sse-cc-b2__duration\s*\{[^}]*white-space:\s*nowrap/)
+  })
+
   it('底条 🔒 / 🕐 纯图标 + tooltip，锁定数角标命中才出现', () => {
     const w = mountCard({ lockedCount: 3, historyVersionCount: 3 })
     const lock = w.find('[data-testid="sse-cc-lock-icon"]')
