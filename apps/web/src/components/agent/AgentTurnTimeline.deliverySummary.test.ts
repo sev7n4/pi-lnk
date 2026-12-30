@@ -408,7 +408,7 @@ describe('AgentTurnTimeline — 多产物默认展开与方案 C 细线圆形按
     w.unmount()
   })
 
-  it('静态契约：更多按钮为细线 + 圆形无框按钮，非长条框，仅用 --lnk-* 令牌', () => {
+  it('静态契约：更多按钮为细线 + 圆形描边按钮，非长条框，仅用已定义的 --lnk-* 令牌', () => {
     const src = readSelf()
     expect(src).toContain('.delivery-more {')
     expect(src).toContain('background: transparent;')
@@ -417,5 +417,12 @@ describe('AgentTurnTimeline — 多产物默认展开与方案 C 细线圆形按
     expect(src).toContain('border-radius: 50%;')
     const block = src.slice(src.indexOf('/* E2-A-DELIVERY-BEGIN'), src.indexOf('/* E2-A-DELIVERY-END */'))
     expect(block).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+    // 回归护栏：--lnk-border 未定义曾导致圆框/细线在 computed-value 时整体失效，真机只剩箭头
+    const tokenCss = readFileSync(join(here, '../../styles/design-tokens.css'), 'utf8')
+    const defined = new Set(tokenCss.match(/--lnk-[a-z0-9-]+(?=\s*:)/g) ?? [])
+    const used = block.match(/var\((--lnk-[a-z0-9-]+)/g)?.map((m) => m.slice(4)) ?? []
+    expect(used.length).toBeGreaterThan(0)
+    expect(used.filter((t) => !defined.has(t))).toEqual([])
+    expect(block).toContain('border: 1px solid var(--lnk-border-strong);')
   })
 })

@@ -1,5 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { resetAudioPlaybackForTest } from '@/utils/audioPlayback'
 import AgentDeliveryLongCard from './AgentDeliveryLongCard.vue'
 import type { DeliveryItem } from './deliverySummary'
 
@@ -27,6 +31,7 @@ function mountCard(
 
 afterEach(() => {
   vi.useRealTimers()
+  resetAudioPlaybackForTest()
 })
 
 describe('AgentDeliveryLongCard — 截图复刻基础态（紫色框）', () => {
@@ -43,18 +48,27 @@ describe('AgentDeliveryLongCard — 截图复刻基础态（紫色框）', () =>
     w.unmount()
   })
 
-  it('HTML 产物出代码图标；纯文本出 T 文档图标，副标题剥标签计可见字数', () => {
+  it('HTML 出加粗 </> 徽记、纯文本出纯粗 T 徽记（方案 A），副标题剥标签计可见字数', () => {
     const html = mountCard(
       textItem({ format: 'html' }),
       { id: 't1', type: 'text', data: { format: 'html', content: '<style>.a{}</style><p>正文</p>' } },
     )
-    expect(html.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(true)
+    const htmlIcon = html.find('[data-testid="delivery-tile-icon-html"]')
+    expect(htmlIcon.exists()).toBe(true)
+    expect(htmlIcon.findAll('path').map((p) => p.attributes('d')).join('|')).toBe(
+      'm9 7-5 5 5 5M15 7l5 5-5 5M13.5 5.5l-3 13',
+    )
+    expect(htmlIcon.attributes('stroke-width')).toBe('2.2')
+    expect(html.find('[data-testid="delivery-tile-icon-text"]').exists()).toBe(false)
     expect(html.find('.delivery-text-card__subtitle').text()).toBe('共 2 字')
     html.unmount()
 
     const plain = mountCard()
+    const textIcon = plain.find('[data-testid="delivery-tile-icon-text"]')
+    expect(textIcon.exists()).toBe(true)
+    expect(textIcon.findAll('path').map((p) => p.attributes('d')).join('|')).toBe('M5 6.5h14M12 6.5V18')
+    expect(textIcon.attributes('stroke-width')).toBe('2.6')
     expect(plain.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(false)
-    expect(plain.find('.delivery-text-card__icon').exists()).toBe(true)
     plain.unmount()
   })
 
@@ -133,19 +147,47 @@ describe('AgentDeliveryLongCard — hover / 长按显现态（橙色框）', () 
   })
 })
 
-describe('AgentDeliveryLongCard — 音频产物同步长条卡', () => {
+describe('AgentDeliveryLongCard — 音频产物同步长条卡（原尺寸图标 + 右下角全透明 ▶）', () => {
   const audioItem = textItem({ nodeId: 'a1', nodeType: 'audio', title: '旁白 · 第 1 场' })
   const audioNode = {
     id: 'a1',
     type: 'audio',
     data: { url: '/api/uploads/x/voice.mp3', durationMs: 65000, prompt: '温柔旁白' },
   }
+  const playSpy = vi.fn()
+  const pauseSpy = vi.fn()
 
-  it('波形图标 + 时长副标题 + 音频语义 aria/title，定位常驻右中', () => {
+  beforeEach(() => {
+    playSpy.mockReset()
+    pauseSpy.mockReset()
+    Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+      configurable: true,
+      value: playSpy,
+    })
+    Object.defineProperty(HTMLMediaElement.prototype, 'pause', {
+      configurable: true,
+      value: pauseSpy,
+    })
+  })
+
+  it('原有 48px 波形图标盒 + 右下角全透明 ▶ + 时长副标题 + 音频语义 aria/title，定位常驻右中', () => {
     const w = mountCard(audioItem, audioNode)
     const card = w.find('[data-test="delivery-tile-a1"]')
     expect(card.classes()).toContain('delivery-text-card')
+    const iconBox = card.find('.delivery-text-card__icon-box')
+    expect(iconBox.classes()).not.toContain('is-audio-wave')
+    expect(iconBox.classes()).not.toContain('is-media-thumb')
     expect(card.find('[data-testid="delivery-tile-icon-audio"]').exists()).toBe(true)
+    expect(card.find('[data-testid="delivery-tile-icon-music"]').exists()).toBe(false)
+    expect(card.find('[data-testid="mobile-node-waveform"]').exists()).toBe(false)
+    const play = card.find('button[data-testid="delivery-tile-play"]')
+    expect(play.classes()).toContain('delivery-text-card__play--bare')
+    expect(play.classes()).not.toContain('delivery-text-card__play--corner')
+    expect(play.classes()).not.toContain('delivery-text-card__play--glass')
+    expect(play.attributes('data-test')).toBe('delivery-audio-play-a1')
+    expect(play.attributes('aria-label')).toBe('播放音频 旁白 · 第 1 场')
+    expect(play.find('[data-testid="delivery-tile-pause-icon"]').exists()).toBe(false)
+    expect(card.find('[data-testid="delivery-tile-audio"]').attributes('src')).toBe('/api/uploads/x/voice.mp3')
     expect(card.find('[data-testid="delivery-tile-icon-html"]').exists()).toBe(false)
     expect(card.find('[data-testid="delivery-tile-name"]').text()).toBe('旁白 · 第 1 场')
     expect(card.find('.delivery-text-card__subtitle').text()).toBe('1:05')
@@ -153,6 +195,180 @@ describe('AgentDeliveryLongCard — 音频产物同步长条卡', () => {
     expect(card.find('[data-test="delivery-edit-a1"]').attributes('title')).toBe('编辑音频')
     expect(card.find('[data-test="delivery-add-a1"]').attributes('title')).toBe('添加音频节点到当前画布')
     expect(card.find('[data-test="delivery-locate-a1"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('音频图标缩至 20px 靠左、播放三角错放右下互不遮挡；三角全透明无底且禁用 backdrop-filter', () => {
+    const w = mountCard(audioItem, audioNode)
+    expect(w.find('.delivery-text-card__icon-box').classes()).toContain('is-audio-type')
+    w.unmount()
+
+    const here = dirname(fileURLToPath(import.meta.url))
+    const src = readFileSync(join(here, 'AgentDeliveryLongCard.vue'), 'utf8')
+    const tokenCss = readFileSync(join(here, '../../styles/design-tokens.css'), 'utf8')
+    const defined = new Set(tokenCss.match(/--lnk-[a-z0-9-]+(?=\s*:)/g) ?? [])
+    const used = src.match(/var\((--lnk-[a-z0-9-]+)/g)?.map((m) => m.slice(4)) ?? []
+    expect(used.length).toBeGreaterThan(0)
+    expect(used.filter((t) => !defined.has(t))).toEqual([])
+
+    const bare = src.slice(src.indexOf('.delivery-text-card__play--bare {'))
+    // ⛔ backdrop-filter 会把兄弟元素（波形/音符）采样并模糊 ⇒ 类型图标又糊又脏
+    expect(bare).not.toContain('backdrop-filter')
+    // ⭐ 判据必须限定在 --bare 规则块内（文件尾部切片会命中别处的同名声明）
+    const bareBlock = bare.slice(0, bare.indexOf('}'))
+    expect(bareBlock).toContain('background: transparent;')
+    expect(bareBlock).toContain('border: 0;')
+    expect(bareBlock).toContain('color: var(--lnk-hi-bg);')
+    // 三角错放右下（flex 贴右下角），与靠左的类型图标零重叠
+    expect(bareBlock).toContain('align-items: flex-end;')
+    expect(bareBlock).toContain('justify-content: flex-end;')
+    // ⭐ 触控热区：按钮本体铺满 48px 图标盒（= 真实 48px 热区，≥ --lnk-touch-target 44）
+    // ⛔ 不用 ::before 透明层扩热区：那样会盖住类型图标 ⇒ 点图标变成「播放」而非「打开阅读器」
+    expect(bareBlock).toContain('width: 100%;')
+    expect(bareBlock).toContain('height: 100%;')
+    expect(bare).not.toContain('.delivery-text-card__play--bare::before')
+    // 铺满的前提：按钮是绝对定位且不被 flex 布局压缩（否则 width:100% 不成立）
+    expect(bareBlock).toContain('inset: 0;')
+    expect(bareBlock).toContain('margin: 0;')
+    // 图标盒本体 48px ⇒ 热区 48px ≥ --lnk-touch-target
+    const boxBlock = src.slice(src.indexOf('.delivery-text-card__icon-box {'))
+    const boxBody = boxBlock.slice(0, boxBlock.indexOf('}'))
+    expect(boxBody).toContain('width: 48px;')
+    expect(boxBody).toContain('height: 48px;')
+    expect(tokenCss).toContain('--lnk-touch-target:')
+    expect(src).toContain('.delivery-text-card__icon-box.is-audio-type .delivery-text-card__icon {')
+    expect(src).toContain('width: 20px;')
+    expect(src).not.toContain('delivery-text-card__play--corner')
+  })
+
+  it('回归护栏：视频的 ▶ 徽记尺寸不被音频改造误改（保持 11px，与 master 一致）', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const src = readFileSync(join(here, 'AgentDeliveryLongCard.vue'), 'utf8')
+    const base = src.slice(src.indexOf('.delivery-text-card__play svg {'))
+    const block = base.slice(0, base.indexOf('}'))
+    expect(block).toContain('width: 11px;')
+    expect(block).toContain('height: 11px;')
+  })
+
+  it('音频播放按钮不吃掉长按：长按图标盒仍能显现编辑/＋号，且长按后的合成 click 不触发播放', async () => {
+    const w = mountCard(audioItem, audioNode)
+    const card = w.find('.delivery-text-card')
+    const play = w.find('button[data-test="delivery-audio-play-a1"]')
+    // ⭐ 触摸从播放按钮发起（真实场景：手指按在图标盒上）⇒ 必须冒泡到卡片的长按计时器
+    await play.trigger('touchstart')
+    await new Promise((r) => setTimeout(r, 620))
+    await play.trigger('touchend')
+    expect(card.classes()).toContain('is-actions-visible')
+    // 长按后紧随的合成 click 落到播放按钮上 ⇒ 必须被吞掉，不能开始播放
+    await play.trigger('click')
+    expect(w.find('[data-testid="delivery-tile-pause-icon"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('音色 / 综合音频 / 缺省节点保持波形图标；音乐节点（audioKind=music）切换音符图标，▶ 仍在', async () => {
+    for (const audioKind of ['voice', 'design', undefined]) {
+      const w = mountCard(audioItem, {
+        id: 'a1',
+        type: 'audio',
+        data: { url: '/api/uploads/x/voice.mp3', ...(audioKind ? { audioKind } : {}) },
+      })
+      expect(w.find('[data-testid="delivery-tile-icon-audio"]').exists(), `audioKind=${audioKind}`).toBe(true)
+      expect(w.find('[data-testid="delivery-tile-icon-music"]').exists()).toBe(false)
+      w.unmount()
+    }
+
+    const music = mountCard(audioItem, {
+      id: 'a1',
+      type: 'audio',
+      data: { url: '/api/uploads/x/bgm.mp3', audioKind: 'music', durationMs: 32000 },
+    })
+    expect(music.find('[data-testid="delivery-tile-icon-music"]').exists()).toBe(true)
+    expect(music.find('[data-testid="delivery-tile-icon-audio"]').exists()).toBe(false)
+    expect(music.find('.delivery-text-card__subtitle').text()).toBe('0:32')
+    await music.find('button[data-test="delivery-audio-play-a1"]').trigger('click')
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    expect(music.emitted('open')).toBeUndefined()
+    music.unmount()
+  })
+
+  it('缺省 audioKind 但模型为音乐分类时，按既有模型目录派生出音符图标（不嗅探 prompt）', () => {
+    const w = mountCard(audioItem, {
+      id: 'a1',
+      type: 'audio',
+      data: { url: '/api/uploads/x/bgm.mp3', audioModel: 'platform::stepaudio-3-music-preview', prompt: '安静的钢琴' },
+    })
+    expect(w.find('[data-testid="delivery-tile-icon-music"]').exists()).toBe(true)
+    expect(w.find('[data-testid="delivery-tile-icon-audio"]').exists()).toBe(false)
+    w.unmount()
+
+    const tts = mountCard(audioItem, {
+      id: 'a1',
+      type: 'audio',
+      data: { url: '/api/uploads/x/voice.mp3', audioModel: 'platform::step-tts-mini', prompt: '一段音乐感旁白' },
+    })
+    expect(tts.find('[data-testid="delivery-tile-icon-audio"]').exists()).toBe(true)
+    expect(tts.find('[data-testid="delivery-tile-icon-music"]').exists()).toBe(false)
+    tts.unmount()
+  })
+
+  it('▶ 点击就地播放（不打开阅读器），播放中切暂停图标，再点暂停', async () => {
+    const w = mountCard(audioItem, audioNode)
+    const play = w.find('button[data-test="delivery-audio-play-a1"]')
+    const audio = w.find('[data-testid="delivery-tile-audio"]')
+
+    await play.trigger('click')
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    expect(w.emitted('open')).toBeUndefined()
+    await audio.trigger('play')
+    expect(play.attributes('title')).toBe('暂停音频')
+    expect(play.attributes('aria-label')).toBe('暂停音频 旁白 · 第 1 场')
+    expect(play.find('[data-testid="delivery-tile-pause-icon"]').exists()).toBe(true)
+
+    await play.trigger('click')
+    expect(pauseSpy).toHaveBeenCalledTimes(1)
+    expect(w.emitted('open')).toBeUndefined()
+    await audio.trigger('pause')
+    expect(play.attributes('title')).toBe('播放音频')
+    expect(play.find('[data-testid="delivery-tile-pause-icon"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('播完自动复位为 ▶ 播放图标并释放互斥占用', async () => {
+    const w = mountCard(audioItem, audioNode)
+    const audio = w.find('[data-testid="delivery-tile-audio"]')
+    const play = w.find('button[data-test="delivery-audio-play-a1"]')
+    await play.trigger('click')
+    await audio.trigger('play')
+    expect(play.attributes('title')).toBe('暂停音频')
+    await audio.trigger('ended')
+    expect(play.attributes('title')).toBe('播放音频')
+    expect(play.find('[data-testid="delivery-tile-pause-icon"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('两个音频卡互斥：后播者抢占时暂停先播者；卸载时停止仍在播放的音频', async () => {
+    const a = mountCard(audioItem, audioNode)
+    const b = mountCard(
+      textItem({ nodeId: 'a2', nodeType: 'audio', title: '旁白 · 第 2 场' }),
+      { id: 'a2', type: 'audio', data: { url: '/api/uploads/x/voice2.mp3' } },
+    )
+    await a.find('button[data-test="delivery-audio-play-a1"]').trigger('click')
+    await a.find('[data-testid="delivery-tile-audio"]').trigger('play')
+    expect(a.find('button[data-test="delivery-audio-play-a1"]').attributes('title')).toBe('暂停音频')
+    await b.find('button[data-test="delivery-audio-play-a2"]').trigger('click')
+    await b.find('[data-testid="delivery-tile-audio"]').trigger('play')
+    expect(b.find('button[data-test="delivery-audio-play-a2"]').attributes('title')).toBe('暂停音频')
+    expect(pauseSpy).toHaveBeenCalledTimes(1)
+    b.unmount()
+    expect(pauseSpy).toHaveBeenCalledTimes(2)
+    a.unmount()
+  })
+
+  it('无 url 时不渲染死播放按钮，回退静态波形图标', () => {
+    const w = mountCard(audioItem, { id: 'a1', type: 'audio', data: { durationMs: 65000 } })
+    expect(w.find('button[data-testid="delivery-tile-play"]').exists()).toBe(false)
+    expect(w.find('[data-testid="delivery-tile-icon-audio"]').exists()).toBe(true)
+    expect(w.find('.delivery-text-card__subtitle').text()).toBe('1:05')
     w.unmount()
   })
 
