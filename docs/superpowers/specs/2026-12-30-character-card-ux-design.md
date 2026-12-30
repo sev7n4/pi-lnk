@@ -204,6 +204,35 @@ flowchart TD
 | `CharacterCardLockPanel.vue` | `components/canvas/` | 底部工具条锁定区（槽位列表） |
 | `CharacterCardArtifactCard.vue` | `components/agent/` | 回合角色卡产物卡 |
 
+### 5.1.1 视觉规格（对齐视觉稿，禁止自造色值）
+
+全部取值来自线上 `apps/web/src/styles/design-tokens.css`（深色主题 `data-theme='dark'`）：
+
+| 用途 | 令牌 | 值 |
+|---|---|---|
+| 画布底 | `--lnk-surface-canvas` | `#131318` |
+| 面板 / 抽屉底 | `--lnk-surface-base` | `#1a1a21` |
+| 抬升面（卡片 / 输入框） | `--lnk-surface-raised` | `#1f2430` |
+| 品牌主色（主按钮 / 选中 tab） | `--lnk-accent` | `#6d5dfc` |
+| 品牌悬停 | `--lnk-accent-hover` | `#5b4ce6` |
+| 表面积上的品牌文字 | `--lnk-accent-text` | `#a89dff` |
+| 品牌弱底（徽标底） | `--lnk-accent-strong` / `--lnk-purple-700` | `#4a3bc4` |
+| 分隔线 | `--lnk-border-default` | `rgba(255,255,255,.12)` |
+| 主文字 | `--lnk-ink-50` | `#f7f8fa` |
+| 次文字 | `--lnk-ink-400` | `#9aa3b2` |
+| 弱文字 | `--lnk-ink-500` | `#7a8391` |
+| 警告（超上限 / 旧版在用） | `--lnk-amber-400` | `#fbbf24` |
+| 危险（归档 / 删除） | `--lnk-red-400` | `#f87171` |
+| 透明区棋盘格 | `--neo-checker-a/b` | `#101013` / `#2e2e35` |
+
+字号与圆角：标题 `20/16px SemiBold`、正文 `13px`、辅助 `11–12px`、徽标 `10px`；
+圆角用 `--lnk-radius-sm/md/lg/xl`（6/8/12/16）；库卡单元宽 `140px`、缩略高 `80px`；
+面板宽 `312px`；详情抽屉宽 `480px`；向导宽 `720px`。
+
+字体：`Inter`（数字与拉丁，`JetBrains Mono` 承载版本号 v1/v2）+ `Noto Sans SC`（中文）。
+
+**禁止**：为角色卡引入专属主题色、禁止 `rgba(0,0,0,#000)` 纯黑、禁止在卡片内出现三行以上信息层。
+
 ### 5.2 API 缺口（后端需补，均为小增量）
 
 | # | 缺口 | 为什么必需 | 建议 |
