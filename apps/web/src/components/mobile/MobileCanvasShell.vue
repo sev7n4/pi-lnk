@@ -29,8 +29,6 @@ import './MobileCanvasEdge.css'
 import MobileTopBar from './MobileTopBar.vue'
 import MobileTabBar from './MobileTabBar.vue'
 import MobileSaveStatus from './MobileSaveStatus.vue'
-import MobileNodeStatusBar from './MobileNodeStatusBar.vue'
-import type { MobilePendingNode } from '@/composables/mobileNodeTaskSummary'
 import DiscoverPane from './DiscoverPane.vue'
 import ProfilePane from './ProfilePane.vue'
 import MobileCanvasCreateFab from './MobileCanvasCreateFab.vue'
@@ -123,9 +121,12 @@ const props = defineProps<{
    *  的尺寸计算——48=48 无内缩余量，窗态下 ＋FAB 直接不渲染，由 composer 盖住这一带） */
   composerVisible: boolean
   /** 画布视图可见（跨形态真相源：窗态 / 沉浸满屏 / 画布页签门态三形态共用，§16-②）。
-   *  节点状态栏与保存状态行的门控判据——有画布在眼前，待确认/生成中就该看见（真机走查
-   *  2026-10-27 实证：定位切画布=窗态看不到确认/取消，点节点进 viewer 才有决策按钮）。 */
+   *  保存状态行门控判据；任务胶囊已于 2026-12-31 迁至对话页 composer 上沿。 */
   canvasViewVisible: boolean
+  /** 任务 sheet 开关（2026-12-31 提升由 CanvasPage 持有：对话页 composer 上沿的
+   *  任务胶囊与画布壳层共用同一张 sheet） */
+  taskSheetOpen?: boolean
+  onCloseTaskSheet?: () => void
   /** ── 共享动作（CanvasPage 核心逻辑）── */
   onTabChange: (tab: MobileAppTab) => void
   onSave: () => void
@@ -174,15 +175,6 @@ const props = defineProps<{
   onViewerEditSave: (nodeId: string, prompt: string) => void
   /** 问题③ v2：文本内容就地编辑保存（viewer 内消化）⇒ 页面层 patchNodeData({content}) */
   onViewerContentSave: (nodeId: string, content: string) => void
-  /** ── R3-T4 壳层聚合状态栏（D-C 状态机的壳层聚合）── */
-  /** 正在生成的节点数（0 = 无） */
-  nodeGeneratingCount: number
-  /** 待确认节点（id + 标题）——空数组 = 无 */
-  nodePendingNodes: MobilePendingNode[]
-  /** 生成已耗时（无则不显示） */
-  nodeGeneratingElapsed?: string
-  /** 2026-11-22 决策面收归对话页：状态带只发 go-chat（切 Tab），
-   *  壳层转发到既有 onTabChange('chat')；不再有确认/拒绝 prop。 */
   /** 会话级分享：chat 页签「分享会话」入口触发（可选，测试挂载可不传）。
    *  2026-11-05：勾选态/取消桥接已下线——对话页只有这一个入口，其余全在卡片内。 */
   onShare?: () => void
@@ -288,9 +280,8 @@ function openMobilePlans() {
   showMobilePlans.value = true
 }
 
-/** ＋FAB 新建 sheet / 任务 sheet —— 纯移动端入口承载（D-2） */
+/** ＋FAB 新建 sheet —— 纯移动端入口承载（D-2）；任务 sheet 开关已提升到 CanvasPage */
 const showMobileCreateSheet = ref(false)
-const showMobileTaskSheet = ref(false)
 /** F3（2026-11-17 P3 真机修复）：发现页「技能」入口 → 底部 sheet 承载技能中心（market tab）。 */
 const showSkillCenterSheet = ref(false)
 /** 连接器（mcp-connector Task 6）：发现页「连接器」入口 → 底部 sheet 承载 ConnectorSheet，
@@ -315,24 +306,12 @@ function onMobileAssetAddToAgent(asset: CanvasAssetItem) {
 }
 function onMobileTaskLocate(payload: { recordId: string; nodeId?: string | null }) {
   props.historyLocate(payload)
-  showMobileTaskSheet.value = false
+  props.onCloseTaskSheet?.()
 }
 function onMobileTaskRetry(nodeId: string) {
   props.historyRetry(nodeId)
-  showMobileTaskSheet.value = false
+  props.onCloseTaskSheet?.()
 }
-
-/** 任务轮询（原顶栏 ⋯ 动态项徽标）：2026-10-30 ⋯ 菜单整体移除后徽标失去消费方，
- *  轮询随之退役——任务进展经 MobileNodeStatusBar 聚合状态栏常驻可见（真源仍在页面层）。 */
-
-/**
- * R3-T4：底部带互斥判据——有节点任务状态（生成中 / 待确认）时，
- * 让位给 `MobileNodeStatusBar`（与 `MobileSaveStatus` 同带，不能重叠）。
- * ⚠️ 保存失败的优先级更高（丢数据比任务态更急）——那条在模板里单独判。
- */
-const hasNodeTaskState = computed(
-  () => props.nodeGeneratingCount > 0 || props.nodePendingNodes.length > 0,
-)
 
 /** 登录态变化：未登录收回到对话页签并关账号面板（移动端落点纪律） */
 watch(
@@ -365,26 +344,12 @@ watch(
   />
   <!-- 2026-10-21：自动保存状态行——静默成功只报异常（失败红胶囊可点重试，保存中仅呼吸点）；
        多选态不出（与动作条抢位）。
-       ⚠️ 与 R3-T4 的节点状态栏**互斥**：保存失败优先（丢数据比任务态更急），
-       否则有节点任务时让位给状态栏（两者同在底部带，会重叠）。 -->
+       2026-12-31：任务胶囊已迁至对话页 composer 上沿，不再与本行分担底部带。 -->
   <MobileSaveStatus
-    v-if="canvasViewVisible && !multiSelectActive && (saveFailed || !hasNodeTaskState)"
+    v-if="canvasViewVisible && !multiSelectActive"
     :saving="saving"
     :failed="saveFailed"
     @save="onSave"
-  />
-  <!-- R3-T4：壳层聚合状态栏——把画布各节点的「生成中 / 待确认」收敛成一条。
-       门控（§16-② 修订，2026-10-27 真机实证）：**画布视图可见即常驻**——
-       窗态（定位切画布、页签停对话）/ 沉浸满屏 / 画布页签门态三形态都在眼前。
-       2026-11-22 决策面收归对话页：状态带只报状态 + 「去对话处理」跳转，
-       确认/拒绝已退场（决策唯一入口 = 对话时间线 proposal 卡）。 -->
-  <MobileNodeStatusBar
-    v-if="canvasViewVisible && !multiSelectActive && hasNodeTaskState"
-    :generating-count="nodeGeneratingCount"
-    :pending-nodes="nodePendingNodes"
-    :elapsed-text="nodeGeneratingElapsed"
-    @go-chat="onTabChange('chat')"
-    @open-tasks="showMobileTaskSheet = true"
   />
   <DiscoverPane
     v-if="mobileAppTab === 'discover'"
@@ -482,10 +447,10 @@ watch(
     @close="showMobileCreateSheet = false"
   />
   <MobileTaskSheet
-    v-if="showMobileTaskSheet"
+    v-if="taskSheetOpen"
     @locate="onMobileTaskLocate"
     @retry="onMobileTaskRetry"
-    @close="showMobileTaskSheet = false"
+    @close="onCloseTaskSheet?.()"
   />
   <!-- F3：发现页「技能」→ 底部 sheet 承载技能中心（与 PC 管理技能同一组件，默认市场 tab） -->
   <MobileSheet

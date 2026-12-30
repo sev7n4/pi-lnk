@@ -35,7 +35,7 @@ import type { DeliveryReceipt } from '@lnkpi/shared'
 import { tuneSheetOpen, tuneNodeId, openProposeTuneSheet } from './proposeWaitActions'
 import { useAutoApproveGeneration } from '@/composables/useAutoApproveGeneration'
 import {
-  CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
+  CANVAS_NODE_ADD_AGENT_KEY,
   CANVAS_NODE_CANCEL_KEY,
   isViewableNodeType,
   MOBILE_NODE_OPEN_EDITOR_KEY,
@@ -363,55 +363,19 @@ function onDeliveryLongCardEdit(item: DeliveryItem): void {
   }
 }
 
-/** 产物复制白名单：只带既有产物字段，不透传 uploadProgress / canvas 内部态。 */
-const DELIVERY_MEDIA_COPY_KEYS = [
-  'durationMs', 'prompt', 'imageModel', 'imageAspect', 'imageResolution', 'imageCount',
-  'videoModel', 'videoSettings', 'audioModel', 'audioVoice', 'audioFormat', 'audioSpeed', 'poster',
-] as const
-
-/** 长条卡「圆形＋号」：文本复制正文为新文本节点；媒体复制产物 url/元数据为同类型新节点。 */
-const createTextNodeFromDelivery = inject(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, null)
+/**
+ * 长条卡「对话气泡＋号」⇒ 把产物节点加入 composer 引用（@image#1 等），不再复制新建画布节点。
+ * 复用画布节点右上同一条注入通路 CANVAS_NODE_ADD_AGENT_KEY（CanvasPage 侧
+ * handleAddToAgentRefs([nodeId]) → nodeToSidebarAttachment → addNodesToRefs），
+ * 共享去重 / 容量上限 / 移动端 toast 反馈，零新增通路。
+ */
+const addToAgentRef = inject(CANVAS_NODE_ADD_AGENT_KEY, null)
 function onDeliveryLongCardAdd(item: DeliveryItem): void {
-  if (!isViewableNodeType(item.nodeType) || !createTextNodeFromDelivery) {
+  if (!isViewableNodeType(item.nodeType) || !addToAgentRef) {
     onDeliveryLocate(item.nodeId)
     return
   }
-  const node = deliveryViewerNodeOf(item.nodeId)
-  const data = node?.data
-  if (!data) {
-    onDeliveryLocate(item.nodeId)
-    return
-  }
-  if (item.nodeType === 'audio' || item.nodeType === 'image' || item.nodeType === 'video') {
-    const url = String(data.url ?? '').trim() || deliveryThumbOf(item.nodeId)
-    if (!url) return
-    const media: Record<string, unknown> = { url }
-    for (const key of DELIVERY_MEDIA_COPY_KEYS) {
-      if (data[key] !== undefined && data[key] !== null) media[key] = data[key]
-    }
-    createTextNodeFromDelivery({
-      nodeType: item.nodeType,
-      media,
-      title: item.title,
-      sourceNodeId: item.nodeId,
-    })
-    return
-  }
-  if (item.nodeType !== 'text') {
-    onDeliveryLocate(item.nodeId)
-    return
-  }
-  const content = typeof data.content === 'string' ? data.content : ''
-  if (!content) {
-    onDeliveryLocate(item.nodeId)
-    return
-  }
-  createTextNodeFromDelivery({
-    content,
-    format: typeof data.format === 'string' ? data.format : undefined,
-    title: item.title,
-    sourceNodeId: item.nodeId,
-  })
+  addToAgentRef(item.nodeId)
 }
 
 /** 长条卡缩略图地址：复用 artifactUrl（part.url 优先、resolveNodeUrl 兜底）。 */
@@ -1132,7 +1096,7 @@ const rootClass = computed(() =>
         ><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <div v-if="deliveryExpanded" class="delivery-strip" data-test="delivery-strip">
-        <!-- 所有产物（含未知类型）：复刻截图的圆角长条卡（左缩略图/类型图标 + 标题，右中定位，hover/长按出编辑与＋号） -->
+        <!-- 所有产物（含未知类型）：复刻截图的圆角长条卡（左缩略图/类型图标 + 标题，右中定位，hover/长按出编辑与「加入 Agent 引用」） -->
         <AgentDeliveryLongCard
           v-for="item in deliveryVisibleItems"
           :key="item.nodeId"
@@ -1142,7 +1106,7 @@ const rootClass = computed(() =>
           @open="onDeliveryTileOpen(item)"
           @locate="onDeliveryLocate(item.nodeId)"
           @edit="onDeliveryLongCardEdit(item)"
-          @add-to-canvas="onDeliveryLongCardAdd(item)"
+          @add-to-agent-ref="onDeliveryLongCardAdd(item)"
         />
       </div>
       <!-- 方案 C：细线 + 圆形向下按钮 + +N，无长条框、无边框背景，整行透明热区 -->

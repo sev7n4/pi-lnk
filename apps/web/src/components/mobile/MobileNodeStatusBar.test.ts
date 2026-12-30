@@ -129,11 +129,12 @@ describe('MobileNodeStatusBar（壳层聚合状态栏 — 状态面）', () => {
     expect(block).not.toMatch(/rgba?\(/)
   })
 
-  it('固定贴底（fixed + bottom），与壳层底部带同坐标系', () => {
+  it('2026-12-31 落点迁移：不再 fixed 贴底，流式内联挂在对话页 composer 上沿', () => {
     const block = /<style scoped>([\s\S]*?)<\/style>/.exec(SRC)?.[1] ?? ''
     const rule = /\.mobile-node-status-bar[^{]*\{([^}]*)\}/.exec(block)?.[1] ?? ''
-    expect(rule).toMatch(/position:\s*fixed/)
-    expect(rule).toMatch(/bottom:/)
+    expect(rule).not.toMatch(/position:\s*fixed/)
+    expect(rule).not.toMatch(/bottom:/)
+    expect(rule).toMatch(/align-self:\s*flex-start/)
   })
 
   it('点「N 个生成中」区 → emit open-tasks（任务入口承接）', async () => {

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import anchorBadge from '@/assets/icons/anchor-badge.png'
-/** 加入 Agent 引用图标 — 双色品牌徽标（黑盘 + 白锚 + 外环 + 左侧波浪），作为独立品牌
- * 落点标记（不是套在圆形按钮里的 emblem，否则会双重同心圆）。
- * 资产库 hover / 画布节点右上 / 多选工具栏 共用，确保「加入 Agent 引用」图标样式统一。
- * 默认 20px：徽标是带描边环的细节 emblem，<16px 时锚与环会糊成一团（用户实测「太小」）。 */
+/**
+ * 「加入 Agent 引用 / 加入对话」图标 — 对话气泡 + 加号（2026-12-31 用户裁定 B 方案）。
+ *
+ * 统一落点：画布节点右上、资产库 hover、多选工具栏、SSE 产物卡紫色动作钮，四处同一枚图形。
+ * 走 currentColor（取代原双色 PNG 锚徽标）⇒ 幽灵态 / accent 实心盘 / 深色主题全部自动同源。
+ * 默认 20px：与既有节点标题栏（24px 按钮内）、资产库（18px）和多选工具栏（22px）同尺度。
+ */
 withDefaults(
   defineProps<{
     /** 图标边长（px） */
@@ -14,18 +16,27 @@ withDefaults(
 </script>
 
 <template>
-  <img
+  <svg
     class="canvas-ref-anchor"
-    :src="anchorBadge"
     :style="{ width: `${size}px`, height: `${size}px` }"
-    alt=""
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
     aria-hidden="true"
-  />
+    focusable="false"
+    data-testid="canvas-ref-target-icon"
+  >
+    <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H8l-4 2.5V15A7.5 7.5 0 1 1 20 11.5Z" />
+    <path d="M12 8.5v5M9.5 11h5" />
+  </svg>
 </template>
 
 <style scoped>
 .canvas-ref-anchor {
   display: inline-block;
-  object-fit: contain;
+  flex-shrink: 0;
 }
 </style>

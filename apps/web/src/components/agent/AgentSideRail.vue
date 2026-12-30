@@ -28,6 +28,8 @@ import AgentAssetPicker from '@/components/agent/AgentAssetPicker.vue'
 import AgentCanvasOutputs from '@/components/agent/AgentCanvasOutputs.vue'
 import AgentExecutionTrace from '@/components/agent/AgentExecutionTrace.vue'
 import AgentTurnTimeline from '@/components/agent/AgentTurnTimeline.vue'
+import MobileNodeStatusBar from '@/components/mobile/MobileNodeStatusBar.vue'
+import type { MobilePendingNode } from '@/composables/mobileNodeTaskSummary'
 import AutoApproveControl from '@/components/agent/AutoApproveControl.vue'
 import SubagentTaskSheet from '@/components/agent/SubagentTaskSheet.vue'
 import type { TimelinePart } from '@/components/agent/turnTimeline'
@@ -36,8 +38,9 @@ type SubagentTaskPart = Extract<TimelinePart, { kind: 'subagent_task' }>
 import { fetchInterruptionState } from '@/components/agent/interruptionState'
 import { locatableNodeIds, canvasOutputsForMessage as deriveCanvasOutputs } from '@/components/agent/agentCanvasOutputs'
 import { canvasDigestEntry, digestEntryForTurn } from '@/components/agent/deliverySummary'
-// 双色品牌徽标（黑盘 + 白锚 + 外环）：2026-10-26 用户裁定「composer 定位锚用双色徽标」，
-// 与画布落点标记 CanvasRefTargetIcon 同源同资产 ⇒「锚」在全产品统一成一支。
+// 双色品牌徽标（黑盘 + 白锚 + 外环）：2026-10-26 用户裁定「composer 定位锚用双色徽标」。
+// 2026-12-31 分工：composer ◎「从画布拾取引用」仍用锚徽标；
+// 「把产物/节点加入 Agent 引用」动作图标已统一换为 Bubble+Plus（CanvasRefTargetIcon）。
 import anchorBadge from '@/assets/icons/anchor-badge.png'
 // 分组色键白名单（2026-10-21 下沉到 @lnkpi/shared，这里走前端 re-export）。
 // 用在 canvas_command 的 set_group_color 分支做最后一道防线。
@@ -198,6 +201,10 @@ const props = defineProps<{
   /** IA v3：当前页签（chat/canvas/discover/mine）。页签是全局导航——抽屉遮罩避开页签区，
    *  页签变化时自动关抽屉（2026-10-19 真机反馈：抽屉开着点页签「失灵」，实为遮罩吞点击）。 */
   mobileAppTab?: string
+  /** 2026-12-31：画布生成中 / 待确认聚合胶囊（从画布页底部迁至对话页 composer 上沿） */
+  nodeGeneratingCount?: number
+  nodePendingNodes?: MobilePendingNode[]
+  nodeGeneratingElapsed?: string
   /** 2026-11-05 真机走查：会话级 ☐ 勾选列退役。对话页不再进入任何分享选择态，
    *  范围切换收进分享卡片；本组件只保留回合级分享（单选本轮直开面板）。 */
 }>()
@@ -258,6 +265,10 @@ const emit = defineEmits<{
   setGroupColor: [payload: { groupId: string; colorKey: string | null }]
   /** 「导入到画布」：建成结构化节点组（由 CanvasPage 写 SSOT）。 */
   importNodeGraph: [payload: import('@/components/agent/presentation/AgentNodeGraph.vue').GraphPayload]
+  /** 2026-12-31：composer 上沿任务胶囊「N 个生成中」⇒ 打开任务 sheet（CanvasPage 持有开关） */
+  openMobileTasks: []
+  /** 2026-12-31：composer 上沿任务胶囊「去对话处理」⇒ 切回对话页签（窗态有效） */
+  goChat: []
 }>()
 
 const pickMode = useCanvasRefPickMode()
@@ -265,6 +276,10 @@ const pickModeActive = pickMode.active
 const { isMobileLayout } = useAgentMobileLayout()
 /** PC dock 语义派生：模板 7 处否定读取的单一真源（路线 ③ 第一批）。 */
 const isDesktopDock = computed(() => !isMobileLayout.value)
+/** 任务胶囊显隐（与 CanvasPage 侧 mobileNodeTaskSummary 同源；零任务时不占位） */
+const hasMobileNodeTask = computed(
+  () => (props.nodeGeneratingCount ?? 0) > 0 || (props.nodePendingNodes?.length ?? 0) > 0,
+)
 
 /* dock/panel 定位、桌面浮窗拖拽/调宽、移动端裸条高度发布 —— 已抽到 useAgentDock（见下方调用） */
 
@@ -4298,6 +4313,17 @@ defineExpose({
             >
               已消耗 ◇{{ agent.sessionConsumedCredits }} 积分<template v-if="agent.creditSplit.generation > 0">（对话 {{ agent.creditSplit.text }} · 生成 {{ agent.creditSplit.generation }}）</template><template v-if="agent.crossSessionSpend > 0">（其他会话消耗 {{ agent.crossSessionSpend }}）</template>
             </div>
+            <!-- 2026-12-31：移动端任务胶囊整条由画布页底部迁至对话页 composer 上沿
+                 （.agent-system-layer 末位 = 紧贴 composer）。随层继承「画布视图默认全隐」白名单，
+                 仅对话视图常驻；点「N 个生成中」上抛 openMobileTasks 由 CanvasPage 打开任务 sheet。 -->
+            <MobileNodeStatusBar
+              v-if="!isDesktopDock && hasMobileNodeTask"
+              :generating-count="props.nodeGeneratingCount ?? 0"
+              :pending-nodes="props.nodePendingNodes ?? []"
+              :elapsed-text="props.nodeGeneratingElapsed"
+              @open-tasks="emit('openMobileTasks')"
+              @go-chat="emit('goChat')"
+            />
           </div>
 
           <!-- 底部输入 dock：与节点 dock-studio 同款毛玻璃 -->
@@ -5293,6 +5319,12 @@ defineExpose({
  *                         question part，跟随 chat-wrap 可见性，无需独立放行）。
  *                         ⚠️ 勿复活：往系统层加新常显卡须重新立白名单类 + 守卫测试。
  * 播报式 chrome（收口状态行 / 取消回执卡）不放行：画布视图全藏（#496/#516 行为不变）。 */
+.agent-panel-mobile-dock .agent-system-layer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lnk-space-1);
+}
+
 .agent-panel-mobile-dock.is-canvas-view .agent-system-layer {
   display: none;
 }

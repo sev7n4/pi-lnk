@@ -13,8 +13,12 @@ import type { MobilePendingNode } from '@/composables/mobileNodeTaskSummary'
  *
  * ⭐ 2026-11-22 决策面收归对话页：本组件只承载**状态面**（查看）——确认 / 拒绝
  *   两钮退场（它们是对话时间线 proposal 卡三动作的第二入口）。有待确认时显示
- *   「去对话处理」跳转（emit `go-chat`，壳层转 `onTabChange('chat')`）：只切 Tab，
- *   不发答案、不改节点状态。决策唯一入口 = 对话时间线 proposal 卡。
+ *   「去对话处理」跳转（emit `go-chat`）：只切 Tab，不发答案、不改节点状态。
+ *   决策唯一入口 = 对话时间线 proposal 卡。
+ *
+ * ⭐ 2026-12-31 落点迁移：整条胶囊从移动端画布页底部（MobileCanvasShell）迁至
+ *   对话页 composer 上沿（AgentSideRail 的 .agent-system-layer 末位），
+ *   因此由 fixed 贴底改为流式内联，随 composer 一起升降（键盘 / 页签让位自动跟随）。
  */
 const props = defineProps<{
   /** 正在生成的节点数 */
@@ -106,14 +110,11 @@ const pendingTargetText = computed(() => {
 
 <style scoped>
 .mobile-node-status-bar {
-  /* ⚠️ fixed（不是 absolute）：absolute 贴 100vh 根容器底边，在带浏览器工具条的
-     真机上整颗掉出可见区。fixed 贴可见视口底，与页签栏 / ＋FAB 同一坐标系。 */
-  position: fixed;
-  left: 68px;
-  bottom: calc(var(--lnk-agent-dock-h, 0px) + var(--lnk-tabbar-h, 0px) + env(safe-area-inset-bottom, 0px) + 12px + 10px);
-  z-index: 55;
+  /* 2026-12-31：胶囊整条迁至对话页 composer 上沿（.agent-system-layer 末位）——
+     不再 fixed 贴底；流式内联随 composer 一起升降，避免键盘/页签让位时错位。 */
+  align-self: flex-start;
   display: inline-flex;
-  max-width: calc(100vw - 84px);
+  max-width: 100%;
   align-items: center;
   gap: var(--lnk-space-2);
   padding: var(--lnk-space-1) var(--lnk-space-2);
