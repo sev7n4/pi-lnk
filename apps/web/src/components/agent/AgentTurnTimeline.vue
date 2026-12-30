@@ -1689,10 +1689,12 @@ const rootClass = computed(() =>
 .delivery-more:hover {
   color: var(--lnk-accent-text);
 }
+/* ⚠️ 必须用已定义的 --lnk-border-* 令牌：--lnk-border 未在 design-tokens.css 定义，
+   会让 border/background 在 computed-value 时整体失效（圆框与细线压根不渲染）。 */
 .delivery-more__line {
   flex: 1;
   height: 1px;
-  background: var(--lnk-border);
+  background: var(--lnk-border-strong);
 }
 .delivery-more__circle {
   display: inline-flex;
@@ -1701,7 +1703,7 @@ const rootClass = computed(() =>
   flex-shrink: 0;
   width: 24px;
   height: 24px;
-  border: 1px solid var(--lnk-border);
+  border: 1px solid var(--lnk-border-strong);
   border-radius: 50%;
 }
 .delivery-more__circle svg {

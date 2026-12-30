@@ -2,9 +2,9 @@
 /**
  * SSE 对话「本轮产物」里的**产物长条卡**（2026-12-29 截图复刻；所有产物统一此 UI）。
  *
- * 基础态（截图紫色虚线框，即下方无按钮那张）：圆角长条矩形框 + 左侧类型图标盒
- * （HTML / T / 音频波形 / 图片缩略图 / 视频首帧缩略图 + ▶ / 未知类型通用图标）
- * + 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
+ * 基础态（截图紫色虚线框，即下方无按钮那张）：圆角长条矩形框 + 左侧 48px 类型图标盒
+ * （HTML / T / 音频波形或音乐音符（缩至 18px 靠左，右下角另置播放三角）/ 图片缩略图 /
+ * 视频首帧缩略图 + ▶ / 未知类型通用图标）+ 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
  * 显现态（截图橙色虚线框，即上方带按钮那张）：PC hover / 移动端长按后，在定位
  * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」。
  *
@@ -12,6 +12,9 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { stripHtmlTags } from '@lnkpi/shared'
+import { audioKindOfModelValue } from '@/constants/dockAudio'
+import { resolveMediaUrl } from '@/services/api-base'
+import { claimAudioPlayback, releaseAudioPlayback } from '@/utils/audioPlayback'
 import type { DeliveryItem } from '@/components/agent/deliverySummary'
 
 /** 与既有 deliveryDurationLabel 同口径：节点实况 durationMs → m:ss，缺省返回空串。 */
@@ -48,6 +51,20 @@ let pressTimer: number | null = null
 
 const actionsVisible = computed(() => hovered.value || longPressed.value)
 const isAudio = computed(() => props.item.nodeType === 'audio')
+/**
+ * 音频图标二分类：only `music` 出音符，音色（voice）/ 综合音频（design）/ 存量缺省一律原波形图标。
+ * 判据只走结构化数据面：节点 `data.audioKind` 优先，缺省时按既有模型目录分类派生
+ * （`audioKindOfModelValue` 与服务端 `assertAudioKindMatchesModel` 同源，目录外视作 voice）；
+ * ⛔ 不按标题 / prompt 嗅探，避免造数。
+ */
+const isMusicAudio = computed(() => {
+  if (!isAudio.value) return false
+  const data = props.node?.data
+  const explicit = typeof data?.audioKind === 'string' ? data.audioKind : ''
+  if (explicit) return explicit === 'music'
+  const model = typeof data?.audioModel === 'string' ? data.audioModel : ''
+  return Boolean(model) && audioKindOfModelValue(model) === 'music'
+})
 const isImage = computed(() => props.item.nodeType === 'image')
 const isVideo = computed(() => props.item.nodeType === 'video')
 const isHtml = computed(() => props.item.format === 'html')
@@ -97,6 +114,64 @@ const posterSrc = computed(() => {
 const thumbFailed = ref(false)
 watch(thumbSrc, () => { thumbFailed.value = false })
 const hasThumb = computed(() => Boolean(thumbSrc.value) && !thumbFailed.value)
+
+/**
+ * 音频播放：在原有 48px 类型图标盒右下角叠加圆形 ▶，复用上游既有的
+ * audioPlayback 互斥协调器，零新造数、零第二份播放状态机。
+ * 无真实 url 时不渲染播放按钮（宁可少给按钮，也不给点了没反应的按钮）。
+ */
+const audioSrc = computed(() => {
+  if (!isAudio.value) return ''
+  const fromPart = typeof props.thumbUrl === 'string' ? props.thumbUrl.trim() : ''
+  const fromNode = typeof props.node?.data?.url === 'string' ? props.node.data.url.trim() : ''
+  return resolveMediaUrl(fromPart || fromNode)
+})
+const audioEl = ref<HTMLAudioElement | null>(null)
+const audioPlaying = ref(false)
+
+function onAudioPlay() {
+  audioPlaying.value = true
+  claimAudioPlayback(audioEl.value)
+}
+function onAudioPause() {
+  audioPlaying.value = false
+  releaseAudioPlayback(audioEl.value)
+}
+function onAudioEnded() {
+  audioPlaying.value = false
+  releaseAudioPlayback(audioEl.value)
+}
+function toggleAudioPlay() {
+  // 长按后紧随的合成 click 必须吞掉：长按是「显现编辑/＋号」，不是「播放」
+  if (suppressClick.value) {
+    suppressClick.value = false
+    return
+  }
+  const el = audioEl.value
+  if (!el || !audioSrc.value) return
+  if (audioPlaying.value) {
+    el.pause()
+    return
+  }
+  audioPlaying.value = true
+  try {
+    const p = el.play() as Promise<void> | undefined
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => { audioPlaying.value = false })
+    }
+  } catch {
+    /* jsdom 无媒体实现：保留乐观态，真实浏览器由 @play/@pause 校正 */
+  }
+}
+function stopAudio() {
+  const el = audioEl.value
+  if (el && (!el.paused || audioPlaying.value)) {
+    try { el.pause() } catch { /* 元素已卸载 */ }
+  }
+  releaseAudioPlayback(el)
+  audioPlaying.value = false
+}
+watch(() => [props.item.nodeId, audioSrc.value], () => stopAudio())
 
 /** 与 NodeTileView 同口径：无海报时主动取首帧（preload=metadata 已解码首帧），避免纯黑框。 */
 const videoThumbRef = ref<HTMLVideoElement | null>(null)
@@ -160,7 +235,10 @@ function onCardKeydown(e: KeyboardEvent) {
   onCardClick()
 }
 
-onBeforeUnmount(clearPressTimer)
+onBeforeUnmount(() => {
+  clearPressTimer()
+  stopAudio()
+})
 </script>
 
 <template>
@@ -183,15 +261,15 @@ onBeforeUnmount(clearPressTimer)
   >
     <span
       class="delivery-text-card__icon-box"
-      :class="{ 'is-media-thumb': hasThumb }"
-      aria-hidden="true"
+      :class="{ 'is-media-thumb': hasThumb, 'is-audio-type': isAudio }"
     >
       <!-- 图片产物：图片缩略图（与既有 tile 同源 url，加载失败回退图标） -->
       <img
         v-if="isImage && hasThumb"
         class="delivery-text-card__thumb"
         :src="thumbSrc"
-        :alt="item.title"
+        alt=""
+        aria-hidden="true"
         loading="lazy"
         data-testid="delivery-tile-thumb"
         @error="thumbFailed = true"
@@ -203,13 +281,27 @@ onBeforeUnmount(clearPressTimer)
         class="delivery-text-card__thumb"
         :src="thumbSrc"
         :poster="posterSrc"
+        aria-hidden="true"
         muted
         preload="metadata"
         data-testid="delivery-tile-thumb"
         @loadedmetadata="onVideoMeta"
         @error="thumbFailed = true"
       />
-      <!-- 音频产物：与既有媒体磁贴同源的波形图标 -->
+      <!-- 音乐产物（audioKind=music）：音符图标；保持与原波形图标同尺寸图标盒 -->
+      <svg
+        v-else-if="isAudio && isMusicAudio"
+        class="delivery-text-card__icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.9"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        data-testid="delivery-tile-icon-music"
+      ><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></svg>
+      <!-- 音色 / 综合音频 / 缺省：原有波形图标（尺寸、折角完全不变） -->
       <svg
         v-else-if="isAudio"
         class="delivery-text-card__icon"
@@ -243,29 +335,31 @@ onBeforeUnmount(clearPressTimer)
         aria-hidden="true"
         data-testid="delivery-tile-icon-video"
       ><polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" /></svg>
-      <!-- HTML 产物：代码图标（与既有 delivery-tile-icon-html 同源） -->
+      <!-- HTML 产物：加粗 </> 代码徽记（SF Symbols `code` 造型，零外框） -->
       <svg
         v-else-if="item.nodeType === 'text' && isHtml"
         class="delivery-text-card__icon"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        stroke-width="2"
+        stroke-width="2.2"
         stroke-linecap="round"
         stroke-linejoin="round"
+        aria-hidden="true"
         data-testid="delivery-tile-icon-html"
-      ><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" /></svg>
-      <!-- 纯文本 / markdown：文档 + T 字形 -->
+      ><path d="m9 7-5 5 5 5M15 7l5 5-5 5M13.5 5.5l-3 13" /></svg>
+      <!-- 纯文本 / markdown：纯粗 T 字形（零外框，一眼识别文本类型） -->
       <svg
         v-else-if="item.nodeType === 'text'"
         class="delivery-text-card__icon"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        stroke-width="1.8"
+        stroke-width="2.6"
         stroke-linecap="round"
-        stroke-linejoin="round"
-      ><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4" /><path d="M8.5 12h7M12 12v6" /></svg>
+        aria-hidden="true"
+        data-testid="delivery-tile-icon-text"
+      ><path d="M5 6.5h14M12 6.5V18" /></svg>
       <!-- 未知类型：通用产物图标（与已知类型同一张长条卡，零 96px 兜底样式） -->
       <svg
         v-else
@@ -276,6 +370,7 @@ onBeforeUnmount(clearPressTimer)
         stroke-width="1.8"
         stroke-linecap="round"
         stroke-linejoin="round"
+        aria-hidden="true"
         data-testid="delivery-tile-icon-unknown"
       ><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M8 12h8M12 8v8" /></svg>
       <!-- 视频恒显 ▶：首帧缩略图与图片同貌时唯一稳定区分器 -->
@@ -284,11 +379,44 @@ onBeforeUnmount(clearPressTimer)
         class="delivery-text-card__play"
         data-testid="delivery-tile-play"
       ><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg></span>
+      <!-- 音频播放三角：按钮铺满 48px 图标盒（真实 48px 触控区，≥ --lnk-touch-target 44），
+           三角用 flex 错放右下角，与靠左的类型图标零重叠；点击就地播放/暂停。
+           ⚠️ 触摸事件不阻止冒泡：长按图标盒仍须能显现「编辑/＋号」（由 suppressClick 吞掉长按后的合成 click）。 -->
+      <button
+        v-else-if="isAudio && audioSrc"
+        type="button"
+        class="delivery-text-card__play delivery-text-card__play--button delivery-text-card__play--bare"
+        data-testid="delivery-tile-play"
+        :data-test="'delivery-audio-play-' + item.nodeId"
+        :aria-label="(audioPlaying ? '暂停音频 ' : '播放音频 ') + item.title"
+        :title="audioPlaying ? '暂停音频' : '播放音频'"
+        @click.stop="toggleAudioPlay"
+      >
+        <svg
+          v-if="audioPlaying"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          data-testid="delivery-tile-pause-icon"
+        ><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+        <svg v-else viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg>
+      </button>
     </span>
     <span class="delivery-text-card__body">
       <span class="delivery-text-card__title" data-testid="delivery-tile-name">{{ item.title }}</span>
       <span class="delivery-text-card__subtitle">{{ subtitle }}</span>
     </span>
+    <audio
+      v-if="isAudio && audioSrc"
+      ref="audioEl"
+      class="delivery-text-card__audio"
+      :src="audioSrc"
+      preload="none"
+      data-testid="delivery-tile-audio"
+      @play="onAudioPlay"
+      @pause="onAudioPause"
+      @ended="onAudioEnded"
+    />
     <span class="delivery-text-card__actions" @click.stop>
       <span class="delivery-text-card__hover-actions">
         <button
@@ -382,6 +510,13 @@ onBeforeUnmount(clearPressTimer)
   height: 100%;
   object-fit: cover;
 }
+.delivery-text-card__audio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
 .delivery-text-card__play {
   position: absolute;
   inset: 0;
@@ -394,6 +529,45 @@ onBeforeUnmount(clearPressTimer)
   border-radius: var(--lnk-radius-full);
   background: var(--lnk-hi-bg);
   color: var(--lnk-hi-text);
+}
+.delivery-text-card__play--button {
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  appearance: none;
+}
+.delivery-text-card__play--button:focus-visible {
+  outline: 2px solid var(--lnk-border-focus);
+  outline-offset: 1px;
+}
+/* 音频播放按钮（--bare）：透明铺满 48px 图标盒 ⇒ 真实触控目标 48×48（≥ --lnk-touch-target 44），
+   播放三角用 flex 错放右下角，与类型图标（靠左）零重叠。
+   ⛔ 禁用 backdrop-filter：它会把**兄弟元素**（波形/音符图标）一起采样并模糊，
+   半透明底再压一层 ⇒ 类型图标又糊又脏（真机实证）。 */
+.delivery-text-card__play--bare {
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  align-items: flex-end;
+  justify-content: flex-end;
+  border: 0;
+  background: transparent;
+  color: var(--lnk-hi-bg);
+}
+.delivery-text-card__play--bare svg {
+  width: 11px;
+  height: 11px;
+  margin: 8px;
+}
+/* 音频类型图标让位：缩到 20px 并靠左，给右下角播放三角腾出独立位置（零遮挡） */
+.delivery-text-card__icon-box.is-audio-type {
+  justify-content: flex-start;
+  padding-left: 5px;
+}
+.delivery-text-card__icon-box.is-audio-type .delivery-text-card__icon {
+  width: 20px;
+  height: 20px;
 }
 .delivery-text-card__play svg {
   width: 11px;
