@@ -217,4 +217,20 @@ describe('CharacterCardService：会话绑定事实（锁定边的数据源）',
     expect(count).toBe(1)
     expect(bindings.map((b) => b.id)).toEqual(['b2'])
   })
+
+  it('⭐ B′ 自包含快照：create 返回即带三视图图与音色试听字段（live 与历史回放同源）', async () => {
+    const { deps } = makeDeps()
+    const svc = new CharacterCardService(deps as any)
+    const res = await svc.create('u1', { name: '林晚', snapshot: SNAP_V1 })
+    expect(res).toMatchObject({
+      cardId: 'c1',
+      versionId: 'v1',
+      versionNo: 1,
+      name: '林晚',
+      turnaroundUrl: SNAP_V1.turnaroundUrl,
+      voiceProfileId: SNAP_V1.voiceProfileId,
+      voiceRefUrl: '/api/uploads/u1/voice.wav',
+      voiceSource: 'cloned',
+    })
+  })
 })

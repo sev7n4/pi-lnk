@@ -250,3 +250,14 @@ export const CANVAS_DELIVERY_REPAIR_OPEN_KEY: InjectionKey<CanvasDeliveryRepairO
 export const CANVAS_CHARACTER_CARD_BINDINGS_KEY: InjectionKey<
   Ref<import('@/utils/characterCardBindings').CharacterCardBindingFact[]>
 > = Symbol('canvasCharacterCardBindings')
+
+/**
+ * SSE 角色卡产物卡 B′ 的「锁定到节点」CTA 注入点（2026-12-31）。
+ *
+ * 注入方 = CanvasPage（按 cardId 回读角色卡最新已登记版本，投影成画布角色卡复合节点）；
+ * 消费方 = AgentSideRail ← AgentTurnTimeline ← AgentCharacterCardB2。
+ * ⚠️ 这里只做「投影到画布」，不建绑定 —— 绑定仍由用户拖线（或 agent character_card_bind）完成，
+ * 保持乙方案「绑定是 SSOT、连线是视图」的单一语义。
+ */
+export const CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY: InjectionKey<(cardId: string) => void> =
+  Symbol('canvasAddCharacterCardById')

@@ -85,6 +85,27 @@ export class CharacterCardService {
     return characterSnapshotDigest(snapshot, this.sha256Hex)
   }
 
+  /**
+   * SSE 产物卡 B′ 的自包含展示快照（spec 2026-12-30-character-card-canvas-lock-edge-design.md §3 / §8.1.2）。
+   *
+   * 角色卡是 user 级资产而非画布节点，没有 node_status / artifact 事件 ⇒ 让 create/update
+   * 的返回值直接携带 B′ 所需字段，使 `tool_result` 单帧即自包含：live SSE 与历史
+   * executionEvents 重放同一通道、零异步回读、零第二份真相。
+   */
+  private presentationSnapshotOf(
+    name: string,
+    snapshot: CharacterCardVersionInput,
+    voice: { source: string; refUrl: string | null },
+  ) {
+    return {
+      name,
+      turnaroundUrl: String(snapshot.turnaroundUrl ?? '').trim().replace(/\/+$/, ''),
+      voiceProfileId: String(snapshot.voiceProfileId ?? '').trim(),
+      voiceRefUrl: voice.refUrl ?? null,
+      voiceSource: voice.source,
+    }
+  }
+
   async create(userId: string, input: CreateCharacterCardInput) {
     const name = String(input?.name ?? '').trim()
     if (!name) throw new BadRequestException('角色卡名称必填')
@@ -93,13 +114,14 @@ export class CharacterCardService {
     if (!check.ok) throw new BadRequestException(check.reason)
     const voice = await this.assertVoiceOwner(userId, snapshot.voiceProfileId)
     const digest = this.digestOf(snapshot)
-    return this.repo.createCardWithVersion(
+    const created = await this.repo.createCardWithVersion(
       userId,
       { name, alias: input.alias, status: 'active' },
       snapshot,
       digest,
       { voiceSource: voice.source, voiceRefUrl: voice.refUrl },
     )
+    return { ...created, ...this.presentationSnapshotOf(name, snapshot, voice) }
   }
 
   async list(userId: string, status?: string) {
@@ -181,7 +203,12 @@ export class CharacterCardService {
       digest,
       { voiceSource: voice.source, voiceRefUrl: voice.refUrl },
     )
-    return { cardId, ...appended, digest }
+    return {
+      cardId,
+      ...appended,
+      digest,
+      ...this.presentationSnapshotOf(String(meta.name ?? card.name), input.snapshot, voice),
+    }
   }
 
   async delete(userId: string, cardId: string) {

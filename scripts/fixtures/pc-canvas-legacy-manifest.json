@@ -101,7 +101,7 @@
         "composables/useRoutePreload.ts",
         "router/index.ts"
       ],
-      "lines": 7309
+      "lines": 7333
     },
     {
       "name": "CanvasReadonlyPage.vue",

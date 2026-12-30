@@ -44,6 +44,7 @@ import {
 import { deliveryCountLabel, hasRunningGeneration, turnDeliveryItems, type DeliveryItem } from '@/components/agent/deliverySummary'
 import { observeDeliveryCard } from '@/components/agent/deliveryMetrics'
 import AgentDeliveryLongCard from '@/components/agent/AgentDeliveryLongCard.vue'
+import AgentCharacterCardB2 from '@/components/agent/AgentCharacterCardB2.vue'
 import ProposeTuneSheet from './ProposeTuneSheet.vue'
 import type { AgentTaskProgressState } from './agentTaskProgress'
 import { turnLiveStatus } from './activityLine'
@@ -91,6 +92,8 @@ const emit = defineEmits<{
   retryTurn: []
   /** 子代理任务卡点击 → SideRail 打开详情面板（spec 2026-11-17）。 */
   openSubagentTask: [part: Extract<TimelinePart, { kind: 'subagent_task' }>]
+  /** B′ 角色卡产物卡「锁定到节点」CTA → CanvasPage 投影成画布角色卡节点。 */
+  lockCharacterCard: [cardId: string]
 }>()
 
 const VIDEO_URL_RE = /\.(mp4|webm|mov)(\?|$)/i
@@ -803,6 +806,15 @@ const rootClass = computed(() =>
           />
         </div>
       </div>
+
+      <!-- B′ 角色卡产物卡（2026-12-31）：由 character_card_create/update 的 tool_result
+           派生，单帧自包含（live 与历史回放同源）；与画布角色卡节点同一套尺寸语言。 -->
+      <AgentCharacterCardB2
+        v-else-if="part.kind === 'character_card'"
+        :card="part"
+        class="my-1"
+        @lock-to-node="emit('lockCharacterCard', $event)"
+      />
 
       <!-- proposal（2026-11-02 卡片 UX 优化）：对话内决策中枢——标题取节点名、
            元信息（模型·比例·预计积分·张数）恒可见、提示词 1 行预览、

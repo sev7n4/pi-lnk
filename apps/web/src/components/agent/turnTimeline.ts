@@ -136,6 +136,29 @@ export type TimelinePart =
        */
       progressElapsedMs?: number
     }
+  /**
+   * SSE 角色卡产物卡 B′（2026-12-31，spec 2026-12-30-character-card-canvas-lock-edge-design.md §3 / §8.1.2）。
+   *
+   * 角色卡是 user 级资产、不是画布节点 ⇒ 不走 `artifact`（没有 nodeId / node_status），
+   * 由 `character_card_create` / `character_card_update` 的 `tool_result` 派生，单帧自包含
+   * （服务端 presentationSnapshotOf 已把 B′ 所需字段放进返回值）⇒ live 与历史重放同源、零异步。
+   * 稳定 id `character-card:<cardId>` 保证 update 追加新版本时原地刷新而非叠加卡片。
+   */
+  | {
+      kind: 'character_card'
+      id: string
+      cardId: string
+      versionId?: string
+      versionNo: number | null
+      name: string
+      turnaroundUrl: string
+      voiceProfileId?: string
+      voiceRefUrl?: string | null
+      voiceSource?: string
+      /** 事件瞬间的锁定数 / 版本数快照（底条 tooltip；不随后续操作实时刷新） */
+      lockedCount?: number
+      historyVersionCount?: number
+    }
   | {
       kind: 'notice'
       id: string
@@ -440,6 +463,71 @@ function summarizeToolResult(result: unknown): string | undefined {
     if (typeof r.status === 'string') return r.status
   }
   return undefined
+}
+
+const CHARACTER_CARD_TOOLS = new Set(['character_card_create', 'character_card_update'])
+const MAX_TOOL_JSON_PARSE = 64 * 1024
+
+export type CharacterCardPartData = Omit<Extract<TimelinePart, { kind: 'character_card' }>, 'kind' | 'id'>
+
+/**
+ * 从 `tool_result.result` 解析 B′ 展示快照。
+ *
+ * pi-runtime 的 AgentToolResult 形态是 `{ content: [{ type: 'text', text: JSON.stringify(envelope) }] }`，
+ * envelope 为 `{ code: 0, message: 'ok', data: { cardId, versionId, versionNo, name, turnaroundUrl, ... } }`；
+ * 同时兼容 direct 字符串 / direct 对象 / 只有 cardId 的老形态（B′ 组件对缺字段做不造数降级）。
+ */
+export function parseCharacterCardToolResult(result: unknown): CharacterCardPartData | null {
+  if (result == null) return null
+  let payload: unknown = result
+  if (typeof payload === 'object' && !Array.isArray(payload)) {
+    const r = payload as Record<string, unknown>
+    if (Array.isArray(r.content)) {
+      const textBlock = r.content.find(
+        (b): b is { type: 'text'; text: string } =>
+          Boolean(b) && typeof b === 'object' && (b as { type?: string }).type === 'text' &&
+          typeof (b as { text?: unknown }).text === 'string',
+      )
+      if (textBlock) payload = textBlock.text
+    }
+  }
+  if (typeof payload === 'string') {
+    const raw = payload.trim()
+    if (!raw || raw.length > MAX_TOOL_JSON_PARSE || !raw.startsWith('{')) return null
+    try {
+      payload = JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const envelope = payload as Record<string, unknown>
+  const d =
+    envelope.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)
+      ? (envelope.data as Record<string, unknown>)
+      : envelope
+  const cardId = typeof d.cardId === 'string' ? d.cardId.trim() : ''
+  if (!cardId) return null
+  const versionNo =
+    typeof d.versionNo === 'number' && Number.isFinite(d.versionNo) && d.versionNo > 0
+      ? Math.floor(d.versionNo)
+      : null
+  const str = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim() : undefined
+  const num = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined
+  return {
+    cardId,
+    ...(str(d.versionId) ? { versionId: str(d.versionId) } : {}),
+    versionNo,
+    name: str(d.name) ?? '角色卡',
+    turnaroundUrl: str(d.turnaroundUrl) ?? '',
+    ...(str(d.voiceProfileId) ? { voiceProfileId: str(d.voiceProfileId) } : {}),
+    ...(str(d.voiceRefUrl) ? { voiceRefUrl: str(d.voiceRefUrl) } : {}),
+    ...(str(d.voiceSource) ? { voiceSource: str(d.voiceSource) } : {}),
+    ...(num(d.lockedCount) !== undefined ? { lockedCount: num(d.lockedCount) } : {}),
+    ...(num(d.historyVersionCount) !== undefined ? { historyVersionCount: num(d.historyVersionCount) } : {}),
+  }
 }
 
 /** 把 node_status 的 vendor 状态映射到 artifact 状态机。 */
@@ -771,6 +859,12 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
               p.kind === 'tool' && p.toolName === name &&
               (p.status === 'running' || p.status === 'interrupted'),
           )
+      // B′ 角色卡产物卡（2026-12-31）：仅 create/update 成功回执派生，与 tool 行同序；
+      // 稳定 id = character-card:<cardId> ⇒ update 追加版本时原地刷新，历史回放幂等。
+      if (!d.isError && CHARACTER_CARD_TOOLS.has(name)) {
+        const card = parseCharacterCardToolResult(d.result)
+        if (card) upsertCharacterCardPart(timeline, card)
+      }
       const resultSummary = summarizeToolResult(d.result)
       if (existing) {
         existing.status = d.isError ? 'failed' : 'done'
@@ -1263,6 +1357,20 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
     default:
       return
   }
+}
+
+/** 角色卡产物卡按 cardId upsert（B′：一次角色卡 = 一张卡，update 原地刷新版本）。 */
+function upsertCharacterCardPart(timeline: TurnTimeline, data: CharacterCardPartData): void {
+  const id = `character-card:${data.cardId}`
+  const existing = timeline.parts.find(
+    (p): p is Extract<TimelinePart, { kind: 'character_card' }> =>
+      p.kind === 'character_card' && p.id === id,
+  )
+  if (existing) {
+    Object.assign(existing, data)
+    return
+  }
+  timeline.parts.push({ kind: 'character_card', id, ...data })
 }
 
 /** artifact 按 nodeId upsert（D1：一次节点 = 一个 part）。 */
