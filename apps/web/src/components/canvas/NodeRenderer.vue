@@ -19,12 +19,11 @@ import CanvasNodeImage from './CanvasNodeImage.vue'
 import CanvasNodeVideo from './CanvasNodeVideo.vue'
 import CanvasNodeAudio from './CanvasNodeAudio.vue'
 import CanvasNodeText from './CanvasNodeText.vue'
-import CanvasNodeCharacterCard from './CanvasNodeCharacterCard.vue'
 import MobileNodeTile from '@/components/mobile/MobileNodeTile.vue'
 
 const props = defineProps<{
   id: string
-  type: 'image' | 'video' | 'audio' | 'text' | 'characterCard'
+  type: 'image' | 'video' | 'audio' | 'text'
   data?: any
 }>()
 
@@ -36,14 +35,10 @@ const legacy: Record<string, any> = {
   video: CanvasNodeVideo,
   audio: CanvasNodeAudio,
   text: CanvasNodeText,
-  /** ⭐ 角色卡复合节点（2026-12-30，推翻 D1「画布不做角色卡节点类型」） */
-  characterCard: CanvasNodeCharacterCard,
 }
 
-// ⭐ 角色卡复合节点在移动端**沿用同一组件**（不做磁贴降级）：
-//   它的核心是「三视图图 + 音色胶囊 + 版本徽标」，磁贴形态承载不了这套语义。
 const Target = computed(() =>
-  isMobileLayout.value && props.type !== 'characterCard' ? MobileNodeTile : (legacy[props.type] as any),
+  isMobileLayout.value ? MobileNodeTile : (legacy[props.type] as any),
 )
 
 // 移动端 tap / open-reader → 打开全屏查看器（图灯箱/视频播放/文本阅读器）；
@@ -69,11 +64,7 @@ const openPromptReview = inject<MobileNodeOpenPromptReviewFn>(
  *   **既不开 viewer 也不开 editor**——否则空节点又回到 R2 的「空白全屏」症状。
  */
 function onTileOpen() {
-  // ⭐ 角色卡复合节点：移动端**不参与** viewer/editor 意图
-  //   （它不是「可查看的媒体类型」⇒ 不打开全屏查看器，也不进编辑 sheet）
-  const type = props.type === 'characterCard' ? null : props.type
-  if (!type) return
-  const node = { id: props.id, type, data: props.data }
+  const node = { id: props.id, type: props.type, data: props.data }
   const intent = resolveMobileNodeTapIntent(node)
   if (intent === 'viewer') {
     // D2 修订（2026-10-27）：audio 回归可查看（波形查看器）⇒ 守卫只拦未知类型
@@ -115,10 +106,7 @@ function onTileToggleSelect() {
  * ⛔ 不复用 openViewer——全文层是独立载体（§4.8.1 禁塞回 viewer）。
  */
 function onTileOpenPromptReview() {
-  // ⭐ 角色卡复合节点没有提示词 ⇒ 不进提示词全文审核层
-  const type = props.type === 'characterCard' ? null : props.type
-  if (!type) return
-  openPromptReview({ id: props.id, type, data: props.data })
+  openPromptReview({ id: props.id, type: props.type, data: props.data })
 }
 </script>
 

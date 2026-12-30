@@ -239,6 +239,7 @@ import {
 import PublishNeoTVDialog from '@/components/works/PublishNeoTVDialog.vue'
 import AgentSideRail from '@/components/agent/AgentSideRail.vue'
 import CharacterCardPickerDialog from '@/components/canvas/CharacterCardPickerDialog.vue'
+import CanvasNodeCharacterCard from '@/components/canvas/CanvasNodeCharacterCard.vue'
 import AgentNodeGraph from '@/components/agent/presentation/AgentNodeGraph.vue'
 import { useAgentStore } from '@/stores/agent'
 import { dedupeNodesById, mergeCanvasNodesFromServer } from '@/pages/canvas/canvasNodeMerge'
@@ -434,9 +435,9 @@ const flowEdges = computed(() =>
       edges.value,
       upstreamEdgeIds.value,
       downstreamEdgeIds.value,
-    ) as unknown as Edge[],
+    ),
     indexBindingsByEdge(characterCardBindings.value),
-  ) as unknown as Edge[],
+  ) as Edge[],
 )
 
 const {
@@ -1580,6 +1581,13 @@ const nodeTypes = {
   video: NodeRenderer,
   text: NodeRenderer,
   audio: NodeRenderer,
+  // ⭐ 角色卡复合节点（2026-12-30，推翻 D1「画布不做角色卡节点类型」）。
+  // ⚠️ **刻意不走 NodeRenderer**：NodeRenderer 是「PC 画布 legacy 分派点」，
+  //   其 legacy 成员被架构裁决冻结为 4 个媒体节点（scripts/verify-pc-canvas-legacy-scope.py
+  //   的 NO_MERGE 棘轮：动态发现的 legacy 必须恒等于那 4 个）。
+  //   角色卡是**新架构的复合节点**（图 + 音 + 版本 + 锁定），与 legacy 组不同代际
+  //   ⇒ 与 group 节点同款处理：在 vue-flow 的 node-types 层直接登记。
+  characterCard: CanvasNodeCharacterCard,
   // 2026-10-21 分组回归原生节点形态：整框可拖 / 单击选中由 vue-flow 提供。
   // ⛔ 它只在内存里存在，保存时会被 foldGroups 折叠回 canvasData.groups。
   group: CanvasNodeGroup,

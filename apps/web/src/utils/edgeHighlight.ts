@@ -8,6 +8,7 @@
  *
  * 见 spec 2026-12-30-character-card-canvas-lock-edge-design.md §3。
  */
+import type { CSSProperties } from 'vue'
 import { resolveLockEdgeClass, type CharacterCardBindingFact } from '@/utils/characterCardBindings'
 
 export function annotateEdgesForSelection<T extends { id: string; class?: string }>(
@@ -23,6 +24,23 @@ export function annotateEdgesForSelection<T extends { id: string; class?: string
 }
 
 /**
+ * 锁定边写入 VueFlow 边模型的注解字段。
+ *
+ * 字段名与 `@vue-flow/core` 的 `EdgeLabelOptions` + `Edge.class` 对齐，
+ * 这样「共享的 `CanvasEdge`（只有 id/source/target）」可以在返回时安全地
+ * 升格为 vue-flow 的 `Edge`（`label` / `labelShowBg` / `labelBg*` 是其原生能力）。
+ */
+export interface CharacterLockEdgeAnnotation {
+  class?: string
+  label?: string
+  labelShowBg?: boolean
+  labelStyle?: CSSProperties
+  labelBgStyle?: CSSProperties
+  labelBgPadding?: [number, number]
+  labelBgBorderRadius?: number
+}
+
+/**
  * 给锁定边打 class（并可附带线上徽标文案）。
  *
  * ⚠️ **锁定语义优先于选中高亮**：一条边既是锁定边又被选中时，必须仍显示为锁定边
@@ -31,7 +49,7 @@ export function annotateEdgesForSelection<T extends { id: string; class?: string
 export function annotateEdgesWithCharacterLocks<T extends { id: string }>(
   edges: T[],
   lockByEdgeId: Map<string, CharacterCardBindingFact>,
-): T[] {
+): Array<T & CharacterLockEdgeAnnotation> {
   return edges.map((edge) => {
     const fact = lockByEdgeId.get(edge.id)
     if (!fact) return edge
@@ -48,8 +66,8 @@ export function annotateEdgesWithCharacterLocks<T extends { id: string }>(
         fill: fact.stale ? 'var(--lnk-warning-bg)' : 'var(--lnk-accent-strong)',
         stroke: fact.stale ? 'var(--lnk-warning-border)' : 'var(--lnk-accent-strong)',
       },
-      labelBgPadding: [6, 3],
+      labelBgPadding: [6, 3] as [number, number],
       labelBgBorderRadius: 10,
-    } as T
+    }
   })
 }
