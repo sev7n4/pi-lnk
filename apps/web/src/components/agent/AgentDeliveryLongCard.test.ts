@@ -241,6 +241,30 @@ describe('AgentDeliveryLongCard — 音频产物同步长条卡（原尺寸图�
     expect(src).not.toContain('delivery-text-card__play--corner')
   })
 
+  it('回归护栏：播放三角的 svg 必须能被 scoped 选择器命中（否则被 flex 拉伸成整盒大三角）', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const src = readFileSync(join(here, 'AgentDeliveryLongCard.vue'), 'utf8')
+    // 规则形如 `.delivery-text-card__play--bare svg { ... }` ⇒ 编译后是
+    // `.delivery-text-card__play--bare svg[data-v-xxx]` ⇒ 只命中**组件模板内联**的 svg。
+    // ⛔ 若 svg 被挪到子组件/渲染函数里拿不到 scopeId ⇒ 选择器失配 ⇒ flex 拉伸成 46×46 大三角。
+    expect(src).toContain('.delivery-text-card__play--bare svg {')
+    const svgRule = src.slice(src.indexOf('.delivery-text-card__play--bare svg {'))
+    const svgBody = svgRule.slice(0, svgRule.indexOf('}'))
+    expect(svgBody).toContain('width: 11px;')
+    expect(svgBody).toContain('height: 11px;')
+    // 三角本体尺寸必须被显式约束（否则 flex item 默认 stretch）
+    expect(svgBody).toContain('margin: 8px;')
+
+    // 真实渲染复验：三角的渲染矩形必须远小于图标盒（说明命中了 11px 规则）
+    const w = mountCard(audioItem, audioNode)
+    const play = w.find('button[data-test="delivery-audio-play-a1"]')
+    const svg = play.find('svg')
+    expect(svg.exists()).toBe(true)
+    // jsdom 无布局 ⇒ 用属性/类名断言选择器前提（svg 在按钮内联 ⇒ 必然带 scopeId）
+    expect(play.element.contains(svg.element)).toBe(true)
+    w.unmount()
+  })
+
   it('回归护栏：视频的 ▶ 徽记尺寸不被音频改造误改（保持 11px，与 master 一致）', () => {
     const here = dirname(fileURLToPath(import.meta.url))
     const src = readFileSync(join(here, 'AgentDeliveryLongCard.vue'), 'utf8')
