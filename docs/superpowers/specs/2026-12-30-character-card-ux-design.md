@@ -12,6 +12,23 @@
 - 图 5 · 绑定流程与超上限预检（Mermaid 流程图）
 - 图 6 · 追加版本的影响面语义（Mermaid 流程图）
 
+### 0.1 视觉稿（Ardot 可编辑设计文件）
+
+- 设计文件：**Ardot · 角色卡 UI/UX 设计稿** — https://ardot.tencent.com/file/763528910047584
+- 视觉稿 PNG 落盘：`assets/character-card-ux/`（深色主题，与线上 `design-tokens.css` 令牌逐值一致）
+
+| 稿 | 覆盖场景 | 文件 |
+|---|---|---|
+| S1 | 画布 + 资产库「角色卡」tab（库卡网格 / 节点锁标记 / 底部工具条锁定区 / 超上限预检） | `assets/character-card-ux/S1-画布-资产库角色卡tab.png` |
+| S2 | 角色卡详情抽屉（1×4 三视图 / 锚点 / 音色试听 / 版本链 / 在用情况 / 影响面） | `assets/character-card-ux/S2-角色卡详情抽屉.png` |
+| S3 | 建卡向导（四步 · 全程零手填 / 预览确认） | `assets/character-card-ux/S3-建卡向导.png` |
+| S4 | Agent 回合产物卡 + 删除状态变更行 + 落点对照 | `assets/character-card-ux/S4-Agent回合产物卡.png` |
+| S5 | `/character-cards` 管理台（表格化 · 版本链与影响面批量审计） | `assets/character-card-ux/S5-角色卡管理台.png` |
+
+### 0.2 结构图（Mermaid）
+
+图 1–图 6 见上方 §0 索引，均为 Mermaid 结构图。
+
 ## 1. 目标（可验收）
 
 1. **用户不必离开画布**就能建卡、选卡、挂卡、看版本影响面（角色卡库进资产库面板，绑定进节点底部工具条）。
@@ -64,7 +81,7 @@
 
 ### 4.4 信息架构
 
-三处入口、一个数据源的整体取舍见图 1。
+三处入口、一个数据源的整体取舍见图 1。**对应视觉稿：S1（资产库 tab）、S2（详情抽屉）、S5（管理台）三屏**，Ardot 链接见 §0.1。
 
 ```mermaid
 flowchart LR
@@ -94,7 +111,7 @@ flowchart LR
 
 ### 4.5 资产库「角色卡」tab
 
-库卡单元的字段与操作收敛见图 2。
+库卡单元的字段与操作收敛见图 2；整体画布落地见视觉稿 S1。
 
 ```mermaid
 flowchart TD
@@ -117,7 +134,7 @@ flowchart TD
 
 ### 4.6 节点锁定表达
 
-节点卡片锁标记与底部工具条锁定区的分工见图 3。
+节点卡片锁标记与底部工具条锁定区的分工见图 3；画布上的实际呈现见视觉稿 S1。
 
 ```mermaid
 flowchart TD
@@ -139,7 +156,7 @@ flowchart TD
 
 ### 4.7 建卡 / 绑定 / 改卡流程
 
-建卡四步见图 4；绑定与超上限预检见图 5；追加版本的影响面语义见图 6。
+建卡四步见图 4；绑定与超上限预检见图 5；追加版本的影响面语义见图 6。向导界面见视觉稿 S3。
 
 ```mermaid
 flowchart TD
@@ -286,5 +303,6 @@ flowchart TD
 
 ## 13. 配图规范自检
 
-- 文档含 6 张 Mermaid 结构图，图号 1–6 连续且唯一；每图均有图注（位于图上一行）；均在正文被引用；无 SVG 附件需求（视觉稿待 Ardot 出稿后另行补 `assets/*.svg`）。
+- 文档含 6 张 Mermaid 结构图，图号 1–6 连续且唯一；每图均有图注（位于图上一行）；均在正文被引用。
+- 视觉稿已由 Ardot 出稿：5 张 PNG 落盘 `assets/character-card-ux/`（S1–S5），可编辑设计文件见 §0.1。
 - 校验命令：`pnpm verify-spec-figures --file docs/superpowers/specs/2026-12-30-character-card-ux-design.md`。
