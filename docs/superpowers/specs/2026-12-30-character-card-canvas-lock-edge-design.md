@@ -307,7 +307,7 @@ flowchart TD
 | A2 bind 接受新字段 | `character-card.repository.ts: upsertBinding(userId, sessionId, nodeId, slot, cardVersionId, sourceNodeId?, edgeId?)`（**只在显式传入时覆盖**，避免历史绑定锚点被写空） |
 | A3 会话绑定查询 | `GET /character-cards/session-bindings?sessionId=` ⇒ `CharacterCardService.getSessionBindings`（返回 boundVersionNo / currentVersionNo / stale） |
 | A4 节点类型 | `packages/shared/src/index.ts` 的 `NodeType` 加 `characterCard`；`NODE_TYPES` **不加**（见上） |
-| A5 复合节点 | `CanvasNodeCharacterCard.vue` + `NodeRenderer.vue` 映射 + `neoNodeMeta.ts` 注册；创建入口 = `NodePanelDock` 菜单 → `CharacterCardPickerDialog.vue` |
+| A5 复合节点       | `CanvasNodeCharacterCard.vue` + `neoNodeMeta.ts` 注册；创建入口 = `NodePanelDock` 菜单 → `CharacterCardPickerDialog.vue`（**不走 `NodeRenderer`**：该文件是「PC 画布 legacy 分派点」，其 legacy 成员被架构裁决冻结为 4 个媒体节点，角色卡属新架构复合节点 ⇒ 与 `group` 节点同款，在 vue-flow 的 `node-types` 层直接登记） |
 | A6 锁定边 | `utils/edgeHighlight.ts: annotateEdgesWithCharacterLocks`（class + VueFlow edge label 胶囊）+ `styles/neo-node.css` 的 `.neo-edge-lock` |
 | A7 零遮挡锁标记 | `NeoBaseNode.vue` 标题栏内 `data-testid="node-character-card-lock"`；判据断言它**不在 `.neo-node` 内** |
 | A8 连线建绑定 | `CanvasPage.onConnect` ⇒ `bindCharacterCardEdge(source, target, edgeId)`；失败**回滚该边** |
@@ -322,6 +322,41 @@ flowchart TD
 
 ⚠️ **移动端**：角色卡节点在移动端**沿用同一组件**（不做磁贴降级）⇒ 它不参与
 移动端的 viewer/editor 意图判定（`MobileNodeViewableType` 不含 `characterCard`）。
+移动端的 viewer/editor 意图判定（`MobileNodeViewableType` 不含 `characterCard`）。
+
+### 8.1.1 生产取证（PR #1191 · merge `4dd270401`）
+
+**部署**：master 合并 ⇒ `deploy.yml` 自动跑（api + web）；`services/pi-runtime` **未触及** ⇒ 不发 runtime
+（线上 runtime tag 仍为 `8ec6e7ce4`，`healthz` ok；该镜像内容与本 PR 无关）。
+生产 api 容器 = `lnkpi-api:4dd270401`（healthy）。
+
+| 取证层 | 手段 | 结果 |
+| --- | --- | --- |
+| **migration** | 先按生产形态（db-push 库 + 历史 migration 全 resolve）演练 `migrate deploy`，再在生产库读 `PRAGMA table_info` | `sourceNodeId` / `edgeId` 两列 + 两索引已落地；既有唯一约束 `CharacterCardBinding_sessionId_nodeId_slot_key` 完好 |
+| **真实 dist 行为** | 容器内 import 镜像里的 `character-card.service.js`，在**生产库副本**上跑 bind → 读事实 → 落后判定 → 两路解绑 | **31/31 PASS**（含 stale 口径、版本冻结不被破坏、跨用户解绑 Forbidden、老口径 `nodeId+slot` 向后兼容） |
+| **API 路由** | `GET /api/character-cards/session-bindings` | 401（AuthGuard 拦住 = 路由存在）；反向对照不存在的路径返 404 |
+| **前端产物** | 从线上 `index-*.js` 枚举全部懒加载 chunk 后逐个取回 grep（**只看主入口会漏**） | `CanvasPage-*.js` 同时命中新串（`cc-node-wave` / `正在读取角色卡`）与**改动前就有**的对照串（`duplicate-upstream`）⇒ 确认是承载画布页的 chunk 且带新代码；CSS 含 `neo-edge-lock` / `neo-node-card-lock` |
+| **端到端** | `deploy/prod-character-card-lock-verify.py`：登录 → 建角色卡 → 建画布 → ops 通道写角色卡节点 + 锁定边 → 建绑定 → 读事实 | **13/13 PASS** |
+| **浏览器目视** | 无头 Chrome（CDP，零依赖）打开生产画布做**程序化 DOM 断言** + 截图 | **12/12 PASS** |
+
+**浏览器目视断言明细**（这是 C6「零遮挡」唯一的硬证据）：
+
+| 断言 | 实测 |
+| --- | --- |
+| 角色卡节点渲染 | 标题栏「锁定取证卡-1798642985」/ 底栏「已锁定 1 处」/ 版本徽标 `v1` |
+| 三视图 2:1 零裁切 | `natural=800×400`（2:1）+ `object-fit:contain` + 渲染盒 `210×105`（2:1）⇒ 无裁切无留白 |
+| 音色胶囊不溢出 | 波形 **18 根**（紧凑胶囊按宽度取峰，非线上 64 根） |
+| **节点标题栏锁标记** | `data-testid="node-character-card-lock"` **仅 1 个**，归属 `shot-01`（目标节点），文案 `🔒 v1`，tooltip `锁定取证卡-1798642985 v1 · 主角` |
+| **C6 零遮挡** | 画面区（`.cc-node-media`）内匹配 `lock/capsule/badge/overlay/scrim` 的元素数 = **0**；锁标记不在画面区内 ⇒ 视频/图片节点上的浮层锁胶囊已彻底去除 |
+| 锁定边 | `neo-edge-lock` 边 1 条，`stroke-dasharray = 6px, 6px`（紫虚线），线上徽标 `🔒 v1` |
+
+⚠️ **角色卡节点自己不带锁标记**：它是绑定的**来源**，标题栏只有类型图标 + 名称；
+「被锁定」信息走节点底栏的「已锁定 N 处」。目标节点才带标题栏锁标记。
+
+⚠️ **角色卡节点落库走 ops 通道**：带 `canvasData` 的 `PUT /sessions/:id` 已进入弃用期（只打点不落库），
+客户端写面 = `PATCH /sessions/:id/canvas`（`add_node` / `add_edge` / `set_viewport`）。
+`add_node` 的 `nodeType` **不**受 `agentContract.NODE_TYPES` 约束（那个白名单只管 agent 动作）⇒
+`characterCard` 可正常落库；但 `status` 属服务端专属键（`SERVER_OWNED_NODE_DATA_KEYS`）会被客户端 PATCH 剥除（对本功能无影响）。
 
 ---
 
