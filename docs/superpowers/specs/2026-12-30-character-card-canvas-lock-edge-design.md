@@ -357,7 +357,6 @@ flowchart TD
 客户端写面 = `PATCH /sessions/:id/canvas`（`add_node` / `add_edge` / `set_viewport`）。
 `add_node` 的 `nodeType` **不**受 `agentContract.NODE_TYPES` 约束（那个白名单只管 agent 动作）⇒
 `characterCard` 可正常落库；但 `status` 属服务端专属键（`SERVER_OWNED_NODE_DATA_KEYS`）会被客户端 PATCH 剥除（对本功能无影响）。
-`characterCard` 可正常落库；但 `status` 属服务端专属键（`SERVER_OWNED_NODE_DATA_KEYS`）会被客户端 PATCH 剥除（对本功能无影响）。
 
 ### 8.1.2 SSE 产物卡 B′ 落地（第 7 轮）
 
@@ -372,6 +371,14 @@ flowchart TD
 | 令牌 / 零遮挡 | 全 `--lnk-*` 令牌；音色胶囊在右栏内（不压图面） | 与画布角色卡节点 `CanvasNodeCharacterCard.vue` 同一套尺寸语言；无 `voiceRefUrl` 时禁用播放、时长保持 `00:00`（不造假） |
 
 ⚠️ **pi-runtime 零改动**：runtime 原本就透传 `res.data`（`services/pi-runtime/src/tools/character-card.ts` 的 `call()`），服务端扩展返回值即自动进入 `tool_result` ⇒ 无需发版 runtime。
+
+**生产取证（PR #1193 合并 `19bc13bff` + PR #1195 合并 `55670c7a1`）**：
+
+| 层 | 取证方式 | 结果 |
+| --- | --- | --- |
+| 后端真实 dist 行为断言 | 容器内 import `/app/apps/server/dist/agent/character-card/character-card.service.js` + 生产库副本，断言 `presentationSnapshotOf` 与 `create`/`update` 返回 B′ 快照字段 | **12/12 PASS** |
+| 前端产物 | 从入口枚举全量懒加载 chunk 逐个 grep（`AgentTurnTimeline-*.js` 命中 `sse-cc-b2__split` / `sse-cc-turnaround` / `锁定到节点`；`useNodeWaveform-*.js` 命中 `character-card:`），CSS 产物 `AgentTurnTimeline-*.css` 命中 `sse-cc-b2__duration` / `sse-cc-b2__wave i` | HIT |
+| 浏览器历史重放 DOM + 目视 | 零依赖 CDP 打开测试会话（侧栏默认关闭 ⇒ 先点 `.agent-fab` 展开 AgentSideRail），由 `character_card_create tool_result` 历史重放渲染 B′ 卡 | **10/10 PASS**：440×190（稿面 440×188 内容 + 上下 1px 边框；实测定稿稿面 `B2-sse-desktop.html` 同为 440×190）、`简宁 v3`、18 根波形、2:1 `contain` 零裁切（400×200 → 287×144）、底条 🔒/🕐 tooltip、唯一 CTA、画面区零浮层、波形零溢出且时长单行 |
 
 
 ---
