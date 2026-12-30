@@ -7,7 +7,15 @@ export type WorkType = 'canvas' | 'shortfilm'
  *  2026-10-19 下线 `group` / `shot` / `sceneComposer`（分组 / 分镜 / 导演台）节点：联合类型与白名单不再接纳，
  *  存量节点仅走运行时兜底渲染。
  *  2026-10-19 下线 `mediaInput`（媒体输入）：附件按媒体类型直落 image/video/audio/text 节点。 */
-export type NodeType = 'image' | 'video' | 'audio' | 'text'
+/**
+ * ⭐ 2026-12-30 新增 `characterCard`：画布上的**角色卡复合节点**（三视图图 + 音色胶囊 + 版本徽标）。
+ * 见 spec 2026-12-30-character-card-canvas-lock-edge-design.md §2.2 / §4。
+ *
+ * ⚠️ **本类型 ≠ agent 可创建**：`agentContract.NODE_TYPES` 是 agent 计划变更集的白名单，
+ * 本轮**刻意不加** `characterCard` ⇒ agent 不得凭空造出角色卡节点（会造出无绑定的空壳）。
+ * 角色卡节点由用户在画布「添加节点 → 角色卡」处显式创建。
+ */
+export type NodeType = 'image' | 'video' | 'audio' | 'text' | 'characterCard'
 
 export * from './randomId'
 export * from './generationTimeoutBudget'

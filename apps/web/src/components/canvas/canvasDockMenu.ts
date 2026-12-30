@@ -16,6 +16,8 @@ export const CANVAS_DOCK_MENU_ITEMS: CanvasDockMenuItem[] = [
   { type: 'image', label: '图片', desc: 'AI 图像生成', badge: 'Image', tone: 'text-emerald-300 bg-emerald-500/15' },
   { type: 'video', label: '视频', desc: '文生视频 / 图生视频', tone: 'text-violet-300 bg-violet-500/15' },
   { type: 'audio', label: '音频', desc: '配音与旁白', tone: 'text-cyan-300 bg-cyan-500/15' },
+  // ⭐ 角色卡复合节点（2026-12-30，推翻 D1「画布不做角色卡节点类型」）
+  { type: 'characterCard', label: '角色卡', desc: '锁定形象与音色', badge: 'Card', tone: 'text-fuchsia-300 bg-fuchsia-500/15' },
   // 2026-10-19 节点下线：导演台 / 媒体输入 / 视频合成 / 3D World / 分镜 / 分组 已退出创建菜单（存量节点渲染见兜底）。
 ]
 

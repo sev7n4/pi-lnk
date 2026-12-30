@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>方案 C · 画布角色卡产物（资产库面板 + 节点锁标记）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+  .cv-c .lib {
+    position: absolute; left: 40px; top: 70px; bottom: 40px;
+    width: 300px;
+    border-radius: var(--lnk-radius-md);
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-base);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .cv-c .lib-tabs {
+    display: flex; gap: 2px; padding: 8px 8px 0;
+    border-bottom: 1px solid var(--lnk-border-subtle);
+  }
+  .cv-c .lib-tab {
+    padding: 7px 10px; font-size: var(--lnk-text-xs);
+    color: var(--lnk-text-muted);
+    border-bottom: 2px solid transparent;
+  }
+  .cv-c .lib-tab.on { color: var(--lnk-text-primary); border-bottom-color: var(--lnk-accent); }
+  .cv-c .lib-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .cv-c .cc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cv-c .cc-mini {
+    border-radius: var(--lnk-radius-sm);
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-raised);
+    overflow: hidden;
+  }
+  .cv-c .cc-mini .m-img { position: relative; height: 84px; }
+  .cv-c .cc-mini .m-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cv-c .cc-mini .m-foot {
+    display: flex; align-items: center; gap: 4px;
+    padding: 5px 6px;
+    font-size: var(--lnk-text-2xs);
+    color: var(--lnk-text-secondary);
+  }
+  .cv-c .cc-mini .m-foot .spacer { flex: 1; }
+  .cv-c .cc-mini.on { border-color: var(--lnk-accent-border); box-shadow: 0 0 0 1px var(--lnk-accent-border); }
+  .cv-c .mini-cap {
+    position: absolute; right: 4px; bottom: 4px;
+    display: flex; align-items: center; gap: 4px;
+    height: 18px; padding: 0 6px 0 3px;
+    border-radius: var(--lnk-radius-full);
+    background: var(--lnk-surface-overlay);
+    border: 1px solid var(--lnk-border-strong);
+    backdrop-filter: blur(6px);
+  }
+  .cv-c .mini-cap .play {
+    width: 13px; height: 13px; border: none; border-radius: 9999px;
+    display: grid; place-items: center; background: var(--lnk-hi-bg); color: var(--lnk-hi-text);
+  }
+  .cv-c .mini-cap .play svg { width: 8px; height: 8px; fill: currentColor; }
+  .cv-c .mini-cap .wave { width: 26px; height: 10px; display: flex; align-items: center; gap: 1px; }
+  .cv-c .mini-cap .wave i { flex: 1; min-width: 1px; border-radius: 9999px; background: var(--lnk-border-strong); }
+  .cv-c .cvnode { position: absolute; left: 420px; top: 130px; }
+  .cv-c .cvnode .node-card { width: 280px; height: 158px; }
+  .cv-c .lockzone {
+    position: absolute;
+    width: 420px;
+    border-radius: var(--lnk-radius-md);
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-raised);
+    padding: 10px 12px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: var(--lnk-text-xs); color: var(--lnk-text-secondary);
+  }
+  .cv-c .cvnode .lockzone .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<div class="shot" style="width:1280px;height:860px;display:flex;flex-direction:column">
+
+  <div class="plan-bar">
+    <span class="code">C</span>
+    <span class="name">画布 · 资产库「角色卡」tab + 节点锁标记</span>
+    <span class="desc">角色卡不占画布节点位；统一在资产库第三个 tab 管理，选中后给节点上锁</span>
+    <span class="spacer"></span>
+  </div>
+
+  <div class="cv-scene cv-c" style="flex:1">
+    <div class="cv-toolbar">
+      <span>画布</span><span>·</span><span>短剧《夜色将至》</span>
+      <span style="margin-left:auto;color:var(--lnk-text-muted)">角色卡 2 · 节点 14</span>
+    </div>
+
+    <!-- 资产库面板 -->
+    <div class="lib">
+      <div class="lib-tabs">
+        <span class="lib-tab">我的资产</span>
+        <span class="lib-tab">公共资产</span>
+        <span class="lib-tab on">角色卡</span>
+      </div>
+      <div class="lib-body">
+        <div style="display:flex;align-items:center;gap:6px;font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted)">
+          <span>2 张角色卡</span><span class="spacer" style="flex:1"></span><span>管理 →</span>
+        </div>
+        <div class="cc-grid">
+          <div class="cc-mini on dim outline">
+            <div class="m-img">
+              <img src="turnaround-sheet.jpg" alt="">
+              <span class="mini-cap">
+                <button class="play" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+                <span class="wave" data-bars="19" data-seed="jianing-qinglie"></span>
+              </span>
+            </div>
+            <div class="m-foot">
+              <span>简宁</span><span class="spacer"></span>
+              <span style="font-family:var(--lnk-font-mono);color:var(--lnk-text-muted)">v3</span>
+            </div>
+          </div>
+          <div class="cc-mini dim outline">
+            <div class="m-img">
+              <img src="turnaround-sheet.jpg" alt="">
+              <span class="mini-cap">
+                <button class="play" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+                <span class="wave" data-bars="19" data-seed="other-male"></span>
+              </span>
+            </div>
+            <div class="m-foot">
+              <span>陆沉</span><span class="spacer"></span>
+              <span style="font-family:var(--lnk-font-mono);color:var(--lnk-text-muted)">v1</span>
+            </div>
+          </div>
+        </div>
+        <div style="font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted);line-height:1.6;padding-top:4px;border-top:1px solid var(--lnk-border-subtle)">
+          选中角色卡后，在画布节点上点「锁定角色卡」即生效。<br>
+          锁定后该镜头永远使用锁定时的版本。
+        </div>
+      </div>
+    </div>
+
+    <!-- 画布节点 -->
+    <div class="cvnode">
+      <div class="node-ext-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="19" height="18" rx="3"/><circle cx="8" cy="9" r="2"/><path d="M21.5 15.5l-5-5L4 21"/></svg>
+        <span>S-012 · 分镜 12</span>
+      </div>
+      <div class="node-card dim outline">
+        <img src="turnaround-sheet.jpg" alt="">
+        <span class="node-badge dim outline">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+          简宁 <span class="t">v3</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="lockzone" style="left:420px;bottom:40px">
+      <span style="width:22px;height:22px;flex:0 0 22px;border-radius:var(--lnk-radius-sm);display:grid;place-items:center;background:var(--lnk-accent-subtle);color:var(--lnk-accent-text)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+      </span>
+      <div style="line-height:1.5">
+        <div style="color:var(--lnk-text-primary);font-size:var(--lnk-text-sm)">已锁定 简宁 v3</div>
+        <div style="font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted)">换版本将影响 S-012 / S-018 / S-031</div>
+      </div>
+      <span class="spacer"></span>
+      <span class="cc-btn" style="height:28px">解除</span>
+    </div>
+  </div>
+
+  <div class="spec">
+    <h4>尺寸规格</h4>
+    <table>
+      <tr><td>资产库面板</td><td>宽 300，卡片 2 列</td></tr>
+      <tr><td>库卡缩略</td><td>图 84 高 + 信息条 24</td></tr>
+      <tr><td>迷你胶囊</td><td>≈52 × 18，波形 24 根</td></tr>
+      <tr><td>选中态</td><td>accent 描边 + 1px 环</td></tr>
+      <tr><td>节点锁标记</td><td>高 22，距右上 6px</td></tr>
+      <tr><td>画布锁定条</td><td>宽 420，高 60</td></tr>
+      <tr><td>tab</td><td>12px，选中下边框 2px accent</td></tr>
+    </table>
+  </div>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>

@@ -236,3 +236,17 @@ export type CanvasDeliveryRepairOpenFn = (nodeId: string) => void
 export const CANVAS_DELIVERY_REPAIR_OPEN_KEY: InjectionKey<CanvasDeliveryRepairOpenFn> = Symbol(
   'canvasDeliveryRepairOpen',
 )
+
+/**
+ * ⭐ 角色卡绑定事实（2026-12-30，spec 2026-12-30-character-card-canvas-lock-edge-design §3.2）。
+ *
+ * 注入方 = CanvasPage（拉 `GET /character-cards/session-bindings`）。
+ * 消费方 = NeoBaseNode（节点标题栏锁标记，**零遮挡**形态）。
+ *
+ * ⚠️ 为什么走 provide/inject 而不是 prop：节点外壳是全部 10+ 种节点类型共用的
+ * （与「未完成角标」「交付交回徽标」同款做法）⇒ 一处覆盖全部类型，
+ * 且新增节点类型不必再改一遍外壳。
+ */
+export const CANVAS_CHARACTER_CARD_BINDINGS_KEY: InjectionKey<
+  Ref<import('@/utils/characterCardBindings').CharacterCardBindingFact[]>
+> = Symbol('canvasCharacterCardBindings')

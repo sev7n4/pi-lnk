@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>方案 B · 画布角色卡产物（节点角标 + 底部工具条）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+  .cv-b .node { left: 60px; top: 130px; }
+  .cv-b .node-card { width: 280px; height: 158px; }
+  .cv-b .dock-lock { position: absolute; left: 60px; top: 400px; width: 440px; }
+  .cv-b .card-2 { position: absolute; left: 400px; top: 130px; }
+  .cv-b .card-2 .node-card { width: 280px; height: 158px; }
+  .cv-b .lockzone {
+    position: absolute; left: 60px; bottom: 24px; right: 60px;
+    border-radius: var(--lnk-radius-md);
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-raised);
+    padding: 10px 12px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: var(--lnk-text-xs);
+    color: var(--lnk-text-secondary);
+  }
+  .cv-b .lockzone .spacer { flex: 1; }
+  .cv-b .avatar {
+    width: 34px; height: 34px; flex: 0 0 34px;
+    border-radius: var(--lnk-radius-sm);
+    overflow: hidden; border: 1px solid var(--lnk-border-default);
+  }
+  .cv-b .avatar img { width: 100%; height: 100%; object-fit: cover; }
+</style>
+</head>
+<body>
+<div class="shot" style="width:1280px;height:860px;display:flex;flex-direction:column">
+
+  <div class="plan-bar">
+    <span class="code">B</span>
+    <span class="name">画布 · 不新增节点（锁标记 + 底部工具条锁定区）</span>
+    <span class="desc">沿用既有 D1 决策：角色卡不占节点位，形象由图片节点承载，锁定关系在工具条呈现</span>
+    <span class="spacer"></span>
+  </div>
+
+  <div class="cv-scene cv-b" style="flex:1">
+    <div class="cv-toolbar">
+      <span>画布</span><span>·</span><span>短剧《夜色将至》</span>
+      <span style="margin-left:auto;color:var(--lnk-text-muted)">角色卡 2 · 节点 14</span>
+    </div>
+
+    <!-- 节点 1：绑定了角色卡的图片节点 -->
+    <div class="node">
+      <div class="node-ext-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="19" height="18" rx="3"/><circle cx="8" cy="9" r="2"/><path d="M21.5 15.5l-5-5L4 21"/></svg>
+        <span>S-012 · 分镜 12</span>
+        <span class="spacer"></span>
+        <span class="ver">locked</span>
+      </div>
+      <div class="node-card dim outline">
+        <img src="turnaround-sheet.jpg" alt="">
+        <span class="node-badge dim outline">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+          简宁 <span class="t">v3</span>
+        </span>
+      </div>
+    </div>
+
+    <!-- 节点 2：另一张也锁同一角色的节点 -->
+    <div class="card-2">
+      <div class="node-ext-title">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="19" height="18" rx="3"/><circle cx="8" cy="9" r="2"/><path d="M21.5 15.5l-5-5L4 21"/></svg>
+        <span>S-018 · 分镜 18</span>
+      </div>
+      <div class="node-card dim outline">
+        <img src="turnaround-sheet.jpg" alt="">
+        <span class="node-badge dim outline">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+          简宁 <span class="t">v3</span>
+        </span>
+      </div>
+    </div>
+
+    <!-- 底部工具条锁定区 -->
+    <div class="lockzone">
+      <span class="lock-ic" style="width:24px;height:24px;flex:0 0 24px;border-radius:var(--lnk-radius-sm);display:grid;place-items:center;background:var(--lnk-accent-subtle);color:var(--lnk-accent-text)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+      </span>
+      <span class="avatar"><img src="turnaround-sheet.jpg" alt=""></span>
+      <div style="line-height:1.5;min-width:0">
+        <div style="color:var(--lnk-text-primary);font-size:var(--lnk-text-sm)">简宁 · v3（当前版本）</div>
+        <div style="font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted)">
+          三视图 1 张 · 音色「清冽少年·男」· 锁定 S-012 / S-018 / S-031
+        </div>
+      </div>
+      <span class="spacer"></span>
+      <span class="cc-btn" style="height:30px">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        试听音色
+      </span>
+      <span class="cc-btn" style="height:30px">版本历史</span>
+      <span class="cc-btn accent" style="height:30px">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/></svg>
+        换版本
+      </span>
+    </div>
+  </div>
+
+  <div class="spec">
+    <h4>尺寸规格</h4>
+    <table>
+      <tr><td>锁标记角标</td><td>高 22，radius-full，距右上 6px</td></tr>
+      <tr><td>角标内容</td><td>锁图标 + 角色名 + 版本号</td></tr>
+      <tr><td>工具条锁定区</td><td>高 64，内边距 12×10</td></tr>
+      <tr><td>角色缩略</td><td>34 × 34，radius-sm</td></tr>
+      <tr><td>音色名行</td><td>13px / 600</td></tr>
+      <tr><td>明细行</td><td>11px muted，含锁定镜次</td></tr>
+      <tr><td>按钮</td><td>高 30，间距 8</td></tr>
+    </table>
+  </div>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>

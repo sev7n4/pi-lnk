@@ -1667,3 +1667,60 @@
   stroke-dasharray: 5 7;
   animation: neo-edge-flow 1.4s linear infinite;
 }
+
+/* ============================================================
+   角色卡锁标记（节点标题栏 · 零遮挡）
+   - 2026-12-30 spec 2026-12-30-character-card-canvas-lock-edge-design §1.2 / §3.2
+   - C6 裁决：**画面上不放浮层胶囊**（遮挡分镜画面）⇒ 锁标记落在节点标题栏内
+   - 表面色系（不在图上 ⇒ 不需要「浮图恒深底」不变式）
+   - 版本落后（绑定钉的版本 < 角色卡当前版本）⇒ 转琥珀
+   ============================================================ */
+.neo-node-card-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--lnk-accent-border);
+  background: var(--lnk-accent-subtle);
+  color: var(--lnk-accent-text);
+  font-size: var(--lnk-text-2xs);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.neo-node-card-lock.is-stale {
+  border-color: var(--lnk-warning-border);
+  background: var(--lnk-warning-bg);
+  color: var(--lnk-warning);
+}
+
+/* ============================================================
+   锁定边（角色卡约束边的视图投影）
+   - 紫虚线 = 锁定；琥珀虚线 = 版本落后；中性实线 = 普通输入引用
+   - 与既有「选中边（紫实线加粗）」靠线型 + 粗细区分
+   ============================================================ */
+.vue-flow__edge.neo-edge-lock .vue-flow__edge-path {
+  stroke: var(--lnk-accent) !important;
+  stroke-dasharray: 6 6;
+}
+
+.vue-flow__edge.neo-edge-lock-stale .vue-flow__edge-path {
+  stroke: var(--lnk-warning) !important;
+  stroke-dasharray: 6 6;
+}
+
+/* 锁定边的线上徽标（VueFlow edge label 的胶囊底） */
+.vue-flow__edge.neo-edge-lock .vue-flow__edge-text {
+  fill: var(--lnk-text-on-accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.vue-flow__edge.neo-edge-lock-stale .vue-flow__edge-text {
+  fill: var(--lnk-warning);
+  font-size: 10px;
+  font-weight: 600;
+}

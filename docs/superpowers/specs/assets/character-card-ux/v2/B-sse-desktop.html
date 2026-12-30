@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>方案 B · SSE 对话流角色卡产物卡（分栏）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+  .cc-split { display: flex; flex-wrap: nowrap; }
+  .cc-split .left { width: 246px; flex: 0 0 246px; height: 200px; }
+  .cc-split .right {
+    width: auto; flex: 1 1 auto; min-width: 0;
+    height: 200px;
+    padding: 12px;
+    display: flex; flex-direction: column; gap: 8px;
+    overflow: hidden;
+  }
+  .cc-split .cc-title { font-size: var(--lnk-text-base); }
+  .cc-split .wave-cap { position: static; height: 30px; padding: 0 8px 0 4px; width: max-content; }
+  .cc-split .wave-cap .wave { width: 44px; height: 18px; }
+  .cc-split .trait {
+    font-size: var(--lnk-text-2xs);
+    color: var(--lnk-text-muted);
+    line-height: 1.5;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .cc-split .kv {
+    display: flex; align-items: baseline; gap: 5px;
+    font-size: var(--lnk-text-2xs);
+    color: var(--lnk-text-muted);
+  }
+  .cc-split .kv b { color: var(--lnk-text-secondary); font-weight: var(--lnk-weight-medium); font-family: var(--lnk-font-mono); }
+  .cc-split .btn-row { display: flex; gap: 6px; margin-top: auto; }
+  .cc-split .btn-row .cc-btn { height: 26px; padding: 0 8px; font-size: var(--lnk-text-2xs); }
+  .cc-split-wide {
+    width: 100%;
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--lnk-border-subtle);
+    background: var(--lnk-surface-base);
+    font-size: var(--lnk-text-2xs);
+    color: var(--lnk-text-muted);
+    white-space: nowrap;
+  }
+  .cc-split-wide .spacer { flex: 1; }
+  .cc-split-wide .lock { display: inline-flex; align-items: center; gap: 5px; color: var(--lnk-text-secondary); }
+  .cc-split-wide .lock svg { width: 11px; height: 11px; }
+</style>
+</head>
+<body>
+<div class="shot" style="width:1280px;height:900px;display:flex;flex-direction:column">
+
+  <div class="plan-bar">
+    <span class="code">B</span>
+    <span class="name">分栏版 · 左三视图 / 右信息栏 + 通栏底条</span>
+    <span class="desc">左图只做「看一眼」，右栏承载版本与音色；锁定面横跨整卡，天然对齐底部</span>
+    <span class="spacer"></span>
+  </div>
+
+  <div class="sse-scene" style="flex:1">
+    <div class="sse-canvas-stub"></div>
+    <div class="sse-rail">
+      <div class="sse-rail-head">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+        <span>超创 · 角色设定</span>
+      </div>
+      <div class="sse-rail-body center">
+        <div class="bubble user">帮我建一张角色卡：简宁，四格三视图，音色要「清冽少年·男」</div>
+
+        <div class="bubble agent" style="max-width:100%;width:468px;padding:0;border:none;background:transparent">
+          <div class="plain" style="padding:0 0 8px 2px;color:var(--lnk-text-secondary);font-size:var(--lnk-text-sm);line-height:var(--lnk-lh-sm)">
+            已建卡并登记为 <b style="color:var(--lnk-text-primary)">v3</b>，锁定 3 个镜头。
+          </div>
+
+          <!-- ===== 角色卡产物卡（分栏） ===== -->
+          <div class="cc dim outline" style="margin-left:12px;width:440px">
+            <div class="cc-split">
+              <div class="left dim outline">
+                <img src="turnaround-sheet.jpg" alt="简宁三视图合成图">
+              </div>
+              <div class="right">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="cc-kind">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 15.5l-4.5-4.5L6 21"/></svg>
+                    角色卡
+                  </span>
+                  <span class="cc-ver is-current">v3</span>
+                </div>
+                <div style="display:flex;align-items:baseline;gap:6px">
+                  <span class="cc-title">简宁</span>
+                  <span class="cc-sub">女 · 28</span>
+                </div>
+
+                <!-- 声纹胶囊（右栏内静态，不压图面） -->
+                <div class="wave-cap">
+                  <button class="play" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+                  <span class="wave" data-bars="19" data-seed="jianing-qinglie" data-played="0.28"></span>
+                  <span class="time">00:07</span>
+                </div>
+                <div style="font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted);margin-top:-4px">
+                  音色 清冽少年·男
+                </div>
+
+                <div class="kv">
+                  <b>v3</b><span>当前 · 历史 v2 / v1</span>
+                </div>
+                <div class="trait">色长袖翻领衬衫 + 高腰黑色修身及膝裙，冷静干练。</div>
+              </div>
+            </div>
+
+            <!-- 通栏底条：锁定面 -->
+            <div class="cc-split-wide">
+              <span class="lock">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+                已锁定 3 个镜头
+              </span>
+              <span>·</span>
+              <span>三视图设定图 1 张 · 音色 1 个</span>
+              <span class="spacer"></span>
+              <span class="cc-btn" style="height:24px;font-size:var(--lnk-text-2xs)">版本历史</span>
+              <span class="cc-btn accent" style="height:24px;font-size:var(--lnk-text-2xs)">锁定到节点</span>
+            </div>
+          </div>
+          <!-- ===== /角色卡产物卡 ===== -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spec">
+    <h4>尺寸规格</h4>
+    <table>
+      <tr><td>产物卡宽</td><td>440px</td></tr>
+      <tr><td>卡高</td><td>246px（图 200 + 底条 45）</td></tr>
+      <tr><td>左栏三视图</td><td>246 × 200</td></tr>
+      <tr><td>右栏宽</td><td>192px</td></tr>
+      <tr><td>声纹胶囊</td><td>≈132 × 30</td></tr>
+      <tr><td>声纹波形</td><td>44 根 × 18px</td></tr>
+      <tr><td>底条</td><td>高 45，按钮 24px</td></tr>
+    </table>
+  </div>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>

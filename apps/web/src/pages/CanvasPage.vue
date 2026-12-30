@@ -43,7 +43,9 @@ import { shouldBlockCanvasOverwrite, type CanvasLoadState } from './canvas/canva
 import { computeContentViewport, createViewportRestorer, createViewportTracker } from '@/composables/useCanvasViewport'
 import { focusNodesInViewport } from '@/composables/useCanvasNodeFocus'
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace'
-import { annotateEdgesForSelection } from '@/utils/edgeHighlight'
+import { annotateEdgesForSelection, annotateEdgesWithCharacterLocks } from '@/utils/edgeHighlight'
+import { characterCardsApi, type CharacterCardView } from '@/services/character-cards-api'
+import { indexBindingsByEdge, type CharacterCardBindingFact } from '@/utils/characterCardBindings'
 import { isValidCanvasConnection } from '@/utils/canvasEdgeValidation'
 import { useGenerationPolling, parseRecordText, parseRecordUrl, parseRecordUrls, parseRecordLastFrameUrl, type GenerationPollTask } from '@/composables/useGenerationPolling'
 import { buildNodeMediaInfoSummary, useMediaInspector } from '@/composables/useMediaInspector'
@@ -187,6 +189,7 @@ import {
   MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
   CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
+  CANVAS_CHARACTER_CARD_BINDINGS_KEY,
   type CanvasCreateNodeFromDeliveryPayload,
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
@@ -235,7 +238,7 @@ import {
 } from '@/utils/duplicateCanvasSubgraph'
 import PublishNeoTVDialog from '@/components/works/PublishNeoTVDialog.vue'
 import AgentSideRail from '@/components/agent/AgentSideRail.vue'
-import CharacterCardBindingBar from '@/components/canvas/CharacterCardBindingBar.vue'
+import CharacterCardPickerDialog from '@/components/canvas/CharacterCardPickerDialog.vue'
 import AgentNodeGraph from '@/components/agent/presentation/AgentNodeGraph.vue'
 import { useAgentStore } from '@/stores/agent'
 import { dedupeNodesById, mergeCanvasNodesFromServer } from '@/pages/canvas/canvasNodeMerge'
@@ -308,6 +311,34 @@ interface CanvasEdge {
 
 const nodes = ref<EditableFlowNode[]>([])
 const edges = ref<CanvasEdge[]>([])
+
+/**
+ * ⭐⭐ 角色卡绑定事实（2026-12-30，spec 2026-12-30-character-card-canvas-lock-edge-design）。
+ *
+ * 数据源 = 服务端真相 `GET /character-cards/session-bindings`（绑定是 SSOT，
+ * 画布边只是它的视图投影）。三处消费：
+ * ① 锁定边（紫虚线 / 落后转琥珀）② 节点标题栏锁标记 ③ 角色卡节点的「被锁定数」。
+ */
+const characterCardBindings = ref<CharacterCardBindingFact[]>([])
+
+async function loadCharacterCardBindings() {
+  if (!sessionId.value) {
+    characterCardBindings.value = []
+    return
+  }
+  try {
+    const res = await characterCardsApi.sessionBindings(sessionId.value)
+    characterCardBindings.value = (res.data.data ?? []) as unknown as CharacterCardBindingFact[]
+  } catch {
+    // ⛔ 读不到绑定事实 ≠ 没有绑定：宁可画布不显示锁定边，也不谎报「未锁定」
+    characterCardBindings.value = []
+  }
+}
+
+/** 建/解绑后局部刷新（避免每次都全量重拉）。 */
+async function refreshCharacterCardBindings() {
+  await loadCharacterCardBindings()
+}
 const compositionRunGroup = ref<CompositionRunGroup | null>(null)
 const lastKnownCompositionRunGroup = ref<CompositionRunGroup | null>(null)
 
@@ -398,10 +429,13 @@ const downstreamEdgeIds = computed(() => {
 })
 
 const flowEdges = computed(() =>
-  annotateEdgesForSelection(
-    edges.value,
-    upstreamEdgeIds.value,
-    downstreamEdgeIds.value,
+  annotateEdgesWithCharacterLocks(
+    annotateEdgesForSelection(
+      edges.value,
+      upstreamEdgeIds.value,
+      downstreamEdgeIds.value,
+    ) as unknown as Edge[],
+    indexBindingsByEdge(characterCardBindings.value),
   ) as unknown as Edge[],
 )
 
@@ -1591,6 +1625,53 @@ async function onConnect(connection: Connection) {
     canvasUndo.commitAfterChange()
     const reason = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
     ElMessage.error(reason ? `连线被拒：${reason}` : '连线保存失败，请重试')
+    return
+  }
+  // ⭐⭐ **连线即绑定（乙方案）**：从角色卡复合节点连出的线 ⇒ 自动建立锁定绑定。
+  // 建绑定失败 ⇒ **回滚这条边**（不留「有边无绑定」的幽灵锁定边）。
+  if ((await bindCharacterCardEdge(source, target, edgeId)) === 'failed') {
+    edges.value = edges.value.filter((e) => e.id !== edgeId)
+    canvasUndo.commitAfterChange()
+    ElMessage.error('角色卡绑定失败，已撤销该连线')
+  }
+}
+
+/**
+ * ⭐ 从角色卡复合节点连到目标节点时建立锁定绑定。
+ *
+ * 绑定是 SSOT（服务端真相），边只是它的视图：
+ * 绑定记录同时钉住 **角色卡版本**（版本冻结）、**来源节点**（哪个角色卡节点）、
+ * **画布边 id**（锁定边的渲染锚点 + 删边解绑定位）与 **槽位**（主角 / 配角）。
+ *
+ * 边 id 规则全链路一致（前端 `e-${source}-${target}` ≡ 服务端 `edgeIdOf`）。
+ */
+async function bindCharacterCardEdge(
+  source: string,
+  target: string,
+  edgeId: string,
+): Promise<'bound' | 'not-applicable' | 'failed'> {
+  const sourceNode = findNodeById(source)
+  if (!sourceNode || String(sourceNode.type) !== 'characterCard') return 'not-applicable'
+  const cardVersionId = String((sourceNode.data ?? {}).characterCardVersionId ?? '').trim()
+  if (!cardVersionId) {
+    ElMessage.error('该角色卡节点没有版本信息，无法建立锁定')
+    return 'failed'
+  }
+  try {
+    await characterCardsApi.bind({
+      sessionId: sessionId.value,
+      nodeId: target,
+      slot: 'primary',
+      cardVersionId,
+      sourceNodeId: source,
+      edgeId,
+    })
+    await refreshCharacterCardBindings()
+    return 'bound'
+  } catch (e) {
+    const reason = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(reason ? `角色卡绑定失败：${reason}` : '角色卡绑定失败')
+    return 'failed'
   }
 }
 
@@ -2160,6 +2241,11 @@ async function consumeFocusNodeQuery() {
 }
 
 function handleDockAdd(type: DockNodeType) {
+  // ⭐ 角色卡不是空节点：先选一张已有角色卡，再落复合节点（节点定格当时的版本）
+  if (type === 'characterCard') {
+    characterCardPickerOpen.value = true
+    return
+  }
   const position = resolveNewNodePosition(type)
   const id = createNodeAt(type, position)
   if (!id) return
@@ -2172,6 +2258,42 @@ function handleDockAdd(type: DockNodeType) {
   // ② tap 空瓦片即路由到编辑 sheet（mobileNodeOpenPolicy 的 empty 行）
   // ⇒ auto-open 反而成了「创建被编辑器劫持 + 关不回去」的走查④⑤ complaint。
   // ⛔ PC 路径一行不动（桌面仍靠选中开 DockStudioToolbar）。
+}
+
+const characterCardPickerOpen = ref(false)
+
+/**
+ * 从选中的角色卡创建**画布角色卡复合节点**。
+ *
+ * ⭐ 节点创建时**定格版本**（`characterCardVersionId`）⇒ 角色卡之后更新到 v2，
+ * 这个节点仍用 v3（自己钉的那版）⇒ 角色不漂移（版本冻结不变式）。
+ */
+function createCharacterCardNode(card: CharacterCardView) {
+  const version = card.currentVersion
+  if (!version) {
+    ElMessage.error('该角色卡没有可用版本')
+    return
+  }
+  const position = resolveNewNodePosition('characterCard')
+  const id = addNode(
+    'characterCard',
+    {
+      characterCardId: card.id,
+      characterCardVersionId: version.id,
+      versionNo: version.versionNo,
+      turnaroundUrl: version.turnaroundUrl,
+      voiceProfileId: version.voiceProfileId,
+      voiceRefUrl: version.voiceRefUrl ?? null,
+      anchorPhrase: version.anchorPhrase,
+      label: card.name,
+      status: 'idle',
+    },
+    { position },
+  )
+  selectOnlyNode(id)
+  persistUserEdit()
+  void focusNodeById(id)
+  ElMessage.success(`已加入画布：${card.name} v${version.versionNo}（连到镜头即可锁定）`)
 }
 
 function selectOnlyNode(id: string) {
@@ -2533,6 +2655,21 @@ function handleDeleteSelection() {
   multiSelectedIds.value = []
   clearSelection()
   persistUserEdit()
+  // ⭐ 删除节点 ⇒ 级联解绑（不留悬空绑定）
+  //   · 删的是角色卡复合节点 ⇒ 它作为来源的全部绑定
+  //   · 删的是目标镜头节点 ⇒ 落在它身上的全部绑定
+  const orphaned = characterCardBindings.value.filter(
+    (f) => toRemove.has(f.nodeId) || (!!f.sourceNodeId && toRemove.has(f.sourceNodeId)),
+  )
+  for (const f of orphaned) {
+    const payload = f.edgeId
+      ? { action: 'unbind' as const, sessionId: sessionId.value, edgeId: f.edgeId }
+      : f.sourceNodeId
+        ? { action: 'unbind' as const, sessionId: sessionId.value, sourceNodeId: f.sourceNodeId }
+        : { action: 'unbind' as const, sessionId: sessionId.value, nodeId: f.nodeId, slot: f.slot }
+    void characterCardsApi.bind(payload).catch(() => {})
+  }
+  if (orphaned.length > 0) void refreshCharacterCardBindings()
 }
 
 function handleLayoutSelection(mode: 'along_edges' | 'grid') {
@@ -2756,6 +2893,15 @@ function deleteEdgeById(edgeId: string) {
   edges.value = edges.value.filter((edge) => edge.id !== edgeId)
   if (selectedEdgeId.value === edgeId) selectedEdgeId.value = null
   persistUserEdit()
+  // ⭐ 锁定边删除 ⇒ 解绑（边是绑定的视图；普通边删除不得误伤绑定）
+  if (characterCardBindings.value.some((f) => f.edgeId === edgeId)) {
+    void characterCardsApi
+      .bind({ action: 'unbind', sessionId: sessionId.value, edgeId })
+      .then(() => refreshCharacterCardBindings())
+      .catch(() => {
+        /* 解绑失败不阻塞删边；下次刷新会重试 */
+      })
+  }
 }
 
 function renameNodeById(nodeId: string, title: string) {
@@ -2771,6 +2917,8 @@ function renameNodeById(nodeId: string, title: string) {
 }
 
 provide(CANVAS_NODE_LOCATE_FLASH_KEY, locateFlashNodeIds)
+/** ⭐ 角色卡绑定事实 ⇒ 节点标题栏锁标记（零遮挡形态，C6 裁决） */
+provide(CANVAS_CHARACTER_CARD_BINDINGS_KEY, characterCardBindings)
 provide(CANVAS_NODE_RENAME_KEY, renameNodeById)
 
 /**
@@ -5752,6 +5900,8 @@ async function loadSession() {
     )
     sessionTitle.value = data.data.title
     sessionOwnerId.value = data.data.userId ?? null
+    // ⭐ 拉角色卡绑定事实（锁定边 / 节点锁标记的数据源）。失败不阻塞画布加载。
+    void loadCharacterCardBindings()
     if (agentReadOnly.value) {
       ElMessage.warning('此画布属于其他账号，Agent 无法写入画布')
     }
@@ -6849,12 +6999,8 @@ onUnmounted(() => {
              `loadHistory()` / `bootstrapThread()` 都在 **AgentSideRail 的 onMounted** 里
              ⇒ `v-if` 会让侧栏**根本不挂载** ⇒ 历史数据永不加载 ⇒ 图为空。
            ✅ 用 CSS `hidden`（保持挂载与数据加载，只是不占布局），图表数据照常复原。 -->
-      <!-- 角色卡 P2：节点级锁定绑定条（只读服务端绑定事实；不新增页面级移动端分支） -->
-      <CharacterCardBindingBar
-        v-if="!graphOnly"
-        :session-id="sessionId ?? undefined"
-        :node-id="selectedNodeId ?? undefined"
-      />
+      <!-- ⭐ 角色卡复合节点创建入口（选一张已有角色卡 → 落画布复合节点） -->
+      <CharacterCardPickerDialog v-model="characterCardPickerOpen" @pick="createCharacterCardNode" />
       <AgentSideRail
         :class="graphOnly ? 'hidden' : (isMobileLayout && (mobileAppTab === 'discover' || mobileAppTab === 'mine') ? 'hidden' : '')"
         ref="agentRailRef"

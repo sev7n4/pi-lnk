@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>角色卡产物 UI 方案稿 · 第 5 轮讨论索引</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0;
+    background: var(--lnk-surface-base);
+    color: var(--lnk-text-primary);
+    font-family: var(--lnk-font-sans);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1560px; margin: 0 auto; padding: 28px 32px 64px; }
+
+  header.hero {
+    border: 1px solid var(--lnk-border-default);
+    border-radius: var(--lnk-radius-lg);
+    background: var(--lnk-surface-raised);
+    padding: 20px 24px;
+    margin-bottom: 22px;
+  }
+  .hero h1 { margin: 0 0 8px; font-size: 22px; letter-spacing: .2px; }
+  .hero .meta { color: var(--lnk-text-secondary); font-size: 12.5px; }
+  .hero .meta b { color: var(--lnk-text-primary); }
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 24px; padding: 0 10px;
+    border-radius: var(--lnk-radius-full);
+    font-size: 11.5px;
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-base);
+    color: var(--lnk-text-secondary);
+  }
+  .tag.warn { color: var(--lnk-warning-text, #f0a92c); border-color: var(--lnk-warning-border, rgba(240,169,44,.4)); }
+  .tag.ok { color: var(--lnk-success-text, #4ec98a); border-color: var(--lnk-success-border, rgba(78,201,138,.4)); }
+
+  h2.sec {
+    margin: 30px 0 12px; font-size: 16px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  h2.sec::before {
+    content: ''; width: 3px; height: 15px; border-radius: 2px;
+    background: var(--lnk-accent-text, #6a8cff);
+  }
+  .hint { color: var(--lnk-text-muted); font-size: 12px; margin: -6px 0 14px; }
+
+  .grid { display: grid; gap: 18px; }
+  .g3 { grid-template-columns: repeat(3, 1fr); }
+  .g2 { grid-template-columns: repeat(2, 1fr); }
+
+  .card {
+    border: 1px solid var(--lnk-border-default);
+    border-radius: var(--lnk-radius-lg);
+    background: var(--lnk-surface-raised);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .card .chead {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--lnk-border-subtle);
+  }
+  .card .code {
+    font-family: var(--lnk-font-mono); font-size: 12px; font-weight: 700;
+    width: 20px; height: 20px; border-radius: 5px;
+    display: grid; place-items: center;
+    background: var(--lnk-accent-subtle); color: var(--lnk-accent-text);
+  }
+  .card .cname { font-weight: 600; font-size: 13.5px; }
+  .card .cform { color: var(--lnk-text-muted); font-size: 11.5px; margin-left: auto; }
+  .card .shot { padding: 10px; background: var(--lnk-surface-sunken); }
+  .card .shot img {
+    width: 100%; display: block; border-radius: var(--lnk-radius-sm);
+    border: 1px solid var(--lnk-border-subtle);
+  }
+  .card .cbody { padding: 12px 14px 14px; font-size: 12.5px; color: var(--lnk-text-secondary); }
+  .card .cbody .line { display: flex; gap: 8px; margin-top: 6px; }
+  .card .cbody .k { color: var(--lnk-text-muted); flex: 0 0 52px; }
+  .card .cbody .v { color: var(--lnk-text-primary); font-family: var(--lnk-font-mono); font-size: 11.5px; }
+  .rec {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 20px; padding: 0 8px; border-radius: var(--lnk-radius-full);
+    font-size: 11px; font-weight: 600;
+    background: var(--lnk-success-bg); color: var(--lnk-success-text);
+    border: 1px solid var(--lnk-success-border);
+  }
+
+  table.t { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.t th, table.t td {
+    padding: 7px 10px; text-align: left;
+    border-bottom: 1px solid var(--lnk-border-subtle);
+  }
+  table.t th { color: var(--lnk-text-muted); font-weight: 500; font-size: 11.5px; }
+  table.t td { color: var(--lnk-text-secondary); }
+  table.t td:first-child { color: var(--lnk-text-primary); }
+  table.t td.mono { font-family: var(--lnk-font-mono); font-size: 11.5px; color: var(--lnk-text-primary); }
+  .panel {
+    border: 1px solid var(--lnk-border-default);
+    border-radius: var(--lnk-radius-lg);
+    background: var(--lnk-surface-raised);
+    padding: 16px 20px;
+    overflow-x: auto;
+  }
+
+  ol.dec { margin: 0; padding-left: 20px; }
+  ol.dec li { margin-bottom: 10px; color: var(--lnk-text-secondary); }
+  ol.dec li b { color: var(--lnk-text-primary); }
+
+  .callout {
+    border-left: 3px solid var(--lnk-accent-text, #6a8cff);
+    background: var(--lnk-surface-raised);
+    border-radius: var(--lnk-radius-md);
+    padding: 12px 16px; margin-bottom: 10px;
+    font-size: 12.5px; color: var(--lnk-text-secondary);
+  }
+  .callout b { color: var(--lnk-text-primary); }
+  .callout.warn { border-left-color: var(--lnk-warning-text, #f0a92c); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <h1>角色卡产物 UI 方案稿 · 第 5 轮</h1>
+    <div class="meta">
+      对齐范围：<b>agent 生成角色卡产物</b> 在 <b>SSE 对话流</b> 与 <b>画布</b> 两处的默认样式 + PC/移动端尺寸。
+      本轮只做「生成后看到的样式」，<b>编辑态</b>（长按 → 弹 studio → 每次更新产生新版本）留到下一轮。
+    </div>
+    <div class="tags">
+      <span class="tag warn">讨论稿 · 非定稿</span>
+      <span class="tag">令牌 = 线上 design-tokens.css 真实副本</span>
+      <span class="tag">契约形态：一次生图 = 1 张 2:1 连续三视图</span>
+      <span class="tag ok">已验证浅色主题</span>
+      <span class="tag">12 张稿面 · 3 套 SSE 方案 · 3 套画布方案</span>
+    </div>
+  </header>
+
+  <h2 class="sec">0 · 契约澄清（本轮已核对）</h2>
+  <div class="callout">
+    <b>「一张图上多格」不是违背初衷，而是线上真实管线形态。</b>
+    <code style="font-family:var(--lnk-font-mono)">turnaroundUrl: string</code> 单张无数组（<code style="font-family:var(--lnk-font-mono)">characterCardContract.ts:15</code>）；
+    注释写明「turnaround 管线已把近景+正/侧/背合成<b>单张 2:1 图</b>」；
+    判据断言「多视角数组字段<b>不是</b>合法输入」（<code style="font-family:var(--lnk-font-mono)">characterCardContract.test.ts:33</code>）；
+    生成侧 <code style="font-family:var(--lnk-font-mono)">pipeline==='turnaround_image'</code> 强制 <code style="font-family:var(--lnk-font-mono)">aspectRatio='2:1'</code>。
+    ⇒ 本轮所有稿面的主图 = <b>一张连续的 2:1 三视图</b>（未拼接）。
+  </div>
+
+<h2 class="sec">0 · ★ 第 5 轮：乙方案 · 锁定边（已确认）</h2>
+<p class="hint">
+  已采纳「绑定是 SSOT、连线是视图」，并正式推翻 D1「画布不做角色卡节点类型」—— 画布角色卡做复合节点。
+  「锁定边」= 一条普通连线 + 锁定语义徽标：<b>紫虚线</b>是锁定、<b>灰实线</b>是普通输入引用；
+  徽标上的<b>版本号</b>与<b>角色槽位</b>才是语义载体。
+</p>
+<div class="grid g2">
+  <div class="card">
+    <div class="chead"><span class="code">乙</span><span class="cname">画布全景 · 锁定边</span><span class="rec">已确认</span></div>
+    <div class="shot"><a href="shots/D1-LockEdge-Canvas.png" target="_blank" title="点击查看原图"><img src="shots/D1-LockEdge-Canvas.png" alt="锁定边全景"></a></div>
+    <div class="cbody">
+      <div class="line"><span class="k">锁定边</span><span class="v">2.5px 虚线 6/6 · 紫</span></div>
+      <div class="line"><span class="k">落后态</span><span class="v">同线型 · 琥珀（卡 v3 / 边 v1）</span></div>
+      <div class="line"><span class="k">线上徽标</span><span class="v">高 20 · 锁 + 版本</span></div>
+      <div class="line"><span class="k">节点角标</span><span class="v">高 20 · 角色名 + 版本</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="chead"><span class="code">D2</span><span class="cname">锁定边 · 三种承载方案</span><span class="rec">待选 V1/V2/V3</span></div>
+    <div class="shot"><a href="shots/D2-LockEdge-Variants.png" target="_blank" title="点击查看原图"><img src="shots/D2-LockEdge-Variants.png" alt="锁定边变体"></a></div>
+    <div class="cbody">
+      <div><b>V1</b> 线上小锁徽标 + 节点角标（推荐）· <b>V2</b> 线上完整标签 · <b>V3</b> 全部收到节点侧</div>
+    </div>
+  </div>
+</div>
+<div class="grid g2">
+  <div class="card">
+    <div class="chead"><span class="cname">浅色主题校验</span></div>
+    <div class="shot"><a href="shots/D1-LockEdge-Canvas-Light.png" target="_blank" title="点击查看原图"><img src="shots/D1-LockEdge-Canvas-Light.png" alt="锁定边浅色"></a></div>
+    <div class="cbody">节点锁角标为「浮图恒深底」不变式；线与徽标用主题成对语义色。</div>
+  </div>
+</div>
+
+<h2 class="sec">1 · ★ 定稿方向：B′ 分栏精简版</h2>
+  <p class="hint">
+    你的裁决：SSE 用分栏（B），并进一步精简 —— 三视图整张可见、右侧只留「角色卡徽标 / 名称 / 音色胶囊 / 当前版本」、
+    「锁定面」「版本历史」压缩为 🔒 / 🕐 图标，其余信息全删。
+  </p>
+  <div class="grid g2">
+    <div class="card">
+      <div class="chead"><span class="code">B′</span><span class="cname">SSE 产物卡 · PC</span><span class="rec">★ 定稿方向</span></div>
+      <div class="shot"><a href="shots/B2-SSE-PC.png" target="_blank" title="点击查看原图"><img src="shots/B2-SSE-PC.png" alt="B′ PC"></a></div>
+      <div class="cbody">
+        <div class="line"><span class="k">卡宽</span><span class="v">440px</span></div>
+        <div class="line"><span class="k">卡高</span><span class="v">188px（分栏 144 + 底条 44）</span></div>
+        <div class="line"><span class="k">左图</span><span class="v">288 × 144 · 2:1 原比例 · 零裁切</span></div>
+        <div class="line"><span class="k">右栏</span><span class="v">152px（内容 128）</span></div>
+        <div class="line"><span class="k">胶囊</span><span class="v">≈119 × 34 · 波形 18 根</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="chead"><span class="code">B′</span><span class="cname">SSE 产物卡 · 移动端</span></div>
+      <div class="shot"><a href="shots/B2-SSE-Mobile.png" target="_blank" title="点击查看原图"><img src="shots/B2-SSE-Mobile.png" alt="B′ 移动端"></a></div>
+      <div class="cbody">
+        <div>366 宽下分栏会把三视图压到 95px 高（不可读），故移动端改为<b>图上 + 紧凑信息条</b>。</div>
+        <div class="line"><span class="k">卡宽</span><span class="v">366px</span></div>
+        <div class="line"><span class="k">三视图</span><span class="v">366 × 183（2:1 整张）</span></div>
+        <div class="line"><span class="k">卡高</span><span class="v">≈ 285px</span></div>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="sec">1.1 · 图标承载方式 · 4 个变体（待你选）</h2>
+  <p class="hint">🔒 = 锁定面（该卡锁到了哪些节点）；🕐 = 版本历史。纯图标的语义必须靠悬停提示补齐。</p>
+  <div class="grid g2">
+    <div class="card">
+      <div class="chead"><span class="cname">变体对比全图</span><span class="rec">变体 1 推荐</span></div>
+      <div class="shot"><a href="shots/B2-Variants.png" target="_blank" title="点击查看原图"><img src="shots/B2-Variants.png" alt="图标变体"></a></div>
+      <div class="cbody">
+        <div><b>变体 1</b> 纯图标（底条左侧）· <b>变体 2</b> 图标 + 角标数字 · <b>变体 3</b> 图标移到右栏紧邻 v3 · <b>变体 4</b> 悬停提示态（tooltip 真实交互）</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="chead"><span class="cname">浅色主题校验</span></div>
+      <div class="shot"><a href="shots/B2-SSE-PC-Light.png" target="_blank" title="点击查看原图"><img src="shots/B2-SSE-PC-Light.png" alt="B′ 浅色"></a></div>
+      <div class="cbody">胶囊已从「浮图恒深底」改为<b>表面色系</b>（不再浮于图片上），浅色主题直接可读。</div>
+    </div>
+  </div>
+
+  <h2 class="sec">1.9 · 上一轮 A / B / C（已收敛为 B′，留档对比）</h2>
+  <p class="hint">对话栏 PC 500px（可调 420–760）· 移动端 390pt 屏</p>
+  <div class="grid g3">
+
+    <div class="card">
+      <div class="chead"><span class="code">A</span><span class="cname">叠加式</span><span class="rec">★ 推荐</span></div>
+      <div class="shot"><a href="shots/A-SSE-PC.png" target="_blank" title="点击查看原图"><img src="shots/A-SSE-PC.png" alt="方案 A SSE PC"></a></div>
+      <div class="cbody">
+        <div>三视图大图为主视觉，<b>声纹胶囊浮于右下角</b>。视觉焦点唯一（人像），音频是附属信息，不抢戏。</div>
+        <div class="line"><span class="k">卡宽</span><span class="v">440px</span></div>
+        <div class="line"><span class="k">主图</span><span class="v">440 × 220（2:1）</span></div>
+        <div class="line"><span class="k">胶囊</span><span class="v">≈152 × 32，右/下 10px</span></div>
+        <div class="line"><span class="k">卡高</span><span class="v">≈ 372px</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="chead"><span class="code">B</span><span class="cname">分栏式（上一轮 · 已被 B′ 取代）</span></div>
+      <div class="shot"><a href="shots/B-SSE-PC.png" target="_blank" title="点击查看原图"><img src="shots/B-SSE-PC.png" alt="方案 B SSE PC"></a></div>
+      <div class="cbody">
+        <div>左三视图 + 右信息栏 + 通栏底条。信息密度最高，版本/音色/锁定面一屏可见；但左图被裁成小方块，<b>失去「三视图」的存在感</b>。</div>
+        <div class="line"><span class="k">卡宽</span><span class="v">440px</span></div>
+        <div class="line"><span class="k">左图</span><span class="v">246 × 200（裁切）</span></div>
+        <div class="line"><span class="k">右栏</span><span class="v">192px</span></div>
+        <div class="line"><span class="k">卡高</span><span class="v">246px</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="chead"><span class="code">C</span><span class="cname">折叠式</span></div>
+      <div class="shot"><a href="shots/C-SSE-PC.png" target="_blank" title="点击查看原图"><img src="shots/C-SSE-PC.png" alt="方案 C SSE PC"></a></div>
+      <div class="cbody">
+        <div>默认横条，点开展开。对话流不被大图挤爆；与既有「折叠产物列表」交互同构；但多一次点击。</div>
+        <div class="line"><span class="k">折叠条</span><span class="v">440 × 72</span></div>
+        <div class="line"><span class="k">迷你胶囊</span><span class="v">≈92 × 22，波形 32 根</span></div>
+        <div class="line"><span class="k">展开</span><span class="v">440 × ≈340</span></div>
+      </div>
+    </div>
+
+  </div>
+
+  <h2 class="sec">2 · 画布角色卡产物</h2>
+  <div class="grid g3">
+
+    <div class="card">
+      <div class="chead"><span class="code">A</span><span class="cname">复合节点</span><span class="tag warn">⚠ 与 D1 冲突</span></div>
+      <div class="shot"><a href="shots/A-Canvas-PC.png" target="_blank" title="点击查看原图"><img src="shots/A-Canvas-PC.png" alt="方案 A 画布 PC"></a></div>
+      <div class="cbody">
+        <div>角色卡自成一节点（三视图 + 声纹胶囊 + 底部信息条），在画布上「看得见」。<b>需推翻既有 D1「画布不做角色卡节点类型」</b>。</div>
+        <div class="line"><span class="k">节点宽</span><span class="v">280px（对齐 IMAGE_NODE_ENVELOPE）</span></div>
+        <div class="line"><span class="k">三视图区</span><span class="v">280 × 140（2:1）</span></div>
+        <div class="line"><span class="k">胶囊</span><span class="v">≈140 × 28</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="chead"><span class="code">B</span><span class="cname">锁标记 + 工具条</span><span class="rec">沿用 D1</span></div>
+      <div class="shot"><a href="shots/B-Canvas-PC.png" target="_blank" title="点击查看原图"><img src="shots/B-Canvas-PC.png" alt="方案 B 画布 PC"></a></div>
+      <div class="cbody">
+        <div>不新增节点：图片节点挂锁标记角标 + 底部工具条锁定区。沿用既有 D1 决策，改动面最小；但画布上看不到角色卡本身。</div>
+        <div class="line"><span class="k">锁标记</span><span class="v">高 22，radius-full</span></div>
+        <div class="line"><span class="k">锁定区</span><span class="v">440 × 64</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="chead"><span class="code">C</span><span class="cname">资产库 tab</span></div>
+      <div class="shot"><a href="shots/C-Canvas-PC.png" target="_blank" title="点击查看原图"><img src="shots/C-Canvas-PC.png" alt="方案 C 画布 PC"></a></div>
+      <div class="cbody">
+        <div>角色卡在资产库第三个 tab 管理，选中后给节点上锁。完全不占画布；但新用户难发现「画布上有角色卡这回事」。</div>
+        <div class="line"><span class="k">库卡</span><span class="v">280px</span></div>
+        <div class="line"><span class="k">迷你胶囊</span><span class="v">≈52 × 18</span></div>
+      </div>
+    </div>
+
+  </div>
+
+  <h2 class="sec">3 · 移动端（390pt 屏）</h2>
+  <div class="grid g3">
+    <div class="card">
+      <div class="chead"><span class="code">A</span><span class="cname">叠加式 · 移动端</span></div>
+      <div class="shot"><a href="shots/A-SSE-Mobile.png" target="_blank" title="点击查看原图"><img src="shots/A-SSE-Mobile.png" alt="A 移动端"></a></div>
+      <div class="cbody">
+        <div class="line"><span class="k">卡宽</span><span class="v">366px</span></div>
+        <div class="line"><span class="k">主图</span><span class="v">366 × 183（2:1）</span></div>
+        <div class="line"><span class="k">胶囊</span><span class="v">≈140 × 34</span></div>
+        <div class="line"><span class="k">卡高</span><span class="v">≈ 348px</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="chead"><span class="code">B</span><span class="cname">分栏式 · 移动端</span></div>
+      <div class="shot"><a href="shots/B-SSE-Mobile.png" target="_blank" title="点击查看原图"><img src="shots/B-SSE-Mobile.png" alt="B 移动端"></a></div>
+      <div class="cbody">
+        <div class="line"><span class="k">卡宽</span><span class="v">366px</span></div>
+        <div class="line"><span class="k">左缩略</span><span class="v">132 × 150</span></div>
+        <div class="line"><span class="k">卡高</span><span class="v">≈ 206px</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="chead"><span class="code">C</span><span class="cname">折叠式 · 移动端</span></div>
+      <div class="shot"><a href="shots/C-SSE-Mobile.png" target="_blank" title="点击查看原图"><img src="shots/C-SSE-Mobile.png" alt="C 移动端"></a></div>
+      <div class="cbody">
+        <div class="line"><span class="k">折叠条</span><span class="v">366 × 68</span></div>
+        <div class="line"><span class="k">迷你胶囊</span><span class="v">≈88 × 22</span></div>
+        <div class="line"><span class="k">展开</span><span class="v">366 × ≈320</span></div>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="sec">4 · 主题 / 画布移动端校验</h2>
+  <div class="grid g3">
+    <div class="card">
+      <div class="chead"><span class="cname">浅色主题 · SSE</span></div>
+      <div class="shot"><a href="shots/A-SSE-PC-Light.png" target="_blank" title="点击查看原图"><img src="shots/A-SSE-PC-Light.png" alt="浅色 SSE"></a></div>
+      <div class="cbody">浮在图片上的<b>声纹胶囊 / 锁标记角标必须恒深底</b>，不随主题翻转，否则白底叠白图不可读。</div>
+    </div>
+    <div class="card">
+      <div class="chead"><span class="cname">浅色主题 · 画布</span></div>
+      <div class="shot"><a href="shots/A-Canvas-PC-Light.png" target="_blank" title="点击查看原图"><img src="shots/A-Canvas-PC-Light.png" alt="浅色画布"></a></div>
+      <div class="cbody">与既有 <code style="font-family:var(--lnk-font-mono)">--lnk-media-play-scrim</code> 同一决策。实现时须在 L2 增主题不变式令牌，<b>不得照抄稿面字面值</b>。</div>
+    </div>
+    <div class="card">
+      <div class="chead"><span class="cname">画布 · 移动端磁贴</span></div>
+      <div class="shot"><a href="shots/A-Canvas-Mobile.png" target="_blank" title="点击查看原图"><img src="shots/A-Canvas-Mobile.png" alt="画布移动端"></a></div>
+      <div class="cbody">
+        <div class="line"><span class="k">磁贴宽</span><span class="v">280px</span></div>
+        <div class="line"><span class="k">图高</span><span class="v">140px</span></div>
+        <div class="line"><span class="k">胶囊</span><span class="v">≈112 × 26</span></div>
+        <div class="line"><span class="k">播放键</span><span class="v">视觉 26 / 触控热区 44</span></div>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="sec">5 · 你提的三条改进，落点</h2>
+  <div class="panel">
+    <table class="t">
+      <thead><tr><th>你的想法</th><th>落点</th><th style="width:110px">状态</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>音频改胶囊态（声纹、可播放，参考 SSE 音频节点声纹卡片）</td>
+          <td>复用既有 <code style="font-family:var(--lnk-font-mono)">MobileNodeWaveform</code> 的 64 根条规格；播放键 22px <code style="font-family:var(--lnk-font-mono)">play.fill</code></td>
+          <td class="mono">✅ 已落 A/B/C</td>
+        </tr>
+        <tr>
+          <td>胶囊叠加在三视图右下角</td>
+          <td>A / C 采纳浮层；B 改右栏内静态（避免压图面）—— 这也是 B 被否的一半原因</td>
+          <td class="mono">⚠️ 待你确认</td>
+        </tr>
+        <tr>
+          <td>补齐版本号等关键信息</td>
+          <td>头部：角色卡徽标 + 名称 + 副标题 + <b>v3 当前</b> + 历史版本摘要；底部：锁定镜次数 + 音色名 + 历史/锁定 CTA</td>
+          <td class="mono">✅ 已落</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec">6 · 当前待你裁决</h2>
+  <div class="panel">
+    <table class="t">
+      <thead><tr><th>项</th><th>状态</th><th style="width:150px">说明</th></tr></thead>
+      <tbody>
+        <tr><td>SSE 产物卡形态</td><td class="mono">✅ 定稿 B′ 分栏</td><td>左图 288×144 原比例零裁切</td></tr>
+        <tr><td>画布角色卡形态</td><td class="mono">✅ 推翻 D1，改复合节点</td><td>图 + 音 + 锁标记 + 版本徽标</td></tr>
+        <tr><td>绑定机制</td><td class="mono">✅ 乙方案</td><td>绑定是 SSOT，连线是视图</td></tr>
+        <tr><td><b>锁定边视觉承载</b></td><td class="mono">⏳ 待选 V1 / V2 / V3</td><td>见 D2 稿；V1 为推荐</td></tr>
+        <tr><td>锁定边颜色分工</td><td class="mono">⏳ 待确认</td><td>紫=锁定 / 琥珀=版本落后 / 灰=普通引用</td></tr>
+        <tr><td>编辑态（长按 → 图片/语音 studio → 每次更新产生新版本）</td><td class="mono">⏳ 下一轮</td><td>你已明确「后续讨论」</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+
+  <h2 class="sec">7 · 本轮未做（留给下一轮）</h2>
+  <div class="callout warn">
+    <b>编辑态</b>：长按 → 进编辑态 → 点<b>图片卡片 / 音频卡片</b>分别弹图片 studio / 语音 studio → 每次更新（含 ①调 studio 重新生成 ②替换三视图图）产生<b>新版本</b>。
+    <br>已确认的技术前提：声音与图像是<b>两个独立编辑入口</b>；「每次更新产生新版本」= 追加 <code style="font-family:var(--lnk-font-mono)">CharacterCardVersion</code>（只追加，不原地覆盖）——这正是「旧镜头永久锁旧版」的实现基础。
+    <br>另：SSE 产物卡的<b>状态变体</b>（生成中 / 失败 / 已归档）、<code style="font-family:var(--lnk-font-mono)">/character-cards</code> 管理台表格样式。
+  </div>
+
+</div>
+</body>
+</html>

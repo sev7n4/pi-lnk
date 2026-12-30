@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>乙方案 · 锁定边视觉变体与状态</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+  .row { display: flex; gap: 16px; padding: 14px 20px; }
+  .panel {
+    flex: 1 1 0; min-width: 0;
+    border: 1px solid var(--lnk-border-default);
+    border-radius: var(--lnk-radius-lg);
+    background: var(--lnk-surface-base);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .phead {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--lnk-border-subtle);
+    background: var(--lnk-surface-sunken);
+    font-size: var(--lnk-text-2xs);
+    color: var(--lnk-text-secondary);
+  }
+  .phead .code {
+    font-family: var(--lnk-font-mono);
+    background: var(--lnk-accent-strong); color: var(--lnk-text-on-accent);
+    border-radius: var(--lnk-radius-sm); padding: 1px 6px;
+  }
+  .phead .rec { color: var(--lnk-accent-text); font-weight: var(--lnk-weight-medium); }
+  .phead .spacer { flex: 1; }
+  .pbody { position: relative; flex: 1; }
+  .pfoot { padding: 9px 12px; border-top: 1px solid var(--lnk-border-subtle); font-size: var(--lnk-text-2xs); color: var(--lnk-text-secondary); line-height: 1.75; }
+  .pfoot b { color: var(--lnk-text-primary); font-weight: var(--lnk-weight-medium); }
+
+  .mini-scene { position: relative; height: 248px; background: var(--lnk-surface-canvas); }
+  .m-card { position: absolute; left: 20px; top: 34px; width: 124px; }
+  .m-card .node-card { width: 124px; }
+  .m-card .m-media { height: 62px; position: relative; overflow: hidden; }
+  .m-card .m-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .m-card .m-info { display: flex; align-items: center; gap: 5px; padding: 5px 8px; font-size: 10px; color: var(--lnk-text-muted); border-top: 1px solid var(--lnk-border-subtle); }
+  .m-vid { position: absolute; left: 258px; top: 80px; width: 122px; }
+  .m-vid .node-card { width: 122px; height: 69px; }
+  .m-title { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--lnk-text-secondary); margin-bottom: 3px; }
+  .m-title .ic { width: 11px; height: 11px; color: var(--lnk-text-muted); }
+  .ce-layer { width: 100%; height: 248px; }
+
+  .tip {
+    position: relative; z-index: 6;
+    display: inline-block;
+    padding: 8px 10px;
+    border-radius: var(--lnk-radius-md);
+    border: 1px solid var(--lnk-border-default);
+    background: var(--lnk-surface-overlay);
+    backdrop-filter: blur(10px);
+    box-shadow: var(--lnk-shadow-md);
+    font-size: 10px; color: var(--lnk-text-secondary);
+    line-height: 1.8; white-space: nowrap;
+  }
+  .tip b { color: var(--lnk-text-primary); }
+</style>
+</head>
+<body>
+<div class="shot" style="width:1280px;height:646px;display:flex;flex-direction:column">
+
+  <div class="plan-bar">
+    <span class="code">乙</span>
+    <span class="name">锁定边 · 视觉承载方式与状态</span>
+    <span class="desc">上排＝三种承载方案（选一个）；下排＝版本状态与悬停态</span>
+    <span class="spacer"></span>
+    <span class="rec">待选</span>
+  </div>
+
+  <!-- ===== 上排：三方案 ===== -->
+  <div class="row" style="padding-bottom:0">
+
+    <!-- V1 -->
+    <div class="panel">
+      <div class="phead"><span class="code">V1</span><span>线上小锁徽标 + 节点角标</span><span class="spacer"></span><span class="rec">推荐</span></div>
+      <div class="pbody">
+        <div class="mini-scene">
+          <svg class="ce-layer">
+            <path class="ce-path lock" d="M144 78 C180 78 210 127 258 127" />
+          </svg>
+          <span class="ce-badge mini" style="left:196px;top:102px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+            <span class="v">v3</span>
+          </span>
+          <div class="m-card">
+            <div class="m-title"><span>简宁</span></div>
+            <div class="node-card">
+              <div class="m-media"><img src="turnaround-sheet.jpg" alt=""></div>
+              <div class="m-info">清冽少年·男</div>
+            </div>
+          </div>
+          <div class="m-vid">
+            <div class="m-title"><span>S-012</span></div>
+            <div class="node-card">
+              <img src="turnaround-sheet.jpg" alt="">
+              <span class="lock-tag" style="top:4px;left:4px;height:18px;padding:0 6px">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+                简宁 <span class="v">v3</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="pfoot">
+        <b>线上只放最小信息</b>（锁 + 版本），角色名与槽位交给节点角标与悬停。<br>
+        常态画面最干净；版本落后时线上徽标转琥珀即可报警。
+      </div>
+    </div>
+
+    <!-- V2 -->
+    <div class="panel">
+      <div class="phead"><span class="code">V2</span><span>线上完整标签</span></div>
+      <div class="pbody">
+        <div class="mini-scene">
+          <svg class="ce-layer">
+            <path class="ce-path lock" d="M144 78 C180 78 210 127 258 127" />
+          </svg>
+          <span class="ce-badge" style="left:196px;top:102px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+            简宁 <span class="v">v1</span> · 主角
+          </span>
+          <div class="m-card">
+            <div class="m-title"><span>简宁</span></div>
+            <div class="node-card">
+              <div class="m-media"><img src="turnaround-sheet.jpg" alt=""></div>
+              <div class="m-info">清冽少年·男</div>
+            </div>
+          </div>
+          <div class="m-vid">
+            <div class="m-title"><span>S-012</span></div>
+            <div class="node-card">
+              <img src="turnaround-sheet.jpg" alt="">
+              <span class="lock-tag stale" style="top:4px;left:4px;height:18px;padding:0 6px">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+                简宁 <span class="v">v1</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="pfoot">
+        <b>一条边说清全部</b>：角色 + 版本 + 槽位，不用悬停。<br>
+        代价：标签宽 ≈100px，20 条边同时存在时会互相压盖。
+      </div>
+    </div>
+
+    <!-- V3 -->
+    <div class="panel">
+      <div class="phead"><span class="code">V3</span><span>全部收到节点侧</span></div>
+      <div class="pbody">
+        <div class="mini-scene">
+          <svg class="ce-layer">
+            <path class="ce-path lock" d="M144 78 C180 78 210 127 258 127" />
+          </svg>
+          <div class="m-card">
+            <div class="m-title"><span>简宁</span></div>
+            <div class="node-card">
+              <div class="m-media"><img src="turnaround-sheet.jpg" alt=""></div>
+              <div class="m-info">清冽少年·男</div>
+            </div>
+          </div>
+          <div class="m-vid">
+            <div class="m-title"><span>S-012</span></div>
+            <div class="node-card">
+              <img src="turnaround-sheet.jpg" alt="">
+              <span class="lock-tag stale" style="top:4px;left:4px;height:18px;padding:0 6px">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+                简宁 <span class="v">v1</span>
+              </span>
+              <span class="lock-tag stale" style="top:26px;left:4px;height:18px;padding:0 6px">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+                江野 <span class="v">v2</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="pfoot">
+        <b>边只负责连，语义全在节点</b>：角标可堆叠多个角色，节点是唯一的信息汇聚点。<br>
+        代价：线上没有版本信息，跨节点比较「谁锁了旧版」要逐个点节点。
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 下排：状态 ===== -->
+  <div class="row" style="padding-bottom:0">
+    <div class="panel">
+      <div class="phead"><span>状态</span><span class="spacer"></span><span style="color:var(--lnk-text-muted)">一致态</span></div>
+      <div class="pbody" style="padding:12px 14px;display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="ce-badge" style="position:static;transform:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+            简宁 <span class="v">v3</span>
+          </span>
+          <span class="lock-tag" style="position:static;transform:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+            简宁 <span class="v">v3</span>
+          </span>
+        </div>
+        <div style="font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted);line-height:1.8">
+          角色卡节点显示 v3 当前，锁定边与节点角标也显示 v3 ⇒ 全紫一致，用户无需判断。
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="phead"><span>状态</span><span class="spacer"></span><span style="color:var(--lnk-warning)">版本落后</span></div>
+      <div class="pbody" style="padding:12px 14px;display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="ce-badge stale" style="position:static;transform:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+            简宁 <span class="v">v1</span>
+          </span>
+          <span class="lock-tag stale" style="position:static;transform:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>
+            简宁 <span class="v">v1</span>
+          </span>
+        </div>
+        <div style="font-size:var(--lnk-text-2xs);color:var(--lnk-text-muted);line-height:1.8">
+          卡已 v3 · 该镜头仍锁 v1 ⇒ 琥珀。这是锁定边<b style="color:var(--lnk-warning)">最不可替代</b>的信号：一眼看出哪些镜头没跟上新版。
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="phead"><span>状态</span><span class="spacer"></span><span style="color:var(--lnk-text-muted)">悬停展开</span></div>
+      <div class="pbody" style="padding:12px 14px">
+        <span class="tip">
+          <b>简宁 v1 · 主角</b> 已锁定到 S-012<br>
+          注入：三视图参考图 · 锚定短语 · 音色「清冽少年·男」<br>
+          解绑将移除以上三项，已有成片不受影响
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div class="spec">
+    <h4>规格</h4>
+    <table>
+      <tr><td>线上徽标</td><td>V1 高 18 / V2 高 20</td></tr>
+      <tr><td>节点角标</td><td>高 18–20 · 距上/左 4–6px</td></tr>
+      <tr><td>虚线</td><td>2.5px · 6/6</td></tr>
+      <tr><td>角标堆叠</td><td>纵向间距 22px</td></tr>
+    </table>
+  </div>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>
