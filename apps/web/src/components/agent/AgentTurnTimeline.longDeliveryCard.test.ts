@@ -2,16 +2,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import AgentTurnTimeline from './AgentTurnTimeline.vue'
 import {
-  CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
+  CANVAS_NODE_ADD_AGENT_KEY,
   MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_VIEWER_KEY,
 } from '@/composables/canvasNodeActions'
 import type { TimelinePart } from './turnTimeline'
 
 /**
- * SSE 文本 / 音频 / 图片 / 视频产物长条卡接线判据（2026-12-29）：
+ * SSE 文本 / 音频 / 图片 / 视频产物长条卡接线判据（2026-12-31 修订）：
  * 单击 ⇒ 既有阅读器；定位 ⇒ 既有 focusNode；编辑 ⇒ 文本同阅读器 + initialEdit / 媒体既有编辑浮层；
- * 圆形＋号 ⇒ 文本复制正文为新文本节点 / 媒体复制产物 url 等为同类型新节点。
+ * 对话气泡＋号 ⇒ 复用 CANVAS_NODE_ADD_AGENT_KEY 把该产物加入 composer 引用（不再复制新建画布节点）。
  */
 const artifact = (over: Partial<Extract<TimelinePart, { kind: 'artifact' }>> = {}): TimelinePart => ({
   kind: 'artifact',
@@ -28,7 +28,7 @@ const canvasNode = (id: string, type: string, data: Record<string, unknown>) => 
 function mountTimeline(opts: {
   viewer?: ReturnType<typeof vi.fn>
   editor?: ReturnType<typeof vi.fn>
-  createTextNode?: ReturnType<typeof vi.fn>
+  addToAgent?: ReturnType<typeof vi.fn>
   nodes?: unknown[]
   withAudio?: boolean
   withVideo?: boolean
@@ -36,9 +36,7 @@ function mountTimeline(opts: {
   const provide: Record<symbol, unknown> = {}
   if (opts.viewer) provide[MOBILE_NODE_OPEN_VIEWER_KEY as symbol] = opts.viewer
   if (opts.editor) provide[MOBILE_NODE_OPEN_EDITOR_KEY as symbol] = opts.editor
-  if (opts.createTextNode) {
-    provide[CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY as symbol] = opts.createTextNode
-  }
+  if (opts.addToAgent) provide[CANVAS_NODE_ADD_AGENT_KEY as symbol] = opts.addToAgent
   return mount(AgentTurnTimeline, {
     props: {
       parts: [
@@ -139,18 +137,14 @@ describe('AgentTurnTimeline — 文本产物长条卡接线', () => {
     w.unmount()
   })
 
-  it('圆形＋号 ⇒ 把该文本产物正文复制到当前画布新文本节点', async () => {
-    const createTextNode = vi.fn()
-    const w = mountTimeline({ createTextNode })
+  it('气泡＋号 ⇒ 把该文本产物节点加入 Agent 引用（不新建画布节点）', async () => {
+    const addToAgent = vi.fn()
+    const w = mountTimeline({ addToAgent })
     await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-add-t1"]').trigger('click')
-    expect(createTextNode).toHaveBeenCalledTimes(1)
-    expect(createTextNode).toHaveBeenCalledWith({
-      content: '镜头一：撞杯泼酒',
-      format: 'plain',
-      title: '分镜表 v1',
-      sourceNodeId: 't1',
-    })
+    expect(addToAgent).toHaveBeenCalledTimes(1)
+    expect(addToAgent).toHaveBeenCalledWith('t1')
+    expect(w.emitted('focusNode')).toBeUndefined()
     w.unmount()
   })
 })
@@ -211,33 +205,23 @@ describe('AgentTurnTimeline — 音频产物长条卡接线（同步文本卡）
     w.unmount()
   })
 
-  it('音频圆形＋号 ⇒ 复制产物 url/时长等字段为新音频节点', async () => {
-    const createTextNode = vi.fn()
-    const w = mountTimeline({ createTextNode, withAudio: true })
+  it('音频气泡＋号 ⇒ 把该音频产物节点加入 Agent 引用', async () => {
+    const addToAgent = vi.fn()
+    const w = mountTimeline({ addToAgent, withAudio: true })
     await ensureDeliveryExpanded(w)
     await w.find('[data-test="delivery-add-a1"]').trigger('click')
-    expect(createTextNode).toHaveBeenCalledTimes(1)
-    expect(createTextNode).toHaveBeenCalledWith({
-      nodeType: 'audio',
-      media: {
-        url: '/api/uploads/x/voice.mp3',
-        durationMs: 65000,
-        prompt: '温柔旁白',
-        audioModel: 'seed-audio-1.0',
-      },
-      title: '旁白 · 第 1 场',
-      sourceNodeId: 'a1',
-    })
+    expect(addToAgent).toHaveBeenCalledTimes(1)
+    expect(addToAgent).toHaveBeenCalledWith('a1')
     w.unmount()
   })
 })
 
 describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
-  it('图片卡：单击阅读器、定位、编辑浮层、＋号复制图片产物字段', async () => {
+  it('图片卡：单击阅读器、定位、编辑浮层、气泡＋号加入引用', async () => {
     const viewer = vi.fn()
     const editor = vi.fn()
-    const createTextNode = vi.fn()
-    const w = mountTimeline({ viewer, editor, createTextNode })
+    const addToAgent = vi.fn()
+    const w = mountTimeline({ viewer, editor, addToAgent })
     await ensureDeliveryExpanded(w)
 
     expect(w.find('[data-test="delivery-tile-i1"]').classes()).toContain('delivery-text-card')
@@ -253,27 +237,16 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
     expect(editor).toHaveBeenCalledWith(expect.objectContaining({ id: 'i1', type: 'image' }))
 
     await w.find('[data-test="delivery-add-i1"]').trigger('click')
-    expect(createTextNode).toHaveBeenCalledWith({
-      nodeType: 'image',
-      media: {
-        url: 'https://x/a.png',
-        prompt: '霓虹街角',
-        imageModel: 'seed-image-1.0',
-        imageAspect: '16:9',
-        imageResolution: '1K',
-        imageCount: 1,
-      },
-      title: '主视觉',
-      sourceNodeId: 'i1',
-    })
+    expect(addToAgent).toHaveBeenCalledTimes(1)
+    expect(addToAgent).toHaveBeenCalledWith('i1')
     w.unmount()
   })
 
-  it('视频卡：单击阅读器、定位、编辑浮层、＋号复制视频产物字段', async () => {
+  it('视频卡：单击阅读器、定位、编辑浮层、气泡＋号加入引用', async () => {
     const viewer = vi.fn()
     const editor = vi.fn()
-    const createTextNode = vi.fn()
-    const w = mountTimeline({ viewer, editor, createTextNode, withVideo: true })
+    const addToAgent = vi.fn()
+    const w = mountTimeline({ viewer, editor, addToAgent, withVideo: true })
     await ensureDeliveryExpanded(w)
 
     expect(w.find('[data-test="delivery-tile-v1"]').classes()).toContain('delivery-text-card')
@@ -289,27 +262,17 @@ describe('AgentTurnTimeline — 图片 / 视频产物长条卡接线', () => {
     expect(editor).toHaveBeenCalledWith(expect.objectContaining({ id: 'v1', type: 'video' }))
 
     await w.find('[data-test="delivery-add-v1"]').trigger('click')
-    expect(createTextNode).toHaveBeenCalledWith({
-      nodeType: 'video',
-      media: {
-        url: 'https://x/v.mp4',
-        durationMs: 12000,
-        prompt: '镜头缓缓推进',
-        videoModel: 'seed-video-1.0',
-        videoSettings: { aspectRatio: '16:9', duration: 5 },
-      },
-      title: '镜头一 · 成片',
-      sourceNodeId: 'v1',
-    })
+    expect(addToAgent).toHaveBeenCalledTimes(1)
+    expect(addToAgent).toHaveBeenCalledWith('v1')
     w.unmount()
   })
 })
 
 describe('AgentTurnTimeline — 未知类型产物接线兜底', () => {
-  it('未知类型与已知产物同款长条卡，编辑与＋号均降级为定位（无死按钮）', async () => {
+  it('未知类型与已知产物同款长条卡，编辑与气泡＋号均降级为定位（无死按钮）', async () => {
     const viewer = vi.fn()
     const editor = vi.fn()
-    const createTextNode = vi.fn()
+    const addToAgent = vi.fn()
     const w = mount(AgentTurnTimeline, {
       props: {
         parts: [artifact({ nodeId: 'u1', nodeType: 'mystery', title: '未知产物' })],
@@ -319,7 +282,7 @@ describe('AgentTurnTimeline — 未知类型产物接线兜底', () => {
         provide: {
           [MOBILE_NODE_OPEN_VIEWER_KEY as symbol]: viewer,
           [MOBILE_NODE_OPEN_EDITOR_KEY as symbol]: editor,
-          [CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY as symbol]: createTextNode,
+          [CANVAS_NODE_ADD_AGENT_KEY as symbol]: addToAgent,
         },
       },
       attachTo: document.body,
@@ -331,7 +294,15 @@ describe('AgentTurnTimeline — 未知类型产物接线兜底', () => {
     expect(w.emitted('focusNode')).toEqual([['u1'], ['u1']])
     expect(viewer).not.toHaveBeenCalled()
     expect(editor).not.toHaveBeenCalled()
-    expect(createTextNode).not.toHaveBeenCalled()
+    expect(addToAgent).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('无注入通路时气泡＋号降级为定位（不留死按钮）', async () => {
+    const w = mountTimeline()
+    await ensureDeliveryExpanded(w)
+    await w.find('[data-test="delivery-add-t1"]').trigger('click')
+    expect(w.emitted('focusNode')).toEqual([['t1']])
     w.unmount()
   })
 })

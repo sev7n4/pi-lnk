@@ -6,13 +6,18 @@
  * （HTML / T / 音频波形或音乐音符（缩至 18px 靠左，右下角另置播放三角）/ 图片缩略图 /
  * 视频首帧缩略图 + ▶ / 未知类型通用图标）+ 产物标题与副标题；右中常驻定位按钮（落在卡片内，行为不变）。
  * 显现态（截图橙色虚线框，即上方带按钮那张）：PC hover / 移动端长按后，在定位
- * 按钮左侧出现「编辑（铅笔）」与「圆形＋号」。
+ * 按钮左侧出现「编辑（铅笔）」与「对话气泡＋号」（加入 Agent 对话引用）。
+ *
+ * 2026-12-31 用户裁决：原「圆形＋号 = 复制产物新建画布节点」改为
+ * 「气泡＋号 = 把该产物加入 composer 引用（@image#1 等）」，与画布节点右上
+ * 同一枚 CanvasRefTargetIcon，不再造新画布节点。
  *
  * 单击语义不变：任何端都走父级既有的阅读器打开路径（open）。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { stripHtmlTags } from '@lnkpi/shared'
 import { audioKindOfModelValue } from '@/constants/dockAudio'
+import CanvasRefTargetIcon from '@/components/shared/CanvasRefTargetIcon.vue'
 import { resolveMediaUrl } from '@/services/api-base'
 import { claimAudioPlayback, releaseAudioPlayback } from '@/utils/audioPlayback'
 import type { DeliveryItem } from '@/components/agent/deliverySummary'
@@ -39,7 +44,7 @@ const emit = defineEmits<{
   open: []
   locate: []
   edit: []
-  addToCanvas: []
+  addToAgentRef: []
 }>()
 
 const LONG_PRESS_MS = 420
@@ -433,11 +438,11 @@ onBeforeUnmount(() => {
           type="button"
           class="delivery-text-card__plus"
           :data-test="'delivery-add-' + item.nodeId"
-          :aria-label="'添加' + entityLabel + '节点到画布：' + item.title"
-          :title="'添加' + entityLabel + '节点到当前画布'"
-          @click.stop="emit('addToCanvas')"
+          :aria-label="'将' + entityLabel + '加入 Agent 引用：' + item.title"
+          title="加入 Agent 引用"
+          @click.stop="emit('addToAgentRef')"
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          <CanvasRefTargetIcon :size="18" />
         </button>
       </span>
       <!-- 定位常驻右中、落在卡片内；data-test / aria-label 与既有定位角标同源 -->

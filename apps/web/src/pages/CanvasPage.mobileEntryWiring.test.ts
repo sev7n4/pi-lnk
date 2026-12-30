@@ -92,8 +92,12 @@ describe('mobile create-entry convergence wiring (PR2)', () => {
     expect(topBarTag).not.toContain('@publish=')
     expect(topBarTag).not.toContain('@import-workflow=')
     expect(topBarTag).not.toContain('@export-workflow')
-    // 任务入口承接：MobileNodeStatusBar 仍接线 open-tasks（聚合状态栏，非 ⋯ 菜单）
-    expect(shell).toContain('@open-tasks="showMobileTaskSheet = true"')
+    // 2026-12-31：任务胶囊迁至对话页 composer 上沿（AgentSideRail），
+    // 任务 sheet 开关提升到 CanvasPage 并下传壳层；壳层自身不再渲染胶囊
+    expect(page).toContain('@open-mobile-tasks="showMobileTaskSheet = true"')
+    expect(page).toContain(':task-sheet-open="showMobileTaskSheet"')
+    expect(shell).toContain('taskSheetOpen?: boolean')
+    expect(shell).not.toContain('<MobileNodeStatusBar')
   })
 
   it('任务计数轮询退役（⋯ 徽标失去消费方；任务进展走 MobileNodeStatusBar）', () => {
@@ -159,5 +163,18 @@ describe('mobile create-entry convergence wiring (PR2)', () => {
     // 改为「点底部条输入」（诚实降级，不再承诺做不到的事）
     expect(page).toContain('点底部条输入')
     expect(page).not.toContain('按住底部条说话')
+  })
+
+  it('2026-12-31 任务胶囊整条迁至对话页 composer 上沿（AgentSideRail）', () => {
+    const rail = read('../components/agent/AgentSideRail.vue')
+    // 胶囊作为 .agent-system-layer 末位（紧贴 composer），移动端才渲染
+    expect(rail).toMatch(/<MobileNodeStatusBar\s+v-if="!isDesktopDock && hasMobileNodeTask"/)
+    expect(rail).toContain('@open-tasks="emit(\'openMobileTasks\')"')
+    expect(rail).toContain('@go-chat="emit(\'goChat\')"')
+    // 真源仍由 CanvasPage 单点计算并下传，无第二份聚合逻辑
+    expect(page).toContain(':node-generating-count="mobileNodeTaskSummary.generatingCount"')
+    expect(page).toContain(':node-pending-nodes="mobileNodeTaskSummary.pendingNodes"')
+    expect(page).toContain(':node-generating-elapsed="mobileNodeTaskElapsed"')
+    expect(page).toContain('@go-chat="onMobileTabChange(\'chat\')"')
   })
 })

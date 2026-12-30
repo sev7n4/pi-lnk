@@ -88,10 +88,9 @@ function baseProps(overrides: Record<string, unknown> = {}) {
     onNodeEditorPatch: vi.fn(),
     viewerNode: null,
     onViewerClose: vi.fn(),
-    // R3-T4：壳层聚合状态栏（默认无任务态）
-    nodeGeneratingCount: 0,
-    nodePendingNodes: [],
-    nodeGeneratingElapsed: '',
+    // 2026-12-31：任务 sheet 开关由 CanvasPage 持有（任务胶囊已迁至对话页 composer 上沿）
+    taskSheetOpen: false,
+    onCloseTaskSheet: vi.fn(),
     ...overrides,
   }
 }
@@ -333,51 +332,24 @@ describe('MobileCanvasShell 审核层底栏两键（§17 v2 · 拍板①）', ()
   })
 })
 
-describe('MobileCanvasShell §16 真机走查二轮（2026-10-27）', () => {
-  const taskProps = {
-    nodeGeneratingCount: 2,
-    nodePendingNodes: [{ id: 'n9', title: '图' }],
-  }
-
-  it('§16-② 窗态（tab=chat + canvasViewVisible）→ 状态栏常驻（定位落地即见状态与去对话处理）', () => {
+describe('MobileCanvasShell §16 真机走查二轮（2026-10-27；2026-12-31 胶囊迁出）', () => {
+  it('2026-12-31 任务胶囊已整条迁出画布页（不再贴底渲染，改挂对话页 composer 上沿）', () => {
     const w = mount(MobileCanvasShell, {
-      props: baseProps({ mobileAppTab: 'chat', ...taskProps }),
-      attachTo: document.body,
-      global: { stubs: { teleport: true } },
-    })
-    expect(w.find('[data-testid="mobile-node-status-bar"]').exists()).toBe(true)
-    w.unmount()
-  })
-
-  it('2026-11-22 待确认态点「去对话处理」→ onTabChange(chat)（只切 Tab，不发答案）', async () => {
-    const onTabChange = vi.fn()
-    const w = mount(MobileCanvasShell, {
-      props: baseProps({ mobileAppTab: 'canvas', onTabChange, ...taskProps }),
-      attachTo: document.body,
-      global: { stubs: { teleport: true } },
-    })
-    await w.find('[data-testid="mobile-node-status-go-chat"]').trigger('click')
-    expect(onTabChange).toHaveBeenCalledWith('chat')
-    w.unmount()
-  })
-
-  it('§16-② 纯对话（canvasViewVisible=false）→ 状态栏不渲染（画布不在眼前不占底带）', () => {
-    const w = mount(MobileCanvasShell, {
-      props: baseProps({ mobileAppTab: 'chat', canvasViewVisible: false, ...taskProps }),
+      props: baseProps({ mobileAppTab: 'chat' }),
       attachTo: document.body,
       global: { stubs: { teleport: true } },
     })
     expect(w.find('[data-testid="mobile-node-status-bar"]').exists()).toBe(false)
+    expect(w.find('[data-testid="mobile-node-status-go-chat"]').exists()).toBe(false)
     w.unmount()
   })
 
-  it('§16-② 状态栏「N 个生成中」可点 → emit open-tasks（顶栏退役后的任务入口承接）', async () => {
+  it('画布壳层按 taskSheetOpen 打开任务 sheet（由 composer 上沿胶囊经 CanvasPage 触发）', () => {
     const w = mount(MobileCanvasShell, {
-      props: baseProps({ nodeGeneratingCount: 2, nodePendingNodes: [] }),
+      props: baseProps({ taskSheetOpen: true }),
       attachTo: document.body,
       global: { stubs: { teleport: true } },
     })
-    await w.find('[data-testid="mobile-node-status-open-tasks"]').trigger('click')
     expect(w.text()).toContain('生成任务的定位与重试')
     w.unmount()
   })

@@ -188,10 +188,8 @@ import {
   MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY,
   MOBILE_NODE_OPEN_EDITOR_KEY,
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
-  CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY,
   CANVAS_CHARACTER_CARD_BINDINGS_KEY,
   CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY,
-  type CanvasCreateNodeFromDeliveryPayload,
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
 } from '@/composables/canvasNodeActions'
@@ -3283,31 +3281,6 @@ provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'vide
   mobileViewerNode.value = node
 })
 
-/** SSE 文本产物「圆形＋号」⇒ 复制其内容到当前画布的新文本节点并选中聚焦。 */
-provide(CANVAS_CREATE_TEXT_NODE_FROM_DELIVERY_KEY, (payload: CanvasCreateNodeFromDeliveryPayload) => {
-  const src = payload.sourceNodeId ? findNodeById(payload.sourceNodeId) : undefined
-  const position = src
-    ? { x: src.position.x + 48, y: src.position.y + 48 }
-    : screenToFlowPoint(window.innerWidth / 2, window.innerHeight / 2)
-  const label = payload.title ? { label: payload.title } : {}
-  const id = 'media' in payload
-    ? addNode(payload.nodeType, {
-        ...payload.media,
-        ...label,
-        status: 'completed',
-      }, { position })
-    : addNode('text', {
-        content: payload.content,
-        ...(payload.format ? { format: payload.format } : {}),
-        ...label,
-        status: 'idle',
-        textModel: getProviderConfig('text').model,
-      }, { position })
-  selectOnlyNode(id)
-  persistUserEdit()
-  void focusNodeById(id)
-})
-
 /** 移动端时间线 ⤢ → 1:1 编辑浮层（复用同一 VideoTimelineCard，壳层单一拥有）。 */
 const mobileTimelineEditorNode = ref<{ id?: string; type?: string; data?: any } | null>(null)
 provide(MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY, (node: { id?: string; data?: any }) => {
@@ -6326,6 +6299,8 @@ const mobileCanvasImm = ref(false)
  *  「门」由画布页签继承（图标=传送门章鱼+光环，固定位零跳变）——切页签即切模式。
  *  窗 A/B（◎ 定位锚 / SSE 定位）= 切到画布页签 + composer 同屏（imm=false）。 */
 const mobileAppTab = ref<MobileAppTab>('chat')
+/** 2026-12-31：任务 sheet 开关提升到页面层——对话页 composer 上沿任务胶囊与画布壳层共用同一张 sheet */
+const showMobileTaskSheet = ref(false)
 
 function onMobileTabChange(tab: MobileAppTab) {
   mobileAppTab.value = tab
@@ -7066,6 +7041,11 @@ onUnmounted(() => {
         @generate-node="handleAgentGenerateNode"
         @clear-propose-generation="handleClearProposeGeneration"
         @delivery-execution-changed="refreshDeliveryExecutions"
+        :node-generating-count="mobileNodeTaskSummary.generatingCount"
+        :node-pending-nodes="mobileNodeTaskSummary.pendingNodes"
+        :node-generating-elapsed="mobileNodeTaskElapsed"
+        @open-mobile-tasks="showMobileTaskSheet = true"
+        @go-chat="onMobileTabChange('chat')"
         :can-open="canOpenAgentPanel"
       />
     </div>
@@ -7122,9 +7102,8 @@ onUnmounted(() => {
       :on-viewer-close="closeMobileViewer"
       :timeline-editor-node="mobileTimelineEditorNode"
       :on-timeline-editor-close="() => (mobileTimelineEditorNode = null)"
-      :node-generating-count="mobileNodeTaskSummary.generatingCount"
-      :node-pending-nodes="mobileNodeTaskSummary.pendingNodes"
-      :node-generating-elapsed="mobileNodeTaskElapsed"
+      :task-sheet-open="showMobileTaskSheet"
+      :on-close-task-sheet="() => (showMobileTaskSheet = false)"
     />
 
     <!-- PC 产物查看器（2026-11-23）：对话页 tile 经 MOBILE_NODE_OPEN_VIEWER_KEY 注入
