@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { sameOriginApiMediaUrl } from '@/services/media-url'
 import { resolveTextNodeFormat, stripHtmlTags } from '@lnkpi/shared'
 import HtmlNodePreview from '@/components/canvas/HtmlNodePreview.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import { composeAnnotatedImage, type AnnotateMark } from '@/components/mobile/annotate/composeAnnotatedImage'
 import { mapMarksToImageSpace } from '@/components/mobile/annotate/mapMarksToImageSpace'
 import { renderReviewBaseImage } from '@/components/mobile/annotate/renderReviewBaseImage'
@@ -735,9 +736,8 @@ function onAudioMeta() {
   if (d != null && Number.isFinite(d)) audioDuration.value = d
 }
 
-function onAudioSeek(e: Event) {
+function onAudioSeek(v: number) {
   const el = audioRef.value
-  const v = Number((e.target as HTMLInputElement).value)
   if (el && Number.isFinite(v)) {
     el.currentTime = v
     audioCurrent.value = v
@@ -1128,16 +1128,16 @@ defineExpose({ videoRef })
             <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
           </svg>
         </button>
-        <input
-          class="viewer-audio-seek"
-          type="range"
-          min="0"
-          :max="audioDuration || 0"
-          step="0.1"
-          :value="audioCurrent"
-          aria-label="播放进度"
-          @input="onAudioSeek"
-        />
+        <div class="viewer-audio-seek">
+          <AppSlider
+            :model-value="audioCurrent"
+            :min="0"
+            :max="audioDuration || 0"
+            :step="0.1"
+            aria-label="播放进度"
+            @update:model-value="onAudioSeek"
+          />
+        </div>
         <span class="viewer-audio-time">{{ audioTimeLabel }}</span>
         <!-- 倍速归位到底部播放控制条（2026-11-06）：<audio> 无 controls ⇒ 波形/播放/
              进度/倍速全部自绘，倍速是唯一速率入口。原钉在波形区右上，与右上 X
@@ -1422,10 +1422,11 @@ defineExpose({ videoRef })
 }
 
 .viewer-audio-seek {
+  display: flex;
   flex: 1;
+  align-items: center;
   min-width: 0;
   min-height: var(--lnk-touch-target);
-  accent-color: var(--lnk-text-primary);
 }
 
 .viewer-audio-time {

@@ -6,6 +6,7 @@ import type { NodeMouseEvent } from '@vue-flow/core'
 import { useClickOutside } from '@/composables/useClickOutside'
 import type { CanvasViewportSettings } from '@/composables/useCanvasViewportSettings'
 import CanvasLocatePinIcon from '@/components/shared/CanvasLocatePinIcon.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import { miniMapNodeColor } from '@/components/canvas/minimapNodeColors'
 
 const props = defineProps<{
@@ -282,16 +283,14 @@ watch(
           </div>
           <label class="dock-field">
             <span class="dock-caption">网格间距 {{ settings.gridGap }}px</span>
-            <input
-              type="range"
-              class="dock-range"
-              min="8"
-              max="48"
-              step="2"
+            <AppSlider
+              :model-value="settings.gridGap"
+              :min="8"
+              :max="48"
+              :step="2"
               aria-label="网格间距"
-              :value="settings.gridGap"
-              @input="patch({ gridGap: Number(($event.target as HTMLInputElement).value) })"
-            >
+              @update:model-value="patch({ gridGap: $event })"
+            />
           </label>
           <div class="dock-row">
             <span class="dock-caption">节点吸附网格</span>
@@ -335,16 +334,14 @@ watch(
           </div>
           <label class="dock-field">
             <span class="dock-caption">粗细 {{ settings.edgeWidth.toFixed(1) }}px</span>
-            <input
-              type="range"
-              class="dock-range"
-              min="1"
-              max="4"
-              step="0.5"
+            <AppSlider
+              :model-value="settings.edgeWidth"
+              :min="1"
+              :max="4"
+              :step="0.5"
               aria-label="连线粗细"
-              :value="settings.edgeWidth"
-              @input="patch({ edgeWidth: Number(($event.target as HTMLInputElement).value) })"
-            >
+              @update:model-value="patch({ edgeWidth: $event })"
+            />
           </label>
           <label class="dock-field">
             <span class="dock-caption">颜色</span>
@@ -631,12 +628,6 @@ watch(
   background: var(--lnk-accent-subtle);
   color: var(--lnk-accent-text);
 }
-.dock-range {
-  width: 100%;
-  height: 4px;
-  margin: 0;
-  accent-color: var(--lnk-accent);
-}
 .dock-color {
   width: 100%;
   height: var(--lnk-control-sm);
@@ -723,7 +714,6 @@ watch(
 .dock-item:focus-visible,
 .dock-seg:focus-visible,
 .dock-step:focus-visible,
-.dock-range:focus-visible,
 .dock-color:focus-visible,
 .dock-input:focus-visible {
   outline: 2px solid var(--lnk-border-focus);

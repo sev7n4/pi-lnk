@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useVueFlow } from '@vue-flow/core'
 import { getAbsolutePosition, getNodeSize, type FlowNode } from '@/composables/useCanvasGrouping'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import { loadCropSourceImage } from './refine/cropExport'
 import type { CropRect } from './refine/cropGeometry'
 import {
@@ -442,17 +443,17 @@ onUnmounted(() => {
             title="颜色"
             aria-label="标注颜色"
           >
-          <input
-            v-model.number="strokeWidth"
-            type="range"
-            min="2"
-            max="40"
-            step="1"
-            class="annotate-slider"
-            data-testid="annotate-width"
-            title="粗细"
-            aria-label="标注粗细"
-          >
+          <div class="annotate-slider">
+            <AppSlider
+              v-model="strokeWidth"
+              :min="2"
+              :max="40"
+              :step="1"
+              data-testid="annotate-width"
+              title="粗细"
+              aria-label="标注粗细"
+            />
+          </div>
           <label v-if="tool === 'watermark'" class="annotate-tiled" data-testid="annotate-tiled" title="平铺整个画面">
             <input v-model="watermarkTiled" type="checkbox">
             平铺
@@ -554,10 +555,9 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .annotate-slider {
+  flex: none;
   width: 72px;
-  accent-color: #fff;
   margin: 0 0.35rem;
-  cursor: pointer;
 }
 .annotate-tiled {
   display: inline-flex;

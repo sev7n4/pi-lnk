@@ -75,7 +75,7 @@
 - **2027-01-01 · P2 收尾批次**（PR 随附）：
   - `AutoApprovePanel.vue` / `VideoSettingsSelector.vue` / `SkillDiscoverPanel.vue`（2 处）开关 → `AppSwitch`；`styles/main.css` 的 `.auto-approve-switch` 全局共享段**整段删除**（全站开关唯一实现 = `AppSwitch`，S3 白名单清零）。
   - `AppSwitch` 补 `::after { inset: -7px }` 触控热区（视觉仍 44×26，命中面 58×40），承接 `SkillDiscoverPanel` 原 51×31 开关 `::after` 的 ≥44 触摸目标承诺。
-  - `VideoSettingsSelector.vue` / `AudioVoiceSettingsSelector.vue`（3 处）/ `StoriesPage.vue` 的 `type="range"` → `AppSlider`（S4 白名单 12 → 9；剩余 9 处均为画布工具控件，随 P3 页面批次迁移）。
+  - `VideoSettingsSelector.vue` / `AudioVoiceSettingsSelector.vue`（3 处）/ `StoriesPage.vue` 的 `type="range"` → `AppSlider`（S4 白名单 12 → 9；剩余 9 处均为画布工具控件，已在 P3 · B1 全部迁移 ⇒ S4 白名单清零）。
 
 ## 8. 非目标
 

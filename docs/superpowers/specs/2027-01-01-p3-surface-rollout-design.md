@@ -34,7 +34,7 @@
 | 批次 | 范围 | 退出判据 |
 |---|---|---|
 | **B0**（已完成） | 设置 / 偏好 / 弹层卡片面：`SettingsPage`、`ProviderConfigDialog`、`FontSizeSettingsPanel`、`ProfilePane`、`AutoApprovePanel`、`VideoSettingsSelector`、`AudioVoiceSettingsSelector`、`SkillDiscoverPanel`、`StoriesPage` 的开关与设置滑槽 | 已合并（#1217 + 收尾 PR）；S3 白名单 0 项；S4 白名单 9 项 |
-| **B1** 画布工具滑槽 | `style/reference-surface.test.ts` S4 白名单剩余 9 处：笔刷大小（`AnnotateOverlay` / `NodeElementEditOverlay` / `NodeInpaintOverlay` / `InpaintPanel` / `RefineSelectionPanel`）、缩放 / 播放进度（`CanvasBottomLeftControls` / `VideoTimelineCard` / `NodeViewerView`）、裁剪微调（`CropToolPanel`） | 9 处全部消费 `AppSlider`；S4 白名单 0 项；画布交互无回归（移动端缩放/选点手势不受 `touch-action: pan-y` 影响） |
+| **B1** 画布工具滑槽（✅ 已完成，2027-01-01） | `style/reference-surface.test.ts` S4 白名单剩余 9 处：笔刷大小（`AnnotateOverlay` / `NodeElementEditOverlay` / `NodeInpaintOverlay` / `InpaintPanel` / `RefineSelectionPanel`）、缩放 / 播放进度（`CanvasBottomLeftControls` / `VideoTimelineCard` / `NodeViewerView`）、裁剪微调（`CropToolPanel`）——已全部迁到 `AppSlider`（含 11 个 input 实例） | 9 处全部消费 `AppSlider`；S4 白名单 0 项；画布交互无回归（移动端缩放/选点手势不受 `touch-action: pan-y` 影响） |
 | **B2** 普通内容卡片圆角 | 画布节点卡片、列表中项、媒体瓦片、面板容器等**非设置面**的卡片圆角（12/16 → 20 需逐类拍板） | 每类卡片先出「迁移前 / 后双主题截图对照」并经用户拍板；同意迁移的类目改为 `AppCard` 或 `var(--lnk-radius-card)`，并下调 S5 基线 |
 | **B3** 弹层主操作 | 设置类弹层/表单中剩余的 `el-button type="primary"`（如 `ProviderConfigDialog` 渠道行「保存」）→ `AppPillButton`；次操作形制（取消/保存为次）如需统一，先补 `AppPillButton` 次级变体规格再落 | 设置/偏好/弹层面的 `type="primary"` 不再以方角出现；行为测试不回归 |
 
@@ -62,4 +62,4 @@
 
 ## 7. 排期建议
 
-1. B1（9 处滑槽，机械迁移 + 契约测试，独立 PR）→ 2. B2（需用户逐类拍板的视觉改版，按页面批次拆 PR）→ 3. B3（弹层主操作，需先定次级按钮形制）。
+1. ~~B1（9 处滑槽，机械迁移 + 契约测试，独立 PR）~~ ✅ 2027-01-01 已完成（S4 白名单清零；接口保持：`@change` 语义的裁剪微调仍走原生 `change`、播放/笔刷走 `update:modelValue`）→ 2. B2（需用户逐类拍板的视觉改版，按页面批次拆 PR）→ 3. B3（弹层主操作，需先定次级按钮形制）。

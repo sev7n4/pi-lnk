@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { maskCoverageMessage } from '@/utils/maskCoverage'
 import ElementChipRow from './ElementChipRow.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 
 /**
  * 局部重绘面板（refine-inpaint 模式，2026-09-25 芯片化重做）：
@@ -74,15 +75,16 @@ function onRemove(id: string) {
         矩形
       </button>
       <label class="inpaint-panel__size">
-        <input
-          v-model.number="editor.refineBrushSize"
-          type="range"
-          min="4"
-          max="120"
-          step="1"
-          data-testid="inpaint-brush-size"
-          :disabled="busy"
-        >
+        <div class="inpaint-panel__size-slider">
+          <AppSlider
+            v-model="editor.refineBrushSize"
+            :min="4"
+            :max="120"
+            :step="1"
+            data-testid="inpaint-brush-size"
+            :disabled="busy"
+          />
+        </div>
         <b>{{ editor.refineBrushSize }}</b>
       </label>
     </div>
@@ -183,10 +185,9 @@ function onRemove(id: string) {
   font-size: 11.5px;
   color: var(--neo-text);
 }
-.inpaint-panel__size input[type='range'] {
+.inpaint-panel__size-slider {
   flex: 1;
-  accent-color: var(--neo-text);
-  cursor: pointer;
+  min-width: 0;
 }
 .inpaint-panel__size b {
   min-width: 2ch;

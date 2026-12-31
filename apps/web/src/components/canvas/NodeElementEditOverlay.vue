@@ -16,6 +16,7 @@ import {
 } from './elementEditModel'
 import ElementChipRow from './refine/ElementChipRow.vue'
 import RectHandleFrame from './RectHandleFrame.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import { CANVAS_GENERATE_CREDITS } from '@lnkpi/shared'
 
 /**
@@ -783,18 +784,17 @@ onUnmounted(() => {
               <path d="M5 19.5l3.8-.7L19.2 8.4a1.7 1.7 0 0 0 0-2.4l-1.2-1.2a1.7 1.7 0 0 0-2.4 0L5.7 15.2z" /><path d="M14.8 6.6l2.6 2.6" />
             </svg>
           </button>
-          <input
-            v-if="tool === 'brush'"
-            v-model.number="brushSize"
-            type="range"
-            min="4"
-            max="80"
-            step="1"
-            class="node-element-slider"
-            data-testid="node-element-size"
-            title="笔刷大小"
-            aria-label="笔刷大小"
-          >
+          <div v-if="tool === 'brush'" class="node-element-slider">
+            <AppSlider
+              v-model="brushSize"
+              :min="4"
+              :max="80"
+              :step="1"
+              data-testid="node-element-size"
+              title="笔刷大小"
+              aria-label="笔刷大小"
+            />
+          </div>
           <template v-if="highlightedMaskItem">
             <span class="node-element-divider" aria-hidden="true" />
             <button
@@ -966,10 +966,9 @@ div.is-point {
   background: color-mix(in srgb, var(--neo-text) 14%, transparent);
 }
 .node-element-slider {
+  flex: none;
   width: 76px;
-  accent-color: #fff;
   margin: 0 0.35rem;
-  cursor: pointer;
 }
 .node-element-mask-img {
   position: absolute;
