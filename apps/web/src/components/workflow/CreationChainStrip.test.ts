@@ -167,6 +167,20 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
   })
 })
 
+describe('CreationChainStrip · 逐集流水线 reason 标签（2027-01-01）', () => {
+  it('三条集号非法 reason + 等待定稿 detail 都有中文标签，不把服务端枚举直出给用户', () => {
+    for (const reason of [
+      'episode_sequence_gap',
+      'episode_duplicate',
+      'episode_exceeds_expected',
+      'script_finalize_pending',
+    ]) {
+      const re = new RegExp(`\\b${reason}:\\s*'[^']+'`)
+      expect(COMPONENT, `缺少 ${reason} 的中文标签`).toMatch(re)
+    }
+  })
+})
+
 describe('creationChainApi · 对齐 Task 4 controller 真实响应形状', () => {
   it('不在 web 侧 import @lnkpi/shared 的 chainPlanDigest', () => {
     expect(API_CLIENT).not.toContain('chainPlanDigest')

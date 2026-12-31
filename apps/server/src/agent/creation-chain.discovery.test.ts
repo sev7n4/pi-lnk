@@ -8,7 +8,7 @@ import {
 } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { CHAIN_STALL_GRACE_MS, CreationChainService } from './creation-chain.service'
-import { computeScriptFreezeHash, ScriptFreezeProjectionService } from './script-freeze-projection.service'
+import { computeScriptFreezeHash, computeScriptFreezeManifestHash, ScriptFreezeProjectionService } from './script-freeze-projection.service'
 
 /**
  * P3-M3 画布发现路径集成单测（AC-7 / AC-11 / AC-12 / D11 / D14 / C12–C16）。
@@ -166,6 +166,7 @@ function makeFakePrisma(s: FakeState) {
 			findFirst: vi.fn(async ({ where }: { where?: { status?: string } } = {}) =>
 				where?.status === 'pending' ? (s.pendingGate ? { ...s.pendingGate } : null)
 					: (s.gate ? { ...s.gate } : null)),
+			findMany: vi.fn(async () => (s.gate ? [{ ...s.gate }] : [])),
 		},
 		agentEvent: {
 			findFirst: vi.fn(async () =>
@@ -461,14 +462,21 @@ describe('P3-M3 画布发现路径（只核验、不代写）', () => {
 		expect(s.stages.find((x) => x.stageId === 'S3')?.artifactNodeId).toBeNull()
 	})
 
-	it('AC-7 / AC-11：S3 发现数 ≠ Story.episodeCount（>1）⇒ needs_repair + reason 精确（episode_count_mismatch）', async () => {
+	it('AC-1（2027-01-01 翻转）：S3 只有 EP01（N=3）⇒ 逐集进行中 running（**不是** episode_count_mismatch）', async () => {
+		// 旧判据「发现数 ≠ episodeCount ⇒ needs_repair」在逐集流水线下是假错：EP01 一写完就会被判死
+		// （且 episode_count_mismatch 不在自愈闭集 ⇒ 永久卡死）。新语义见规格 D2/D3。
 		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 3, nodes: EPISODE_NODES })
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_count_mismatch' })
-		expect(s.chain.state).toBe('needs_repair')
-		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(s.chain.state).toBe('running')
+		const row = s.stages.find((x) => x.stageId === 'S3')!
+		expect(row.status).toBe('running')
+		expect(row.detail).toBeNull()
+		// 集号未齐 ⇒ 不写产物锚点（不能把半套梗概当 done）
+		expect(row.artifactNodeId).toBeNull()
+		expect(row.artifactHash).toBeNull()
 	})
 
 	it('AC-7 / AC-11：episodeCount ≤ 1（Prisma default）⇒ 不核验集数（不判假红）', async () => {
@@ -630,12 +638,21 @@ describe('P3-M3 补全 D15 · 真异常仍 repair（等待语义不得把它们�
 		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
 	})
 
-	it('D15 判据 4b：S3 发现数 ≠ Story.episodeCount ⇒ 仍 needs_repair（不是等待）', async () => {
-		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 3, nodes: EPISODE_NODES })
+	it('D15 判据 4b（2027-01-01 改为真异常）：S3 集号重号（两个 EP01 节点）⇒ 仍 needs_repair（不是等待/进行中）', async () => {
+		// 旧判据用「发现数 ≠ episodeCount」当异常；逐集后那只是 `partial`（进行中）。
+		// 真异常改由集号集合的 `invalid` 判：重号 / 断号 / 超 N（规格 D2）。
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 3,
+			nodes: [
+				textNode('node-ep01-a', { title: 'EP01 梗概 · 某剧', content: 'EP01 梗概正文 A' }),
+				textNode('node-ep01-b', { title: 'EP01 梗概 · 某剧', content: 'EP01 梗概正文 B' }),
+			],
+		})
 		const { prisma } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const decision = await svc.tick('chain-1')
-		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_count_mismatch' })
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_duplicate' })
 		expect(s.chain.state).toBe('needs_repair')
 		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
 	})
@@ -700,26 +717,55 @@ describe('P3-M3 修复波：发现路径 S4 冻结投影 + reason 精确化', ()
 		expect(canvasOpOutcomes).not.toContain('applied')
 	})
 
-	it('F-2：未冻结 ⇒ reason 精确 script_not_frozen；指纹不符 ⇒ script_modified_after_freeze（阶段事实零写）', async () => {
-		for (const [story, reason] of [
-			[{ contentHash: null, lockedVersion: null }, 'script_not_frozen'],
-			[{ contentHash: computeScriptFreezeHash('被改过的正文'), lockedVersion: 1 }, 'script_modified_after_freeze'],
-		] as const) {
-			const s = makeState({ stageStatus: doneThrough('S4'), gate: APPROVED_GATE, nodes: [SCRIPT_NODE()], story })
-			const { prisma, tx } = makeFakePrisma(s)
-			const projection = new ScriptFreezeProjectionService(prisma as never)
-			const spy = vi.spyOn(projection, 'projectOnTextWrite')
-			const svc = new CreationChainService(prisma as never, {}, projection)
+	it('F-2：指纹不符（旧口径 v1 存量）⇒ script_modified_after_freeze（阶段事实零写）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			gate: APPROVED_GATE,
+			nodes: [SCRIPT_NODE()],
+			story: { contentHash: computeScriptFreezeHash('被改过的正文'), lockedVersion: 1 },
+		})
+		const { prisma, tx } = makeFakePrisma(s)
+		const projection = new ScriptFreezeProjectionService(prisma as never)
+		const spy = vi.spyOn(projection, 'projectOnTextWrite')
+		const svc = new CreationChainService(prisma as never, {}, projection)
 
-			const decision = await svc.tick('chain-1')
-			expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason })
-			expect(spy).not.toHaveBeenCalled()
-			expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
-			expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe(reason)
-			expect(s.chain.state).toBe('needs_repair')
-			expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
-			expect(s.sessionUpdates).toBe(0)
-		}
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_modified_after_freeze' })
+		expect(spy).not.toHaveBeenCalled()
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_modified_after_freeze')
+		expect(s.chain.state).toBe('needs_repair')
+		expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('AC-4（2027-01-01）：已批准但指纹未落 ⇒ running + script_finalize_pending（等待，不判 repair）', async () => {
+		// 旧判据「未冻结 ⇒ repair(script_not_frozen)」在逐集流水线下会把「批准→确认→定稿写入」
+		// 之间的每个 tick 抖成 needs_repair（F-5）。新语义：等待定稿写入，指纹落了下一 tick 即 done。
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			gate: APPROVED_GATE,
+			nodes: [SCRIPT_NODE()],
+			story: { contentHash: null, lockedVersion: null },
+		})
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'noop' })
+		const row = s.stages.find((x) => x.stageId === 'S4')!
+		expect(row.status).toBe('running')
+		expect(row.detail).toBe('script_finalize_pending')
+		expect(s.chain.state).toBe('running')
+		expect(tx.creationChainStage.upsert).not.toHaveBeenCalled()
+		expect(s.sessionUpdates).toBe(0)
+
+		// 定稿写入（写路径投影 v2 清单摘要）后：下一 tick 核验通过 ⇒ S4 done
+		s.story!.contentHash = computeScriptFreezeManifestHash([{ episode: 1, content: 'EP01 剧本正文' }])
+		s.story!.lockedVersion = 2
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBeNull()
 	})
 
 	it('F-1：非 S4 阶段（S2 / S3 / S5）的发现路径零投影调用（冻结投影只属 S4 硬门）', async () => {
@@ -891,5 +937,202 @@ describe('活性判活与可逆停滞（2026-12-29 裁决）', () => {
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S2' })
 		expect(s.stages.find((x) => x.stageId === 'S2')?.status).toBe('done')
 		expect(s.chain.state).toBe('running')
+	})
+})
+
+/**
+ * ⭐ 2027-01-01 逐集剧本流水线（spec `docs/superpowers/specs/2027-01-01-per-episode-script-pipeline-design.md`
+ * D1–D6 / AC-1/2/3/5/8）：发现路径的逐集语义。
+ *
+ * 核心不变量：
+ * - 集号 `partial`（连续但未齐）= **进行中**（阶段/链 running，非 needs_repair，不写锚点）；
+ * - 集号 `invalid`（重号 / 断号 / 超 N）= 真失败（repair，不进自愈闭集）；
+ * - S4 冻结闸 = **完成闸**：集号 complete 才征确认（`script_freeze_required`）；
+ * - 冻结 v2 清单摘要：改任意一集 ⇒ `script_modified_after_freeze`；
+ * - partial 期间二次 tick 幂等（不写库、不刷 updatedAt）。
+ */
+describe('逐集剧本流水线（per-episode）：集号判定 / S4 完成闸 / v2 清单摘要', () => {
+	const synNode = (ep: number, body = `EP0${ep} 梗概正文`) =>
+		textNode(`node-ep0${ep}-syn`, { title: `EP0${ep} 梗概 · 某剧`, content: body })
+	const scriptNode = (ep: number, body = `EP0${ep} 剧本正文`) =>
+		textNode(`node-ep0${ep}-script`, { title: `EP0${ep} 剧本 · 某剧`, content: body })
+	const APPROVED_GATE = {
+		status: 'answered',
+		questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+		answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+	}
+
+	it('AC-1：S3 逐集累计 —— EP01 到位 running，EP02 到位后同 tick 标 done（一集一节点全集入锚）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: [synNode(1)] })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'noop' })
+		const first = s.stages.find((x) => x.stageId === 'S3')!
+		expect(first.status).toBe('running')
+		expect(first.artifactNodeId).toBeNull()
+		expect(s.chain.state).toBe('running')
+
+		s.canvas.nodes.push(synNode(2))
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S3' })
+		const done = s.stages.find((x) => x.stageId === 'S3')!
+		expect(done.status).toBe('done')
+		expect(JSON.parse(done.artifactNodeIds as string)).toEqual(['node-ep01-syn', 'node-ep02-syn'])
+		expect(s.chain.currentStage).toBe('S4')
+	})
+
+	it('AC-2：集号断号（EP01 + EP03，缺 EP02）⇒ needs_repair + episode_sequence_gap', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 3, nodes: [synNode(1), synNode(3)] })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_sequence_gap' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).not.toBe('done')
+	})
+
+	it('AC-2：EP05 当 N=2 ⇒ needs_repair + episode_exceeds_expected（不被缺口抢答）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 2, nodes: [synNode(1), synNode(5)] })
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S3', reason: 'episode_exceeds_expected' })
+		expect(s.chain.state).toBe('needs_repair')
+	})
+
+	it('AC-3：S4 草稿只到 EP01（N=2）⇒ 不弹 script_freeze_required、不 done（running 进行中）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 2,
+			nodes: [synNode(1), synNode(2), scriptNode(1)],
+			story: { contentHash: null, lockedVersion: null },
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'noop' })
+		const row = s.stages.find((x) => x.stageId === 'S4')!
+		expect(row.status).toBe('running')
+		expect(row.detail).toBeNull()
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.state).not.toBe('awaiting_user')
+	})
+
+	it('AC-3：S4 草稿写到 EP02（N=2）且未批准 ⇒ awaiting_user + script_freeze_required', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 2,
+			nodes: [scriptNode(1), scriptNode(2)],
+			story: { contentHash: null, lockedVersion: null },
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'handoff', stageId: 'S4', reason: 'script_freeze_required' })
+		expect(s.chain.state).toBe('awaiting_user')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_freeze_required')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+	})
+
+	it('AC-5：v2 清单摘要 —— 冻结后改 EP02 一字 ⇒ script_modified_after_freeze（旧「任一命中即通过」的洞）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 2,
+			gate: APPROVED_GATE,
+			// EP01 正文原样，**只改 EP02**
+			nodes: [scriptNode(1, 'EP01 剧本正文'), scriptNode(2, 'EP02 剧本正文（被改了一字）')],
+			story: {
+				contentHash: computeScriptFreezeManifestHash([
+					{ episode: 1, content: 'EP01 剧本正文' },
+					{ episode: 2, content: 'EP02 剧本正文' },
+				]),
+				lockedVersion: 2,
+			},
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_modified_after_freeze' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+	})
+
+	it('AC-5：v2 清单摘要 —— 全 N 集与指纹一致 ⇒ S4 done（只读核验，零画布写）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 2,
+			gate: APPROVED_GATE,
+			nodes: [scriptNode(1), scriptNode(2)],
+			story: {
+				contentHash: computeScriptFreezeManifestHash([
+					{ episode: 2, content: 'EP02 剧本正文' },
+					{ episode: 1, content: 'EP01 剧本正文' },
+				]),
+				lockedVersion: 2,
+			},
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('AC-5：v2 清单摘要 —— 少一集（EP02 被删）⇒ script_modified_after_freeze', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 2,
+			gate: APPROVED_GATE,
+			nodes: [scriptNode(1)],
+			story: {
+				contentHash: computeScriptFreezeManifestHash([
+					{ episode: 1, content: 'EP01 剧本正文' },
+					{ episode: 2, content: 'EP02 剧本正文' },
+				]),
+				lockedVersion: 2,
+			},
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// 少一集 ⇒ 集号 partial（进行中）⇒ 尚未进入冻结核验：既不 done 也不判「被改」
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'noop' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('running')
+
+		// 只有「集号齐但摘要不符」才判被改（例：EP02 被改成另一段正文）
+		s.canvas.nodes.push(scriptNode(2, 'EP02 被替换后的正文'))
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_modified_after_freeze' })
+	})
+
+	it('AC-8：partial 二次 tick 幂等（行未变不写库、链 updatedAt 不刷新）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S3'), episodeCount: 3, nodes: [synNode(1)] })
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+
+		await svc.tick('chain-1')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.status).toBe('running')
+		const chainWrites = prisma.creationChain.update.mock.calls.length
+		const stageWrites = tx.creationChainStage.updateMany.mock.calls.length
+		const updatedAt = s.chain.updatedAt.getTime()
+
+		await svc.tick('chain-1')
+		expect(prisma.creationChain.update.mock.calls.length).toBe(chainWrites)
+		expect(tx.creationChainStage.updateMany.mock.calls.length).toBe(stageWrites)
+		expect(s.chain.updatedAt.getTime()).toBe(updatedAt)
+	})
+
+	it('AC-8（活性）：partial 且 agent 已收工超宽限 ⇒ awaiting_user + stage_artifact_stalled（自愈闭集内）', async () => {
+		const now = Date.now()
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 3,
+			nodes: [synNode(1)],
+			lastEventAtMs: now - 11 * 60 * 1000,
+			sessionUpdatedAtMs: now - 11 * 60 * 1000,
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'handoff', stageId: 'S3', reason: 'stage_artifact_stalled' })
+		expect(s.chain.state).toBe('awaiting_user')
+		expect(s.stages.find((x) => x.stageId === 'S3')?.detail).toBe('stage_artifact_stalled')
 	})
 })

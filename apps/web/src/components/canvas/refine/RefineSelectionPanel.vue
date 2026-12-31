@@ -6,6 +6,7 @@
  */
 import { computed } from 'vue'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import type { RefineMaskTool } from '@/stores/canvasEditor'
 import {
   REFINE_MASK_OP_OPTIONS,
@@ -29,9 +30,9 @@ function runCommand(id: 'invert' | 'clear') {
   if (id === 'invert') mask?.invert()
   else mask?.clear()
 }
-function onBrushSize(e: Event) { editor.refineBrushSize = Number((e.target as HTMLInputElement).value) }
+function onBrushSize(v: number) { editor.refineBrushSize = v }
 function onBrushColor(e: Event) { editor.refineBrushColor = (e.target as HTMLInputElement).value }
-function onWandTolerance(e: Event) { editor.setRefineWandTolerance(Number((e.target as HTMLInputElement).value)) }
+function onWandTolerance(v: number) { editor.setRefineWandTolerance(v) }
 </script>
 
 <template>
@@ -83,12 +84,16 @@ function onWandTolerance(e: Event) { editor.setRefineWandTolerance(Number((e.tar
     <div class="refine-selection-panel__group">
       <div class="refine-selection-panel__glabel">参数 · {{ REFINE_TOOL_SPECS[editor.refineTool].label }}</div>
       <label v-if="paramKind === 'brush'" class="refine-selection-panel__param" data-testid="refine-selection-param-brush" title="笔刷粗细与选区颜色">
-        <input type="range" min="4" max="80" :value="editor.refineBrushSize" @input="onBrushSize">
+        <div class="refine-selection-panel__param-slider">
+          <AppSlider :model-value="editor.refineBrushSize" :min="4" :max="80" @update:model-value="onBrushSize" />
+        </div>
         <span>{{ editor.refineBrushSize }}</span>
         <input type="color" :value="editor.refineBrushColor" title="选区颜色" @input="onBrushColor">
       </label>
       <label v-else-if="paramKind === 'wand'" class="refine-selection-panel__param" data-testid="refine-selection-param-wand" title="魔棒容差">
-        <input type="range" min="0" max="48" step="1" :value="editor.refineWandTolerance" @input="onWandTolerance">
+        <div class="refine-selection-panel__param-slider">
+          <AppSlider :model-value="editor.refineWandTolerance" :min="0" :max="48" :step="1" @update:model-value="onWandTolerance" />
+        </div>
         <span>{{ editor.refineWandTolerance }}</span>
       </label>
       <div v-else class="refine-selection-panel__param" data-testid="refine-selection-param-none" />
@@ -141,7 +146,7 @@ function onWandTolerance(e: Event) { editor.setRefineWandTolerance(Number((e.tar
   background: var(--neo-hi-bg); color: var(--neo-hi-text);
 }
 .refine-selection-panel__param { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--neo-text-secondary); }
-.refine-selection-panel__param input[type='range'] { width: 120px; }
+.refine-selection-panel__param-slider { flex: none; width: 120px; }
 .refine-selection-panel__param input[type='color'] { width: 22px; height: 18px; padding: 0; border: none; background: none; }
 .refine-selection-panel__hint { margin: -8px 0 0; color: var(--neo-text-muted); font-size: 11px; line-height: 1.5; }
 .refine-selection-panel__cmd {

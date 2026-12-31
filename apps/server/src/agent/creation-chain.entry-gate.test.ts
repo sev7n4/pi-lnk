@@ -87,7 +87,7 @@ function makeHarness(opts: {
 			findMany: vi.fn(async () => []),
 			createMany: vi.fn(async ({ data }: { data: unknown[] }) => ({ count: data.length })),
 		},
-		pendingInterruption: { findFirst: vi.fn(async () => null) },
+		pendingInterruption: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
 		story: {
 			findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
 				stories.find((s) => s.id === where.id) ?? null),

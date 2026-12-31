@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+	classifyEpisodeSet,
 	discoverStageArtifacts,
 	type CanvasData,
 	type CanvasNode,
@@ -163,5 +164,52 @@ describe('P3-M3 画布发现器（discoverStageArtifacts）', () => {
 		}
 		// 「发现不到」是另一个态（不得冒充「不需发现」）。
 		expect(discoverStageArtifacts(canvasOf([]), 'S3').outcome).toBe('not_found')
+	})
+})
+
+/**
+ * `classifyEpisodeSet` 单测（规格 `2027-01-01-per-episode-script-pipeline-design.md` D2 / AC-2）。
+ * 变异自检：删「重复判定」⇒ duplicate 用例必红；删「缺口判定」⇒ gap 用例必红；
+ * 把「超出期望」挪到缺口之后 ⇒ `EP05 当 N=2` 用例必红（会退化成 gap）。
+ */
+describe('classifyEpisodeSet（集号集合唯一口径）', () => {
+	const eps = (...list: number[]) => list.map((episode) => ({ episode }))
+
+	it('无集号项 ⇒ empty（非 S3/S4 产物 / 空画布）', () => {
+		expect(classifyEpisodeSet([], 3)).toEqual({ kind: 'empty' })
+		expect(classifyEpisodeSet([{ episode: undefined }, {}], 3)).toEqual({ kind: 'empty' })
+	})
+
+	it('全齐且连续 ⇒ complete（乱序输入也成立，输出升序）', () => {
+		expect(classifyEpisodeSet(eps(2, 1, 3), 3)).toEqual({ kind: 'complete', present: [1, 2, 3] })
+	})
+
+	it('连续前缀不足 ⇒ partial + missing（逐集进行中，不是失败）', () => {
+		expect(classifyEpisodeSet(eps(1), 3)).toEqual({ kind: 'partial', present: [1], missing: [2, 3] })
+		expect(classifyEpisodeSet(eps(1, 2), 3)).toEqual({ kind: 'partial', present: [1, 2], missing: [3] })
+	})
+
+	it('同集号重复 ⇒ invalid:episode_duplicate（重号不可骗过）', () => {
+		expect(classifyEpisodeSet(eps(1, 1), 2)).toEqual({ kind: 'invalid', reason: 'episode_duplicate' })
+		expect(classifyEpisodeSet(eps(1, 2, 2), 3)).toEqual({ kind: 'invalid', reason: 'episode_duplicate' })
+	})
+
+	it('缺口 / 不从 1 起 ⇒ invalid:episode_sequence_gap（漏集不可骗过）', () => {
+		expect(classifyEpisodeSet(eps(1, 3), 3)).toEqual({ kind: 'invalid', reason: 'episode_sequence_gap' })
+		expect(classifyEpisodeSet(eps(2, 3), 3)).toEqual({ kind: 'invalid', reason: 'episode_sequence_gap' })
+	})
+
+	it('AC-2：EP05 当 N=2 ⇒ invalid:episode_exceeds_expected（先于缺口判定）', () => {
+		expect(classifyEpisodeSet(eps(5), 2)).toEqual({ kind: 'invalid', reason: 'episode_exceeds_expected' })
+		expect(classifyEpisodeSet(eps(1, 5), 2)).toEqual({ kind: 'invalid', reason: 'episode_exceeds_expected' })
+	})
+
+	it('N 未知（expected ≤ 1）⇒ 非空连续前缀即 complete（旧整段行为不假红）', () => {
+		expect(classifyEpisodeSet(eps(1), 1)).toEqual({ kind: 'complete', present: [1] })
+		expect(classifyEpisodeSet(eps(1), 0)).toEqual({ kind: 'complete', present: [1] })
+		expect(classifyEpisodeSet(eps(1, 2), 0)).toEqual({ kind: 'complete', present: [1, 2] })
+		// N 未知时仍拒绝重号 / 缺口（结构非法与「未知 N」是两回事）
+		expect(classifyEpisodeSet(eps(1, 1), 0)).toEqual({ kind: 'invalid', reason: 'episode_duplicate' })
+		expect(classifyEpisodeSet(eps(1, 3), 0)).toEqual({ kind: 'invalid', reason: 'episode_sequence_gap' })
 	})
 })

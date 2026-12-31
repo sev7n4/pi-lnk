@@ -18,6 +18,7 @@ import { useCapabilities } from '@/composables/useCapabilities'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { useTimelineAxis } from '@/components/timeline/useTimelineAxis'
 import TimelineRuler from '@/components/timeline/TimelineRuler.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import TimelinePlayhead from '@/components/timeline/TimelinePlayhead.vue'
 import TimelineClip from '@/components/timeline/TimelineClip.vue'
 import TimelineAudioLane from '@/components/timeline/TimelineAudioLane.vue'
@@ -698,18 +699,18 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
         >
           <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4M9 12h6M12 9v6" /></svg>
         </button>
-        <input
-          class="vt-preview__seek"
-          data-vt-preview-seek
-          type="range"
-          min="0"
-          :max="Math.max(1, totalSec)"
-          step="0.04"
-          :value="playheadSec"
-          :disabled="badData"
-          title="拖动定位播放头"
-          @input="seek(Number(($event.target as HTMLInputElement).value))"
-        />
+        <div class="vt-preview__seek">
+          <AppSlider
+            data-vt-preview-seek
+            :model-value="playheadSec"
+            :min="0"
+            :max="Math.max(1, totalSec)"
+            :step="0.04"
+            :disabled="badData"
+            title="拖动定位播放头"
+            @update:model-value="seek"
+          />
+        </div>
         <button
           type="button"
           class="vt-icon nodrag"
@@ -1025,8 +1026,6 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
 .vt-preview__seek {
   flex: 1;
   min-width: 24px;
-  accent-color: var(--lnk-accent-text);
-  cursor: pointer;
 }
 .vt-timecode {
   width: 74px;

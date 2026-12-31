@@ -68,6 +68,8 @@ interface FakeState {
 	chain: FakeChain
 	stages: FakeStage[]
 	gate: { status: string; questionsJson: string | null; answerJson: string | null } | null
+	/** 多门场景（AC-6：C2 首集样片门叠在 script_freeze 门之后）——按 createdAt 倒序。 */
+	gates?: Array<{ status: string; questionsJson: string | null; answerJson: string | null }>
 	story: { id?: string; sessionId?: string | null; contentHash: string | null; lockedVersion: number | null } | null
 	canvas: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] }
 	stagedActions: string | null
@@ -183,6 +185,7 @@ function makeFakePrisma(s: FakeState) {
 		},
 		pendingInterruption: {
 			findFirst: vi.fn(async () => s.gate ? { ...s.gate } : null),
+			findMany: vi.fn(async () => (s.gates ?? (s.gate ? [s.gate] : [])).map((g) => ({ ...g }))),
 		},
 		story: {
 			findFirst: vi.fn(async () => s.story ? { ...s.story } : null),
@@ -289,7 +292,10 @@ function makeRoutedPrisma(states: FakeState[]) {
 			findUnique: (args: { where: { id: string } }) => pick(args.where.id).session.findUnique(args),
 			update: (args: { where: { id: string }; data: { canvasData?: string } }) => pick(args.where.id).session.update(args),
 		},
-		pendingInterruption: { findFirst: (args: { where: { threadId: string } }) => pick(args.where.threadId).pendingInterruption.findFirst(args) },
+		pendingInterruption: {
+			findFirst: (args: { where: { threadId: string } }) => pick(args.where.threadId).pendingInterruption.findFirst(args),
+			findMany: (args: { where: { threadId: string } }) => pick(args.where.threadId).pendingInterruption.findMany(args),
+		},
 		story: { findFirst: (args: { where: { sessionId: string } }) => pick(args.where.sessionId).story.findFirst(args) },
 	}
 	return { ...tx, $transaction: async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx) }
@@ -315,13 +321,14 @@ describe('CreationChainService (S1-S4)', () => {
 					autoRerunCount: 0,
 				}))),
 			},
-			pendingInterruption: { findFirst: vi.fn().mockResolvedValue(null) },
+			pendingInterruption: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
 			story: { findFirst: vi.fn().mockResolvedValue({ contentHash: null }) },
 		}
 		const svc = new CreationChainService(prisma as never)
 		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
 		expect(facts.pendingScriptFreezeApproved).toBe(false)
-		expect(decideChainStep(plan, facts, chainPlanDigest(plan))).toMatchObject({ kind: 'handoff', stageId: 'S4' })
+		// 2027-01-01（规格 D4）：shared 不再对 S4 前置 handoff（改「完成闸」，由服务发现路径判）
+		expect(decideChainStep(plan, facts, chainPlanDigest(plan))).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
 		expect(prisma.story.findFirst).toHaveBeenCalled()
 	})
 
@@ -465,6 +472,42 @@ describe('CreationChainService (S1-S4)', () => {
 			expect(decision).toEqual({ kind: 'noop' })
 			expect(s.sessionUpdates).toBe(0)
 		}
+	})
+
+	it('AC-6（2027-01-01）：C2 首集样片门答在 script_freeze 之后 ⇒ 冻结批准事实不回翻（按 intent 查）', async () => {
+		// 旧读法是「最近一条已答门」⇒ C2 被答后 pendingScriptFreezeApproved 翻假，
+		// confirmHardStage('S4') 会抛 script_freeze_approval_required（F-4）。
+		const freezeGate = {
+			status: 'answered',
+			questionsJson: JSON.stringify([{ id: 'plan_confirm', intent: 'script_freeze' }]),
+			answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+		}
+		const c2Gate = {
+			status: 'answered',
+			questionsJson: JSON.stringify([{ id: 'c2_continue', question: '第 1 集就按这个风格和节奏往下写吗？', options: [] }]),
+			answerJson: JSON.stringify({ c2_continue: ['继续写'] }),
+		}
+		const s = makeState({ stageStatus: doneThrough('S4') })
+		s.gate = c2Gate
+		s.gates = [c2Gate, freezeGate]
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
+		expect(facts.pendingScriptFreezeApproved).toBe(true)
+		await expect(svc.confirmHardStage('chain-1', plan, 'S4')).resolves.toBeUndefined()
+	})
+
+	it('AC-6 反向：最近一条 script_freeze 门带 note（refine）⇒ 不算批准（用户后来改了主意）', async () => {
+		const s = makeState({ stageStatus: doneThrough('S4') })
+		s.gate = {
+			status: 'answered',
+			questionsJson: JSON.stringify([{ id: 'plan_confirm', intent: 'script_freeze' }]),
+			answerJson: JSON.stringify({ plan_confirm: ['execute'], __note: '把结局改掉' }),
+		}
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const facts = await svc.readFacts('chain-1', plan, chainPlanDigest(plan))
+		expect(facts.pendingScriptFreezeApproved).toBe(false)
 	})
 
 	it('tick：planDigest 漂移 ⇒ repair S1 / plan_digest_mismatch（AC-10）', async () => {

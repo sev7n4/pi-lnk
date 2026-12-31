@@ -5,6 +5,7 @@ import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { persistMediaUrl } from '@/composables/useMediaUpload'
 import { loadCropSourceImage, renderCropBlob } from './cropExport'
 import DockCreditBadge from '@/components/canvas/dock-studio/shared/DockCreditBadge.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import {
   CROP_FINE_MAX,
   CROP_FINE_MIN,
@@ -197,16 +198,17 @@ const canApply = computed(() => !!editor.currentRefineSessionResult && !busy.val
       </div>
       <div class="crop-panel__fine">
         <span>微调</span>
-        <input
-          type="range"
-          data-testid="crop-fine-slider"
-          :min="CROP_FINE_MIN"
-          :max="CROP_FINE_MAX"
-          :step="1"
-          :value="editor.refineCropFine"
-          :disabled="busy"
-          @change="onFineChange"
-        >
+        <div class="crop-panel__fine-slider">
+          <AppSlider
+            data-testid="crop-fine-slider"
+            :model-value="editor.refineCropFine"
+            :min="CROP_FINE_MIN"
+            :max="CROP_FINE_MAX"
+            :step="1"
+            :disabled="busy"
+            @change="onFineChange"
+          />
+        </div>
         <b data-testid="crop-rotation-readout">{{ rotationLabel }}</b>
       </div>
       <p class="crop-panel__hint">旋转会自动收拢裁剪框到图像内；拖画布上的框可微调构图。</p>
@@ -276,7 +278,7 @@ const canApply = computed(() => !!editor.currentRefineSessionResult && !busy.val
 .crop-panel__chip:disabled { opacity: .5; cursor: not-allowed; }
 
 .crop-panel__fine { display: flex; align-items: center; gap: 8px; color: var(--neo-text-muted); font-size: 11px; }
-.crop-panel__fine input[type='range'] { min-width: 0; flex: 1; }
+.crop-panel__fine-slider { min-width: 0; flex: 1; }
 .crop-panel__fine b { min-width: 38px; color: var(--neo-text-primary); font-size: 11.5px; text-align: right; }
 
 .crop-panel__hint { margin: 0; color: var(--neo-text-muted); font-size: 10.5px; line-height: 1.5; }
