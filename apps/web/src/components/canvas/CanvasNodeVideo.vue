@@ -426,7 +426,7 @@ function openMediaInspector(e?: Event) {
   top: 4px;
   left: 4px;
   z-index: 2;
-  border-radius: 4px;
+  border-radius: var(--lnk-radius-sm);
   padding: 1px 5px;
   font-size: 9px;
   font-weight: 600;
@@ -443,7 +443,7 @@ function openMediaInspector(e?: Event) {
 
 .neo-video-seed-subtitle-btn {
   border: 1px solid var(--neo-border);
-  border-radius: 6px;
+  border-radius: var(--lnk-radius-sm);
   padding: 2px 6px;
   font-size: 10px;
   background: transparent;

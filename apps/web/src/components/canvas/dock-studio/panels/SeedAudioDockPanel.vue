@@ -905,7 +905,7 @@ async function onStartTransform() {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--lnk-radius-md);
   padding: 6px 10px;
   font-size: 11px;
   font-weight: 600;

@@ -376,7 +376,7 @@ function openMediaInspector(e?: Event) {
 .neo-audio-seed-receipt__locate {
   flex-shrink: 0;
   border: 1px solid var(--neo-border);
-  border-radius: 6px;
+  border-radius: var(--lnk-radius-sm);
   padding: 2px 6px;
   font-size: 10px;
   background: transparent;
