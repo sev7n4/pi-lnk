@@ -54,6 +54,8 @@ function readCredentialEnvValue(envName: string, vars: Required<PlatformCredenti
       return vars.zhipuApiKey
     case 'OMNIVOICE_API_KEY':
       return vars.omnivoiceApiKey
+    case 'ARK_API_KEY':
+      return vars.arkApiKey
     default:
       return ''
   }
@@ -86,6 +88,11 @@ function baseUrlForUpstream(
       // 缺省）。缺 env ⇒ 空串 ⇒ 下游 createVoiceStudioAudioProvider 显式报错
       // 「本地引擎地址未配置」（不静默错路由到别的上游）。
       return process.env.OMNIVOICE_BASE_URL?.trim() || ''
+    case 'ark':
+      // 火山方舟（2026-12-31）：Seed-Audio 1.5 当前 BYOK-only（平台渠道关闭）——
+      // 该分支只在平台渠道日后开闸时被消费；静态缺省 DEFAULT_ARK_BASE_URL 由
+      // readPlatformCredentialEnv 提供（env ARK_BASE_URL 覆盖）。
+      return vars.arkBaseUrl || ''
   }
 }
 

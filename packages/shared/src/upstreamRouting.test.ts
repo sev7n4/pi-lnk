@@ -52,10 +52,10 @@ const ALIAS_KEYS = [
 ]
 
 describe('A1 对拍有效性断言（先证明 fixture 非空集、覆盖 5 上游）', () => {
-  it('fixture 规模：目录 29 条 + 幽灵 3 条 = 32；别名补充 6 条', () => {
-    expect(CATALOG_KEYS).toHaveLength(29)
+  it('fixture 规模：目录 30 条 + 幽灵 3 条 = 33；别名补充 6 条', () => {
+    expect(CATALOG_KEYS).toHaveLength(30)
     expect(GHOST_KEYS).toHaveLength(3)
-    expect(FIXTURE_KEYS).toHaveLength(32)
+    expect(FIXTURE_KEYS).toHaveLength(33)
     expect(ALIAS_KEYS).toHaveLength(6)
   })
 
@@ -68,19 +68,19 @@ describe('A1 对拍有效性断言（先证明 fixture 非空集、覆盖 5 上�
     }
   })
 
-  it('对拍前先证明 legacy 副本在 fixture 上命中全部 6 个上游（非空集/非全默认假绿）', () => {
+  it('对拍前先证明 legacy 副本在 fixture 上命中全部 7 个上游（非空集/非全默认假绿）', () => {
     const legacyHits = new Set<string>()
     for (const key of [...FIXTURE_KEYS, ...ALIAS_KEYS]) {
       for (const cap of CAPABILITIES) {
         legacyHits.add(legacyResolveUpstream(key, cap))
       }
     }
-    expect([...legacyHits].sort()).toEqual(['agnes_hub', 'apimart', 'fal', 'minimax', 'stepfun', 'voicestudio'])
+    expect([...legacyHits].sort()).toEqual(['agnes_hub', 'apimart', 'ark', 'fal', 'minimax', 'stepfun', 'voicestudio'])
   })
 })
 
-describe('A1 硬门禁：29 条 × 4 capability × legacy/新表逐条一致', () => {
-  it('全量对比无分歧（152 组对比，逐条真实值比对）', () => {
+describe('A1 硬门禁：30 条 × 4 capability × legacy/新表逐条一致', () => {
+  it('全量对比无分歧（156 组对比，逐条真实值比对）', () => {
     const keys = [...FIXTURE_KEYS, ...ALIAS_KEYS]
     const mismatches: string[] = []
     let comparisons = 0
@@ -94,8 +94,8 @@ describe('A1 硬门禁：29 条 × 4 capability × legacy/新表逐条一致', (
         }
       }
     }
-    // 有效性：152 = (32 + 6) × 4，逐条真实值比对非抽样
-    expect(comparisons).toBe(152)
+    // 有效性：156 = (33 + 6) × 4，逐条真实值比对非抽样
+    expect(comparisons).toBe(156)
     expect(mismatches, mismatches.join('\n')).toEqual([])
   })
 
@@ -380,6 +380,7 @@ describe('注册表 env 名与 readPlatformCredentialEnv 跨模块对齐（防�
       { envName: UPSTREAM_REGISTRY.minimax.apiKeyEnvName, field: 'minimaxApiKey' },
       { envName: UPSTREAM_REGISTRY.fal.apiKeyEnvName, field: 'falApiKey' },
       { envName: UPSTREAM_REGISTRY.voicestudio.apiKeyEnvName, field: 'omnivoiceApiKey' },
+      { envName: UPSTREAM_REGISTRY.ark.apiKeyEnvName, field: 'arkApiKey' },
     ]
     for (const { envName, field } of cases) {
       const saved = process.env[envName]
@@ -408,13 +409,15 @@ describe('注册表 env 名与 readPlatformCredentialEnv 跨模块对齐（防�
 describe('model-ops Task3 探活盲区声明（probeMode）', () => {
   it('zhipu / voicestudio 显式 probeMode=none；其余上游缺省按 models（有效性断言：注册表非空 + 上游 id 全打印）', () => {
     const ids = Object.keys(UPSTREAM_REGISTRY)
-    // 有效性断言：注册表非空集且覆盖已知 7 上游（防空对象假绿）
-    expect(ids.length).toBe(7)
+    // 有效性断言：注册表非空集且覆盖已知 8 上游（防空对象假绿）
+    expect(ids.length).toBe(8)
     console.log('[probeMode] registry ids =', ids.join(', '))
     expect(UPSTREAM_REGISTRY.zhipu?.probeMode).toBe('none')
     expect(UPSTREAM_REGISTRY.voicestudio?.probeMode).toBe('none')
+    // 2026-12-31：火山方舟（Seed-Audio 1.5 BYOK-only）Content Generation 无 /models 清单
+    expect(UPSTREAM_REGISTRY.ark?.probeMode).toBe('none')
     for (const id of ids) {
-      if (id === 'zhipu' || id === 'voicestudio') continue
+      if (id === 'zhipu' || id === 'voicestudio' || id === 'ark') continue
       const entry = UPSTREAM_REGISTRY[id as keyof typeof UPSTREAM_REGISTRY]
       expect(entry.probeMode ?? 'models', id).toBe('models')
     }
@@ -422,6 +425,8 @@ describe('model-ops Task3 探活盲区声明（probeMode）', () => {
 
   it('upstreamProbeMode 辅助函数：zhipu → none，其余 → models；非法 id 走注册表键型约束（编译期），运行时缺省 models', () => {
     expect(upstreamProbeMode('zhipu')).toBe('none')
+    expect(upstreamProbeMode('voicestudio')).toBe('none')
+    expect(upstreamProbeMode('ark')).toBe('none')
     expect(upstreamProbeMode('agnes_hub')).toBe('models')
     expect(upstreamProbeMode('apimart')).toBe('models')
     expect(upstreamProbeMode('fal')).toBe('models')

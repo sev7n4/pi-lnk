@@ -14,7 +14,7 @@
  *  对账侧仅作类型穷举成员（toReconciliationUpstreamId 显式映射），**不进 PROBE_UPSTREAMS**
  *  —— 自托管实例可用性由生成期 /health 探活负责（VoiceStudioTTSProvider），/v1/models
  *  对账与 ghost 判定均不适用（probeMode='none' 同款语义）。 */
-export type UpstreamId = 'agnes' | 'apimart' | 'fal' | 'minimax' | 'stepfun' | 'zhipu' | 'voicestudio'
+export type UpstreamId = 'agnes' | 'apimart' | 'fal' | 'minimax' | 'stepfun' | 'zhipu' | 'voicestudio' | 'ark'
 
 /**
  * 未命中任何路由规则的目录条目兜底归到这里 —— 与 platformCredentials 的

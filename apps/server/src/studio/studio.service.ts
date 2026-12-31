@@ -32,11 +32,20 @@ import {
   imageRefDescriptorsFromRefs,
   isAgnesBaseUrl,
   mergeRefsToPrompt,
+  SeedAudioProvider,
   StepFunDesignProvider,
   StepFunMusicProvider,
+  SEED_AUDIO_GENERATION_TASKS,
+  SEED_AUDIO_TRANSFORM_TASKS,
   stripRefImagePromptTags,
+  transloadSeedAudioArtifacts,
   supportsVisionTextModel,
   type MergeTextSource,
+  type SeedAudioArtifactSink,
+  type SeedAudioDubbingConfig,
+  type SeedAudioIncludeItem,
+  type SeedAudioOutputFormat,
+  type SeedAudioRequest,
   type StepFunMusicInput,
 } from '@lnkpi/agent'
 import {
@@ -61,6 +70,7 @@ import {
   translateUpstreamFailure,
   type ErrorCode,
   type AudioKind,
+  type AudioTaskType,
   type GenerationRefPayload,
   type GenerationDiagnostic,
   type ImageRefWire,
@@ -137,10 +147,14 @@ import { UploadService } from '../upload/upload.service'
 import sharp from 'sharp'
 import { hasCompositionPBlock, videoGateRejection } from './video-generation-request.util'
 import {
-  assertStepFunAudioModel,
+  assertAudioModelSupportsKind,
   assertAudioKindMatchesModel,
+  assertSeedAudioTaskDeclared,
   audioFailureMessage,
+  isArkAudioModel,
   resolvePlatformAudioFallback,
+  seedAudioFailureMessage,
+  SEED_AUDIO_PLATFORM_CLOSED_MESSAGE,
 } from './audio-kind'
 
 // Grace window before returning the async `generating` record: fast image
@@ -524,6 +538,48 @@ function classifyVisionCatch(err: unknown): { errorClass: string; reason: string
     return { errorClass: 'VISION_FETCH_FAILED', reason: '参考图读取失败，请重新上传' }
   }
   return { errorClass: 'VISION_UPSTREAM', reason: '识图失败' }
+}
+
+
+/** Seed-Audio 1.5 生成类任务的请求构造（模块级纯函数，P0 与测试共用）。 */
+function buildSeedAudioGenerationRequest(input: {
+  taskType: AudioTaskType
+  prompt: string
+  refs?: StudioRefInput[]
+  voice?: string
+  include?: string[]
+  watermark?: boolean
+  outputFormat?: string
+  sampleRate?: number
+  speechRate?: number
+  loudnessRate?: number
+  pitchRate?: number
+}): SeedAudioRequest {
+  const refs = input.refs ?? []
+  const audioUrls = refs
+    .filter((r) => r.mediaType === 'audio' && typeof r.url === 'string' && r.url.trim())
+    .map((r) => r.url!.trim())
+  // voice 仅接受显式 `speaker://` / `file://` 形式（方舟音色引用），普通字符串按 speaker id 归一
+  const voice = typeof input.voice === 'string' ? input.voice.trim() : ''
+  if (voice) audioUrls.push(/^(speaker|file):\/\//.test(voice) ? voice : `speaker://${voice}`)
+  const imageUrl = refs.find((r) => r.mediaType === 'image' && r.url?.trim())?.url?.trim()
+  const videoUrl = refs.find((r) => r.mediaType === 'video' && r.url?.trim())?.url?.trim()
+  const audioConfig: NonNullable<SeedAudioRequest['audioConfig']> = {}
+  if (input.sampleRate !== undefined) audioConfig.sampleRate = input.sampleRate
+  if (input.speechRate !== undefined) audioConfig.speechRate = input.speechRate
+  if (input.loudnessRate !== undefined) audioConfig.loudnessRate = input.loudnessRate
+  if (input.pitchRate !== undefined) audioConfig.pitchRate = input.pitchRate
+  return {
+    taskType: input.taskType,
+    prompt: input.prompt,
+    ...(audioUrls.length ? { audioUrls } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(videoUrl ? { videoUrl } : {}),
+    ...(input.include?.length ? { include: input.include as SeedAudioIncludeItem[] } : {}),
+    ...(input.watermark !== undefined ? { watermark: input.watermark } : {}),
+    outputFormat: (input.outputFormat ?? 'mp3') as SeedAudioOutputFormat,
+    ...(Object.keys(audioConfig).length ? { audioConfig } : {}),
+  }
 }
 
 @Injectable()
@@ -2381,6 +2437,19 @@ export class StudioService {
       caption?: string
       lyrics?: string
       instrumental?: boolean
+      /**
+       * Seed-Audio 1.5（方舟）显式任务类：`text_to_audio` | `reference_audio` |
+       * `reference_image` | `reference_video`。**必填**（该模型四类任务互斥、无默认值），
+       * 由 `assertSeedAudioTaskDeclared` 按目录 `audioTasks` 校验；分轨/翻配不在此入口。
+       */
+      taskType?: string
+      include?: string[]
+      watermark?: boolean
+      outputFormat?: string
+      sampleRate?: number
+      speechRate?: number
+      loudnessRate?: number
+      pitchRate?: number
     } = {},
     refs?: StudioRefInput[],
     mentionedKeys?: string[],
@@ -2448,14 +2517,77 @@ export class StudioService {
       resolved.source === 'user' ? options.model ?? built.meta.modelKey : built.meta.modelKey
 
     try {
-      assertStepFunAudioModel(kind, resolved.modelName)
+      assertAudioModelSupportsKind(kind, resolved.modelName)
       // R12：调用方声明的 kind 与模型分类必须一致。不一致时**显式拒绝** ——
-      // 上面那行守卫只管「design/music 必须是阶跃模型」，管不了「声明 music 却拿着
-      // TTS 模型」这种错配（那会让 voice 分支静默产出 TTS 并标 completed）。
+      // 上面那行守卫只管「design/music 必须是目录声明为该分类的模型」，管不了
+      // 「声明 music 却拿着 TTS 模型」这种错配（那会让 voice 分支静默产出 TTS 并标 completed）。
       // 放在 try 内首两条 ⇒ 异常走既有 catch 的退款 + failed 记录链路，不吞积分。
       assertAudioKindMatchesModel(options.kind, resolved.modelName)
       if (resolved.source === 'user' && !resolved.credentials.apiKey) {
         throw new Error('missing api key')
+      }
+      // ── Seed-Audio 1.5（火山方舟 ark-http）────────────────────────────────
+      // P0：T2A / 参考音频 / 参考图片 / 参考视频（复用 run_audio_generation）。
+      // 与 design/music 的差异：
+      //  - **BYOK 优先**：平台渠道暂未开放（定价档位待定）⇒ 显式拒绝，不静默换道；
+      //  - **显式任务声明**：task_type 必填并按目录 audioTasks 校验（禁推断/禁默认）；
+      //  - **同步上游最长 10 分钟级**：记录先行 + detached 收敛（同 music 形态），
+      //    绝不在请求线程同步持住；
+      //  - **产物 24h 过期**：完成时立即转存自有存储（`transloadSeedAudioArtifacts`）。
+      if (isArkAudioModel(resolved.modelName)) {
+        if (resolved.source !== 'user') {
+          throw new BadRequestException(SEED_AUDIO_PLATFORM_CLOSED_MESSAGE)
+        }
+        const apiKey = resolved.credentials.apiKey
+        if (!apiKey) throw new Error('missing api key')
+        const taskType = assertSeedAudioTaskDeclared(
+          resolved.modelName,
+          options.taskType,
+          SEED_AUDIO_GENERATION_TASKS,
+        )
+        const seedRequest = buildSeedAudioGenerationRequest({
+          taskType,
+          prompt: mergedText,
+          refs,
+          voice: options.voice,
+          include: options.include,
+          watermark: options.watermark,
+          outputFormat: options.outputFormat,
+          sampleRate: options.sampleRate,
+          speechRate: options.speechRate,
+          loudnessRate: options.loudnessRate,
+          pitchRate: options.pitchRate,
+        })
+        const seedMeta = applyChargeMeta(
+          {
+            ...built.meta,
+            skippedMerge,
+            audioKind: kind,
+            channelId: resolved.channelId,
+            seedAudio: { taskType, model: resolved.modelName },
+          },
+          cost,
+        )
+        const seedRecord = await this.prisma.generationRecord.create({
+          data: {
+            userId,
+            type: 'audio',
+            prompt: mergedText,
+            model: storeModel,
+            status: 'generating',
+            metadata: JSON.stringify(seedMeta),
+            ...withCanvasScope(scope),
+          },
+        })
+        this.completeSeedAudio(
+          seedRecord.id,
+          userId,
+          cost,
+          chargeReason,
+          seedRequest,
+          resolved,
+        ).catch(console.error)
+        return { ...seedRecord, generationStartedAt: new Date().toISOString() }
       }
       if (kind === 'design') {
         // 综合音频走非 OpenAI 兼容的同步端点，返回裸字节（不是 data URL）。
@@ -2751,7 +2883,11 @@ export class StudioService {
             'platform_failed',
           ),
           err,
-          { userMessage: audioFailureMessage(kind, err, resolved.channelId) },
+          {
+            userMessage: isArkAudioModel(resolved.modelName)
+              ? seedAudioFailureMessage(err, resolved.channelId)
+              : audioFailureMessage(kind, err, resolved.channelId),
+          },
         )
         const failed = await this.prisma.generationRecord.create({
           data: {
@@ -3487,6 +3623,264 @@ export class StudioService {
           metadata: JSON.stringify(failedMeta),
         },
       })
+    }
+  }
+  /**
+   * Seed-Audio 1.5 生成类任务的终态收敛（记录先行 + detached，对齐 completeMusic 形态）。
+   *
+   * 流程：调方舟（`SeedAudioProvider`，单次 6 分钟生成 / 分轨任务同源）→ **立即转存
+   * 全部 24h 过期产物**（`transloadSeedAudioArtifacts`）→ 回写记录终态 → 同步画布节点。
+   * 失败：全额退款 + failed + 可判读文案（`seedAudioFailureMessage`），**不进
+   * fallback_pending**（平台渠道未开放，回退会错路由到别的 TTS）。
+   */
+  private async completeSeedAudio(
+    id: string,
+    userId: string,
+    cost: number,
+    chargeReason: string,
+    request: SeedAudioRequest,
+    resolved: ResolvedGenerationProvider,
+  ): Promise<void> {
+    try {
+      const apiKey = resolved.credentials.apiKey
+      if (!apiKey) throw new Error('missing api key')
+      const provider = new SeedAudioProvider(apiKey, resolved.credentials.baseUrl || undefined)
+      const raw = await provider.generate({ ...request, model: resolved.modelName })
+      const sink: SeedAudioArtifactSink = {
+        save: async ({ buffer, fileName, mimeType }) => {
+          const saved = await this.upload.saveUserFile(userId, buffer, fileName, mimeType)
+          return { url: saved.url }
+        },
+      }
+      const stored = await transloadSeedAudioArtifacts(raw, sink)
+      const existing = await this.prisma.generationRecord.findFirst({ where: { id } })
+      if (!existing || existing.status !== 'generating') return
+      const meta = parseMeta(existing.metadata)
+      if (isCancelledMeta(meta) || alreadyRefunded(meta)) return
+      const artifactMeta = {
+        taskType: request.taskType,
+        requestId: stored.requestId,
+        tracks: stored.audios.map((a, i) => ({
+          index: i + 1,
+          url: a.url,
+          ...(a.type ? { type: a.type } : {}),
+          ...(a.description ? { description: a.description } : {}),
+        })),
+        subtitles: stored.subtitles,
+        subtitlesSource: stored.subtitlesSource,
+        ...(stored.videoUrl ? { videoUrl: stored.videoUrl } : {}),
+        usage: stored.usage,
+      }
+      const updated = await this.prisma.generationRecord.updateMany({
+        where: { id, status: 'generating' },
+        data: {
+          url: stored.audios[0]?.url ?? null,
+          status: 'completed',
+          metadata: JSON.stringify({ ...meta, seedAudio: artifactMeta }),
+        },
+      })
+      if (updated.count === 0) return
+      await this.syncAgentNodeStatus(existing, {
+        status: 'completed',
+        ...(stored.audios[0]?.url ? { url: stored.audios[0].url } : {}),
+      })
+    } catch (err) {
+      console.error('Seed-Audio generation failed:', err)
+      const existing = await this.prisma.generationRecord.findFirst({ where: { id } })
+      if (!existing || existing.status !== 'generating') return
+      const meta = parseMeta(existing.metadata)
+      if (isCancelledMeta(meta) || alreadyRefunded(meta)) return
+      await this.points.refund(
+        userId,
+        cost,
+        `${chargeReason}-失败退款`,
+        refundMeta('audio', 'failed_refund', {
+          model: resolved.modelName,
+          generationId: id,
+        }),
+      )
+      const failedMeta = applyFailureDiagnosticMeta(
+        applyRefundMeta(meta, cost, 'platform_failed'),
+        err,
+        { userMessage: seedAudioFailureMessage(err, resolved.channelId) },
+      )
+      await this.prisma.generationRecord.update({
+        where: { id },
+        data: {
+          status: 'failed',
+          url: null,
+          metadata: JSON.stringify(failedMeta),
+        },
+      })
+      await this.syncAgentNodeStatus(existing, { status: 'failed' })
+    }
+  }
+
+  /**
+   * Seed-Audio 1.5 **资产变换类任务**（分轨 `separate_audio` / 视频翻配 `dubbing_video`）。
+   *
+   * 与 `generateAudio` 的区别：输入是**已有资产的 URL**（画布节点上的音频/视频），
+   * 产物是**多件**（多轨音频 / 双语字幕 / 成品视频）。调用方（agent 工具管线，已
+   * detached）await 本方法拿全部产物，再落「派生新节点」；本方法自身负责
+   * 扣费/记录/转存/失败退款。
+   *
+   * ⚠️ 平台渠道未开放（定价待定）⇒ 仅 BYOK，`resolved.source !== 'user'` 显式拒绝。
+   * ⚠️ `task_type` 显式声明并由目录 `audioTasks` 校验（禁推断、禁默认）。
+   */
+  async generateSeedAudioTransform(input: {
+    userId: string
+    taskType: 'separate_audio' | 'dubbing_video'
+    model?: string
+    prompt?: string
+    sourceUrl: string
+    dubbingConfig?: SeedAudioDubbingConfig
+    include?: string[]
+    outputFormat?: string
+    sampleRate?: number
+    scope?: CanvasGenerationScope
+  }): Promise<{
+    recordId: string
+    tracks: Array<{ index: number; url: string; type?: string; description?: string }>
+    subtitles: Array<{ format?: string; url: string }>
+    subtitlesSource: Array<{ format?: string; url: string }>
+    videoUrl?: string
+    usage: { durationMs: number; finalDurationMs?: number }
+  }> {
+    const resolved = await this.resolver.resolveForGeneration(input.userId, input.model, 'audio')
+    if (!isArkAudioModel(resolved.modelName)) {
+      throw new BadRequestException(
+        `分轨/翻配仅支持已声明能力的 Seed-Audio 1.5 模型，当前模型为 ${resolved.modelName || '(空)'}`,
+      )
+    }
+    if (resolved.source !== 'user') {
+      throw new BadRequestException(SEED_AUDIO_PLATFORM_CLOSED_MESSAGE)
+    }
+    const taskType = assertSeedAudioTaskDeclared(
+      resolved.modelName,
+      input.taskType,
+      SEED_AUDIO_TRANSFORM_TASKS,
+    )
+    const kind: AudioKind = audioKindOf(
+      getModelEntryFromRows(currentCatalogEntries(), resolved.modelName) ?? { modality: 'audio' },
+    )
+    // ⚠️ 扣费前校验（防「先扣费后 400 ⇒ 白扣」）：源 URL 缺失必须在 quote/consume 之前拒绝。
+    const sourceUrl = input.sourceUrl.trim()
+    if (!sourceUrl) {
+      throw new BadRequestException('缺少源资产 URL：分轨/翻配必须基于已有音频/视频节点')
+    }
+    const quote = await this.pricing.quote(
+      { capability: 'audio', audioKind: kind, modelKey: resolved.modelName },
+      input.userId,
+    )
+    const cost = quote.credits
+    const chargeReason = '音频生成-分轨/翻配'
+    await this.points.consume(
+      input.userId,
+      cost,
+      chargeReason,
+      consumeMeta('audio', {
+        model: input.model ?? null,
+        generationId: null,
+        ruleVersion: quote.ruleVersion,
+        ...(quote.grayReleaseId ? { grayReleaseId: quote.grayReleaseId } : {}),
+      }),
+    )
+    const request: SeedAudioRequest = {
+      taskType,
+      ...(input.prompt ? { prompt: input.prompt } : {}),
+      ...(taskType === 'separate_audio' ? { audioUrls: [sourceUrl] } : { videoUrl: sourceUrl }),
+      ...(input.dubbingConfig ? { dubbingConfig: input.dubbingConfig } : {}),
+      ...(input.include?.length ? { include: input.include as SeedAudioIncludeItem[] } : {}),
+      outputFormat: (input.outputFormat ?? 'mp3') as SeedAudioOutputFormat,
+      ...(input.sampleRate !== undefined ? { audioConfig: { sampleRate: input.sampleRate } } : {}),
+    }
+    const baseMeta = applyChargeMeta(
+      {
+        audioKind: kind,
+        channelId: resolved.channelId,
+        seedAudio: { taskType, model: resolved.modelName, sourceUrl },
+      },
+      cost,
+    )
+    const record = await this.prisma.generationRecord.create({
+      data: {
+        userId: input.userId,
+        type: 'audio',
+        prompt: input.prompt ?? '',
+        model: resolved.modelName,
+        status: 'generating',
+        metadata: JSON.stringify(baseMeta),
+        ...withCanvasScope(input.scope),
+      },
+    })
+    try {
+      const apiKey = resolved.credentials.apiKey
+      if (!apiKey) throw new Error('missing api key')
+      const provider = new SeedAudioProvider(apiKey, resolved.credentials.baseUrl || undefined)
+      const raw = await provider.generate({ ...request, model: resolved.modelName })
+      const sink: SeedAudioArtifactSink = {
+        save: async ({ buffer, fileName, mimeType }) => {
+          const saved = await this.upload.saveUserFile(input.userId, buffer, fileName, mimeType)
+          return { url: saved.url }
+        },
+      }
+      const stored = await transloadSeedAudioArtifacts(raw, sink)
+      const tracks = stored.audios.map((a, i) => ({
+        index: i + 1,
+        url: a.url,
+        ...(a.type ? { type: a.type } : {}),
+        ...(a.description ? { description: a.description } : {}),
+      }))
+      const artifactMeta = {
+        taskType,
+        requestId: stored.requestId,
+        tracks,
+        subtitles: stored.subtitles,
+        subtitlesSource: stored.subtitlesSource,
+        ...(stored.videoUrl ? { videoUrl: stored.videoUrl } : {}),
+        usage: stored.usage,
+      }
+      await this.prisma.generationRecord.update({
+        where: { id: record.id },
+        data: {
+          url: tracks[0]?.url ?? null,
+          status: 'completed',
+          metadata: JSON.stringify({ ...baseMeta, seedAudio: artifactMeta }),
+        },
+      })
+      return {
+        recordId: record.id,
+        tracks,
+        subtitles: stored.subtitles,
+        subtitlesSource: stored.subtitlesSource,
+        ...(stored.videoUrl ? { videoUrl: stored.videoUrl } : {}),
+        usage: stored.usage,
+      }
+    } catch (err) {
+      if (!isCancelledException(err)) {
+        await this.points.refund(
+          input.userId,
+          cost,
+          `${chargeReason}-失败退款`,
+          refundMeta('audio', 'failed_refund', {
+            model: resolved.modelName,
+            generationId: record.id,
+          }),
+        )
+        const failedMeta = applyFailureDiagnosticMeta(
+          applyRefundMeta(baseMeta, cost, 'platform_failed'),
+          err,
+          { userMessage: seedAudioFailureMessage(err, resolved.channelId) },
+        )
+        await this.prisma.generationRecord
+          .update({
+            where: { id: record.id },
+            data: { status: 'failed', url: null, metadata: JSON.stringify(failedMeta) },
+          })
+          .catch(() => undefined)
+        throw new BadRequestException(String(failedMeta.userMessage ?? 'Seed-Audio 生成失败'))
+      }
+      throw err
     }
   }
 }

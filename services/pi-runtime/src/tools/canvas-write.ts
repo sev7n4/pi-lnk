@@ -621,6 +621,12 @@ export function createCanvasWriteTools(
 				caption: Type.Optional(Type.String({ description: "audio music: 风格描述" })),
 				lyrics: Type.Optional(Type.String({ description: "audio music: 歌词（可空）" })),
 			instrumental: Type.Optional(Type.Boolean({ description: "audio music: 纯音乐（无歌词）" })),
+			task_type: Type.Optional(
+				Type.String({
+					description:
+						"audio Seed-Audio 1.5 only (REQUIRED for that model): text_to_audio | reference_audio | reference_image | reference_video",
+				}),
+			),
 			delivery_plan: Type.Optional(
 				Type.Record(Type.String(), Type.Unknown(), {
 					description:
@@ -651,6 +657,7 @@ export function createCanvasWriteTools(
 				caption?: string;
 				lyrics?: string;
 				instrumental?: boolean;
+				task_type?: string;
 				delivery_plan?: Record<string, unknown>;
 			},
 				onUpdate,
@@ -676,6 +683,7 @@ export function createCanvasWriteTools(
 					"caption",
 					"lyrics",
 					"instrumental",
+					"task_type",
 				] as const) {
 					if (p[key] !== undefined) params[key] = p[key];
 				}

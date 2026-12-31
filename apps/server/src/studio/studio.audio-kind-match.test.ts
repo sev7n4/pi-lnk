@@ -317,9 +317,9 @@ describe('generateAudio 的 BYOK 失败：客户端校验类失败不进 fallbac
     // 这里让守卫真的抛，验证 catch 对「阶跃守卫抛出的 BadRequestException」的处理。
     const audioKind = await import('./audio-kind')
     const spy = vi
-      .spyOn(audioKind, 'assertStepFunAudioModel')
+      .spyOn(audioKind, 'assertAudioModelSupportsKind')
       .mockImplementation(() => {
-        throw new BadRequestException('综合音频分类仅支持阶跃（StepFun）模型，当前模型为 my-custom-model')
+        throw new BadRequestException('综合音频分类仅支持模型目录中声明为综合音频的模型，当前模型为 my-custom-model')
       })
     try {
       const svc = await byokService('my-custom-model')
@@ -345,9 +345,9 @@ describe('generateAudio 的 BYOK 失败：客户端校验类失败不进 fallbac
   it('(b 同型) BYOK + 非阶跃 music 模型 ⇒ 同样不进 fallback_pending', async () => {
     const audioKind = await import('./audio-kind')
     const spy = vi
-      .spyOn(audioKind, 'assertStepFunAudioModel')
+      .spyOn(audioKind, 'assertAudioModelSupportsKind')
       .mockImplementation(() => {
-        throw new BadRequestException('音乐分类仅支持阶跃（StepFun）模型，当前模型为 my-custom-model')
+        throw new BadRequestException('音乐分类仅支持模型目录中声明为音乐的模型，当前模型为 my-custom-model')
       })
     try {
       const svc = await byokService('my-custom-model')

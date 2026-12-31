@@ -5,6 +5,26 @@ export type StudioModality = 'text' | 'image' | 'video' | 'audio'
  * 缺省视作 `voice` ⇒ 存量节点与老路径行为逐字节不变。
  */
 export type AudioKind = 'voice' | 'design' | 'music'
+
+/**
+ * 音频模型**结构化显式声明的任务能力**（Seed-Audio 1.5 / 方舟 Content Generation 起）。
+ *
+ * 为什么必须显式声明而不是从模型名/分类推断：
+ * - 方舟四类任务互斥且**靠 `content[].role` 判别、无默认值**，混用即参数错；
+ * - 生产已有 8 条「kind 与模型不匹配」的静默错配教训（见 daily 2026-12-31）；
+ * - `audioKind`（voice/design/music）只是计费/UI 桶，**不表达**「能不能分轨/翻配」。
+ *
+ * 缺省（`audioTasks` 缺失）= 该模型仅有既有三分类默认能力面，**不**声明本表 ⇒ 新能力
+ * 必须显式登记，未登记即拒绝（不静默放行）。
+ */
+export type AudioTaskType =
+  | 'text_to_audio'
+  | 'reference_audio'
+  | 'reference_image'
+  | 'reference_video'
+  | 'separate_audio'
+  | 'dubbing_video'
+
 /**
  * - `native`：作为原生字段直传上游。
  * - `promptPrefix`：拼进**待朗读正文**前缀（仅限会把整段文本当内容朗读、且无情感参数的上游）。
@@ -33,9 +53,25 @@ export interface StudioModelEntry {
   // 此值只作装载校验与能力清单投影。
   // 2026-11-24：加 voicestudio-http（VoiceStudio 本地引擎，P1）——装载白名单
   // （apps/server model-catalog-store + admin controller）必须同步加，防重蹈 #348。
-  providerBinding: 'gateway-openai-compat' | 'fal-http' | 'minimax-http' | 'zhipu-http' | 'voicestudio-http'
+  providerBinding:
+    | 'gateway-openai-compat'
+    | 'fal-http'
+    | 'minimax-http'
+    | 'zhipu-http'
+    | 'voicestudio-http'
+    // 2026-12-31：火山方舟 Content Generation（Seed-Audio 1.5）。非 OpenAI 兼容协议
+    // （`POST /api/v3/contents/generations`，多产物 URL 响应）⇒ 独立 binding，
+    // 装载白名单（model-catalog-store + admin controller）必须同步加（防 #348 重演）。
+    | 'ark-http'
   /** 仅 `modality === 'audio'` 时存在；缺省视作 `voice` */
   audioKind?: AudioKind
+  /**
+   * 仅 `modality === 'audio'` 时存在：该模型**显式声明**支持的音频任务类
+   * （见 `AudioTaskType`）。缺省 = 不声明任何新能力面（既有三分类模型不受影响）。
+   * 消费方（studio.generateAudio / 新建工具）必须按本表校验请求的 `task_type`，
+   * 未声明即显式拒绝（禁推断、禁静默换道）。
+   */
+  audioTasks?: readonly AudioTaskType[]
   voices?: StudioVoiceOption[]
   /** 字段名 → 处置；未列出的生成参数默认 metadataOnly */
   params: Record<string, ParamDisposition>
@@ -139,6 +175,73 @@ const STEPFUN_MUSIC_PARAMS: Record<string, ParamDisposition> = {
   temperature: 'native',
   top_k: 'native',
   response_format: 'native',
+}
+
+/**
+ * Seed-Audio 1.5（火山方舟 `doubao-seed-audio-1-5-261128`）参数处置。
+ * **依据官方 generate-audio-api.md 逐字段核对**（2026-12-31）：
+ *
+ * - `prompt` / `task_type` / `include` / `watermark` / `output_format` /
+ *   `sample_rate` / `speech_rate` / `loudness_rate` / `pitch_rate`：原生（由
+ *   `seed-audio-provider.ts` 映射为 `content[].text` / `audio_config.*` 等）。
+ * - `voice`：原生（`speaker://<SPEAKER_ID>` 或音色 id，provider 映射到参考音频）。
+ * - `speed` / `volume` / `pitch` / `emotion` / `language`：方舟**无对应参数**
+ *   （语种由提示词/台词决定，情绪由提示词演绎）⇒ `metadataOnly`，进 `droppedFields`
+ *   对调用方可见，**不静默吞**。
+ */
+const SEED_AUDIO_15_PARAMS: Record<string, ParamDisposition> = {
+  model: 'native',
+  task_type: 'native',
+  prompt: 'native',
+  voice: 'native',
+  include: 'native',
+  watermark: 'native',
+  output_format: 'native',
+  sample_rate: 'native',
+  speech_rate: 'native',
+  loudness_rate: 'native',
+  pitch_rate: 'native',
+  speed: 'metadataOnly',
+  volume: 'metadataOnly',
+  pitch: 'metadataOnly',
+  emotion: 'metadataOnly',
+  language: 'metadataOnly',
+}
+
+/** Seed-Audio 1.5 声明的全部任务类（官方四类互斥任务，`role` 判别）。 */
+export const SEED_AUDIO_15_TASKS: readonly AudioTaskType[] = [
+  'text_to_audio',
+  'reference_audio',
+  'reference_image',
+  'reference_video',
+  'separate_audio',
+  'dubbing_video',
+]
+
+/**
+ * 音频任务能力**声明表**（modelKey → 显式声明的任务集合，能力面唯一注册处）。
+ *
+ * 为什么放代码而不是加 DB 列：任务面由**上游协议**决定（方舟四类任务互斥、靠
+ * `content[].role` 判别），属协议能力而非运营配置。DB 目录行是「哪些模型上架」的
+ * 真源，能力声明是「这个模型协议上能做什么」的真源；DB 行由 `modelCatalogRowToEntry`
+ * 按 modelKey 取本表回填 `audioTasks`（行被运营改面后声明不丢）。
+ * 新增支持某任务类的模型必须在此显式登记，未登记 ⇒ `supportsAudioTask` 为 false。
+ */
+export const AUDIO_TASK_DECLARATIONS: Readonly<Record<string, readonly AudioTaskType[]>> = {
+  'doubao-seed-audio-1-5': SEED_AUDIO_15_TASKS,
+}
+
+/** 按 modelKey 取显式声明（未登记返回 undefined）。 */
+export function declaredAudioTasks(modelKey: string): readonly AudioTaskType[] | undefined {
+  return AUDIO_TASK_DECLARATIONS[modelKey]
+}
+
+/** `audioTasks` 能力面判定（唯一判据处；缺省 = 不支持）。 */
+export function supportsAudioTask(
+  entry: Pick<StudioModelEntry, 'audioTasks'> | undefined | null,
+  task: AudioTaskType,
+): boolean {
+  return !!entry?.audioTasks?.includes(task)
 }
 
 /**
@@ -576,6 +679,22 @@ export const STUDIO_MODEL_CATALOG: StudioModelEntry[] = [
     providerBinding: 'gateway-openai-compat',
     params: STEPFUN_MUSIC_PARAMS,
     defaults: { instrumental: 'true', response_format: 'mp3' },
+  },
+  // ── 火山方舟 Seed-Audio 1.5（2026-12-31 接入，BYOK 优先）──
+  // 模型 ID 用官方 Model ID 明文（不是渠道别名），BYOK 渠道 baseUrl 指向
+  // `https://ark.cn-beijing.volces.com/api/v3`。`audioKind: 'design'` 只决定
+  // UI 分组/计费桶；**任务面能力**由 `audioTasks` 显式声明（四类互斥任务 +
+  // 分轨/翻配），调用方必须带显式 `task_type`，服务端按本表校验，未声明即拒绝。
+  {
+    modelKey: 'doubao-seed-audio-1-5',
+    displayName: 'Seed-Audio 1.5（火山方舟·BYOK）',
+    gatewayModelId: 'doubao-seed-audio-1-5-261128',
+    modality: 'audio',
+    audioKind: 'design',
+    providerBinding: 'ark-http',
+    audioTasks: SEED_AUDIO_15_TASKS,
+    params: SEED_AUDIO_15_PARAMS,
+    defaults: { output_format: 'mp3' },
   },
 ]
 

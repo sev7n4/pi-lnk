@@ -89,6 +89,9 @@ export const TOOL_PRESENTATION: Record<string, ToolPresentation> = {
   design_voice: { icon: '🎨', verb: '设计音色' },
   transcribe: { icon: '🎧', verb: '音频转写' },
   list_voices: { icon: '🗣️', verb: '查询音色库' },
+  // Seed-Audio 1.5 资产变换（2026-12-31 P1）：分轨 / 翻配（延迟集，tool_search 激活）
+  separate_audio_tracks: { icon: '🎚️', verb: '音频分轨' },
+  dub_video: { icon: '🌐', verb: '视频翻配' },
   // 视频时间线（2026-11-25）：三工具常驻 + A5 展示登记
   video_timeline_create: { icon: '🎬', verb: '编排时间线' },
   video_timeline_edit: { icon: '✂️', verb: '剪辑时间线' },

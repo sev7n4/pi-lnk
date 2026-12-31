@@ -9,6 +9,9 @@ import { WebdavService } from './webdav.service'
 import { PrismaService } from '../prisma/prisma.service'
 import { encodeChannelModel, STUDIO_MODEL_CATALOG } from '@lnkpi/shared'
 
+/** 平台渠道镜像可见目录 = 排除 BYOK 专属 `ark-http`（Seed-Audio 1.5，平台渠道未开放）。 */
+const PLATFORM_CATALOG = STUDIO_MODEL_CATALOG.filter((e) => e.providerBinding !== 'ark-http')
+
 type ChannelRow = {
   id: string
   userId: string | null
@@ -361,7 +364,7 @@ describe('ProviderService', () => {
   it('A1：平台渠道 models 条目 availability 原样透传；旧数据缺字段读为 undefined（前端按 unknown 兜底）', async () => {
     // 与 catalogModels() 同源构造（name/capability 对齐 ⇒ sync 判定未落后，不改写），
     // 仅注入两处差异：首个条目置 unavailable（探活器写入形态）、第二个条目删字段（旧数据形态）。
-    const seeded = STUDIO_MODEL_CATALOG.map((entry, i) => {
+    const seeded = PLATFORM_CATALOG.map((entry, i) => {
       const base = { name: entry.modelKey, capability: entry.modality, availability: 'unknown' as const }
       if (i === 0) return { ...base, availability: 'unavailable' as const }
       if (i === 1) {
@@ -725,11 +728,13 @@ describe('ProviderService', () => {
     expect(names).toContain('stepaudio-3-tts')
     expect(names).toContain('stepaudio-3-gen-preview')
     expect(names).toContain('stepaudio-3-music-preview')
+    // BYOK 专属模型不进平台镜像（否则是点了必失败的 dead option）
+    expect(names).not.toContain('doubao-seed-audio-1-5')
   })
 
   it('P1: bootstrap 把落后于目录的平台渠道 models 对齐到当前 catalog', async () => {
     const now = new Date()
-    const stale = STUDIO_MODEL_CATALOG.filter((e) => e.modelKey !== 'stepaudio-3-music-preview')
+    const stale = PLATFORM_CATALOG.filter((e) => e.modelKey !== 'stepaudio-3-music-preview')
     prisma._channels.set('platform', {
       id: 'platform',
       userId: null,
@@ -747,7 +752,7 @@ describe('ProviderService', () => {
     const boot = await svc.bootstrap('u1')
     const names = boot.platformChannel.models.map((m) => m.name)
     expect(names).toContain('stepaudio-3-music-preview')
-    expect(names.length).toBe(STUDIO_MODEL_CATALOG.length)
+    expect(names.length).toBe(PLATFORM_CATALOG.length)
   })
 
   it('P1: bootstrap 把目录新增模型并入存量用户 selectable，但不复活被停用的', async () => {
@@ -841,7 +846,7 @@ describe('ProviderService', () => {
   })
 
   it('S1-1: bootstrap 对齐落后镜像时保留既有灰显、新条目 unknown', async () => {
-    const catalog = STUDIO_MODEL_CATALOG.map((e) => ({
+    const catalog = PLATFORM_CATALOG.map((e) => ({
       name: e.modelKey,
       capability: e.modality,
       availability: 'unknown' as const,
@@ -891,7 +896,7 @@ describe('ProviderService', () => {
     // ⛔ 不得把探活器写入的灰显重置回 unknown
     const updated = await svc.pullModels('u1', 'platform')
 
-    expect(updated.models).toHaveLength(STUDIO_MODEL_CATALOG.length)
+    expect(updated.models).toHaveLength(PLATFORM_CATALOG.length)
     const byName = new Map(updated.models.map((m) => [m.name, m.availability]))
     expect(byName.get(grayedName)).toBe('unavailable')
     // 其余条目仍是显式 unknown（目录侧默认值）
