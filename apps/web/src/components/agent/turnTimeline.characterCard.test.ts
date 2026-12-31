@@ -4,7 +4,6 @@ import {
   createTurnTimeline,
   parseCharacterCardToolResult,
   replayTimelineEvents,
-  type TimelineEvent,
   type TimelinePart,
 } from '@/components/agent/turnTimeline'
 
@@ -20,7 +19,14 @@ const SNAPSHOT = {
 }
 
 /** pi-runtime 的 AgentToolResult 帧形态（服务端 create 的 envelope 内嵌在 text 块）。 */
-function toolResult(name: string, data: unknown, isError = false): TimelineEvent {
+function toolResult(
+  name: string,
+  data: unknown,
+  isError = false,
+): {
+  type: 'tool_result'
+  data: { name: string; isError: boolean; result: unknown; toolCallId?: string }
+} {
   return {
     type: 'tool_result',
     data: {
@@ -43,13 +49,18 @@ describe('parseCharacterCardToolResult — B′ 自包含快照解析', () => {
     expect(parseCharacterCardToolResult({
       details: {},
       content: [{ type: 'text', text: JSON.stringify({ code: 0, message: 'ok', data: SNAPSHOT }) }],
-    })).toEqual(SNAPSHOT)
+    })).toMatchObject({ ...SNAPSHOT, status: 'ready' })
   })
 
   it('兼容直接 JSON 字符串 / 直接对象 / 无 data 包裹', () => {
-    expect(parseCharacterCardToolResult(JSON.stringify(SNAPSHOT))).toEqual(SNAPSHOT)
-    expect(parseCharacterCardToolResult({ code: 0, data: SNAPSHOT })).toEqual(SNAPSHOT)
-    expect(parseCharacterCardToolResult(SNAPSHOT)).toEqual(SNAPSHOT)
+    expect(parseCharacterCardToolResult(JSON.stringify(SNAPSHOT))).toMatchObject({ ...SNAPSHOT, status: 'ready' })
+    expect(parseCharacterCardToolResult({ code: 0, data: SNAPSHOT })).toMatchObject({ ...SNAPSHOT, status: 'ready' })
+    expect(parseCharacterCardToolResult(SNAPSHOT)).toMatchObject({ ...SNAPSHOT, status: 'ready' })
+  })
+
+  it('已归档卡回执派生 archived 状态（不伪造 ready）', () => {
+    expect(parseCharacterCardToolResult({ cardId: 'cc-1', status: 'archived' }))
+      .toMatchObject({ cardId: 'cc-1', status: 'archived' })
   })
 
   it('缺 cardId / 畸形 JSON / 超长文本 / null 一律返回 null（不造数）', () => {
@@ -113,5 +124,70 @@ describe('B′ 角色卡产物卡 part 派生 — live 与历史重放同源', (
     const tl = createTurnTimeline()
     applyTimelineEvent(tl, toolResult('character_card_create', SNAPSHOT))
     expect(tl.parts.some((p) => p.kind === 'artifact')).toBe(false)
+  })
+})
+
+describe('SSE 状态变体（生成中 / 失败 / 已归档，live 与历史重放同源）', () => {
+  it('⭐ tool_call 派生 generating 占位，成功 tool_result 原地收敛为正式卡（零假图）', () => {
+    const events = [
+      { type: 'tool_call', data: { toolCallId: 'tc-1', name: 'character_card_create', args: { name: '简宁' } } },
+      toolResult('character_card_create', SNAPSHOT),
+    ]
+    // 补 toolCallId 到工具帧，精确配对
+    ;(events[1].data as any).toolCallId = 'tc-1'
+    const tl = replayTimelineEvents(events)
+    const cards = cardParts(tl.parts)
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ cardId: 'cc-1', status: 'ready', name: '简宁' })
+    expect(cards[0].turnaroundUrl).toBe(SNAPSHOT.turnaroundUrl)
+    expect(tl.parts.filter((p) => p.id !== 'notice:turn-summary').map((p) => p.kind)).toEqual(['tool', 'character_card'])
+  })
+
+  it('⭐ 仅 tool_call 到达时只有 generating 占位：无图、无音色、无 cardId', () => {
+    const tl = createTurnTimeline()
+    applyTimelineEvent(tl, {
+      type: 'tool_call',
+      data: { toolCallId: 'tc-2', name: 'character_card_create', args: { name: '林晚' } },
+    })
+    const cards = cardParts(tl.parts)
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ status: 'generating', name: '林晚', cardId: '', turnaroundUrl: '' })
+    expect(cards[0].voiceRefUrl).toBeUndefined()
+  })
+
+  it('⭐ 失败回执把 generating 占位收敛为 failed，带错误文案且绝不派生假卡', () => {
+    const tl = createTurnTimeline()
+    applyTimelineEvent(tl, {
+      type: 'tool_call',
+      data: { toolCallId: 'tc-3', name: 'character_card_create', args: {} },
+    })
+    applyTimelineEvent(tl, {
+      type: 'tool_result',
+      data: { toolCallId: 'tc-3', name: 'character_card_create', isError: true, result: '音色未登记或归属不匹配' },
+    })
+    const cards = cardParts(tl.parts)
+    expect(cards).toHaveLength(1)
+    expect(cards[0].status).toBe('failed')
+    expect(cards[0].errorText).toContain('音色未登记')
+    expect(cards[0].turnaroundUrl).toBe('')
+  })
+
+  it('⭐ error 事件收敛悬挂的 generating 占位，杜绝永久「生成中」', () => {
+    const tl = createTurnTimeline()
+    applyTimelineEvent(tl, {
+      type: 'tool_call',
+      data: { toolCallId: 'tc-4', name: 'character_card_update', args: {} },
+    })
+    applyTimelineEvent(tl, { type: 'error', data: { message: '上游中断' } })
+    const cards = cardParts(tl.parts)
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ status: 'failed', errorText: '上游中断' })
+  })
+
+  it('历史重放 archived 回执 ⇒ archived 态（保留展示内容，禁用锁定）', () => {
+    const tl = replayTimelineEvents([
+      toolResult('character_card_create', { ...SNAPSHOT, status: 'archived' }),
+    ])
+    expect(cardParts(tl.parts)[0]).toMatchObject({ status: 'archived', name: '简宁' })
   })
 })

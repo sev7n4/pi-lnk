@@ -1,3 +1,4 @@
+import type { CharacterCardVersionInput } from '@lnkpi/shared'
 import { api } from './api'
 
 export interface CharacterCardVersionView {
@@ -22,6 +23,9 @@ export interface CharacterCardView {
   currentVersionId: string | null
   currentVersion?: CharacterCardVersionView | null
   digest?: string | null
+  /** 管理台统计：该卡全部绑定数 / 钉住旧版本的绑定数 */
+  bindingCount?: number
+  staleBindingCount?: number
   versions?: CharacterCardVersionView[]
   impact?: string
   createdAt?: string
@@ -63,9 +67,9 @@ export const characterCardsApi = {
     api.get<{ data: CharacterCardSessionBinding[] }>(
       `/character-cards/session-bindings?sessionId=${encodeURIComponent(sessionId)}`,
     ),
-  create: (data: { name: string; alias?: string; snapshot: Record<string, unknown> }) =>
+  create: (data: { name: string; alias?: string; snapshot: CharacterCardVersionInput }) =>
     api.post<{ data: { cardId: string; versionId: string; versionNo: number } }>('/character-cards', data),
-  update: (id: string, data: { name?: string; alias?: string; snapshot?: Record<string, unknown> }) =>
+  update: (id: string, data: { name?: string; alias?: string; snapshot?: CharacterCardVersionInput }) =>
     api.post<{ data: Record<string, unknown> }>(`/character-cards/${id}/update`, data),
   remove: (id: string) =>
     api.post<{ data: { archived?: boolean; deleted?: boolean; impact?: string } }>(`/character-cards/${id}/delete`, {}),

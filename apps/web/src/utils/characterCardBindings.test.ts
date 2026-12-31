@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  applyCharacterLockEdgeVisibility,
+  isCharacterLockEdge,
   groupBindingsBySourceNode,
   groupBindingsByTargetNode,
   indexBindingsByEdge,
@@ -115,5 +117,34 @@ describe('标签与 class', () => {
 
     const cast = resolveNodeLockTitle([fact({ slot: 'cast:男主' })])
     expect(cast).toContain('配角:男主')
+  })
+})
+
+describe('锁定边噪音开关（视图投影，不动 SSOT）', () => {
+  const edges = [
+    { id: 'e-lock', class: 'neo-edge-lock' },
+    { id: 'e-stale', class: 'neo-edge-lock neo-edge-lock-stale' },
+    { id: 'e-normal', class: 'vue-flow__edge-selected' },
+  ]
+
+  it('⭐ 关闭时只把锁定边设 hidden，非锁定边与输入数组原样不动', () => {
+    const out = applyCharacterLockEdgeVisibility(edges, false)
+    expect(out.map((e) => [e.id, e.hidden])).toEqual([
+      ['e-lock', true],
+      ['e-stale', true],
+      ['e-normal', undefined],
+    ])
+    expect(edges.every((e) => !('hidden' in e))).toBe(true)
+  })
+
+  it('开启时零 hidden 标记（默认全显）', () => {
+    expect(applyCharacterLockEdgeVisibility(edges, true)).toEqual(edges)
+  })
+
+  it('⭐ 判别式：只认 neo-edge-lock class，普通选中边绝不被误判成锁定边', () => {
+    expect(isCharacterLockEdge(edges[0])).toBe(true)
+    expect(isCharacterLockEdge(edges[1])).toBe(true)
+    expect(isCharacterLockEdge(edges[2])).toBe(false)
+    expect(isCharacterLockEdge({ class: undefined })).toBe(false)
   })
 })

@@ -181,6 +181,30 @@ export class CharacterCardRepository {
     return this.prisma.characterCardBinding.count({ where: { cardVersion: { cardId } } })
   }
 
+  /** 列表统计：总绑定数 + 钉住旧版本的绑定数（管理台「在用镜头 / 旧版在用」）。 */
+  async countUsagesByCard(
+    cardId: string,
+    currentVersionNo: number | null,
+  ): Promise<{ bindingCount: number; staleBindingCount: number }> {
+    const versions = await this.prisma.characterCardVersion.findMany({
+      where: { cardId },
+      select: { id: true, versionNo: true },
+    })
+    const noById = new Map<string, number>(versions.map((v: any) => [v.id, v.versionNo]))
+    const bindings = await this.prisma.characterCardBinding.findMany({
+      where: { cardVersion: { cardId } },
+      select: { cardVersionId: true },
+    })
+    const staleBindingCount =
+      currentVersionNo === null
+        ? 0
+        : bindings.filter((b: any) => {
+            const no = noById.get(b.cardVersionId)
+            return no !== undefined && no < currentVersionNo
+          }).length
+    return { bindingCount: bindings.length, staleBindingCount }
+  }
+
   async findStoryNames(cardId: string): Promise<string[]> {
     const rows = await this.prisma.storyCharacterRef.findMany({
       where: { cardId },

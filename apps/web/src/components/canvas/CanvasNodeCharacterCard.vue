@@ -15,7 +15,12 @@
 import { computed, inject, ref, type Ref } from 'vue'
 import NeoBaseNode from '@/components/canvas/NeoBaseNode.vue'
 import { useNodeWaveform } from '@/composables/useNodeWaveform'
-import { CANVAS_CHARACTER_CARD_BINDINGS_KEY } from '@/composables/canvasNodeActions'
+import { useLongPress } from '@/composables/useLongPress'
+import {
+  CANVAS_CHARACTER_CARD_BINDINGS_KEY,
+  CANVAS_CHARACTER_CARD_EDIT_KEY,
+  type CharacterCardEditActions,
+} from '@/composables/canvasNodeActions'
 import { resolveMediaUrl } from '@/services/api-base'
 import {
   groupBindingsBySourceNode,
@@ -44,10 +49,27 @@ const props = defineProps<{
 }>()
 
 const characterCardBindings = inject<Ref<CharacterCardBindingFact[]> | null>(CANVAS_CHARACTER_CARD_BINDINGS_KEY, null)
+const editActions = inject<CharacterCardEditActions | null>(CANVAS_CHARACTER_CARD_EDIT_KEY, null)
 
+/** 编辑态显现：PC hover / 移动端长按（复用 useLongPress 单一手势实现） */
+const hovered = ref(false)
+const longPressed = ref(false)
+const editVisible = computed(() => Boolean(editActions) && (hovered.value || longPressed.value))
+const { bindings: longPressBindings } = useLongPress(() => {
+  longPressed.value = true
+})
+
+const cardId = computed(() => String(props.data.characterCardId ?? ''))
 const displayUrl = computed(() => resolveMediaUrl(String(props.data.turnaroundUrl ?? '')))
 const cardName = computed(() => props.data.label ?? props.data.title ?? '角色卡')
 const versionNo = computed(() => (typeof props.data.versionNo === 'number' ? props.data.versionNo : null))
+const currentVersionNo = computed(() => (cardId.value ? (editActions?.resolveCurrentVersionNo(cardId.value) ?? null) : null))
+const canUpgrade = computed(() =>
+  Boolean(editActions) &&
+  currentVersionNo.value !== null &&
+  versionNo.value !== null &&
+  currentVersionNo.value > versionNo.value,
+)
 const voiceUrl = computed(() => resolveMediaUrl(String(props.data.voiceRefUrl ?? '')))
 
 /** ⭐ 被锁定数：本节点作为**来源**被多少条绑定引用（= 它钉住了多少个镜头）。 */
@@ -109,7 +131,12 @@ async function togglePlay() {
     :width="280"
     :height="210"
   >
-    <div class="cc-node">
+    <div
+      class="cc-node"
+      @mouseenter="hovered = true"
+      @mouseleave="hovered = false"
+      v-on="longPressBindings"
+    >
       <!-- 三视图合成图：2:1 原比例 + contain ⇒ 零裁切零留白 -->
       <div class="cc-node-media">
         <img v-if="displayUrl" :src="displayUrl" :alt="`${cardName} 三视图合成图`" draggable="false">
@@ -153,7 +180,25 @@ async function togglePlay() {
         </div>
       </div>
 
-      <!-- 状态行：被锁定数 + 当前版本 -->
+      <!-- 编辑态：PC hover / 移动端长按显现的两个子元素级独立入口（不浮于图面，C6 零遮挡） -->
+      <div v-if="editVisible" class="cc-node-edit nodrag nopan" data-testid="cc-node-edit-bar">
+        <button
+          type="button"
+          data-testid="cc-node-edit-turnaround"
+          @pointerdown.stop
+          @mousedown.stop
+          @click.stop="longPressed = false; editActions?.editTurnaround(cardId, id)"
+        >编辑三视图</button>
+        <button
+          type="button"
+          data-testid="cc-node-edit-voice"
+          @pointerdown.stop
+          @mousedown.stop
+          @click.stop="longPressed = false; editActions?.editVoice(cardId, id)"
+        >更换音色</button>
+      </div>
+
+      <!-- 状态行：被锁定数 + 当前版本 + 显式升级节点版本（不写任何绑定） -->
       <div class="cc-node-foot">
         <span class="cc-node-locked" :title="lockedCount > 0 ? '该角色卡已锁定到这些镜头' : '尚未锁定到任何镜头'">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -164,6 +209,16 @@ async function togglePlay() {
           <template v-else>未锁定</template>
         </span>
         <span v-if="versionNo !== null" class="cc-node-version">v{{ versionNo }}</span>
+        <button
+          v-if="canUpgrade"
+          type="button"
+          class="cc-node-upgrade nodrag nopan"
+          :title="`角色卡已更新至 v${currentVersionNo}；升级仅更新本画布节点，已绑定旧版本的镜头不会自动更新`"
+          data-testid="cc-node-upgrade-version"
+          @pointerdown.stop
+          @mousedown.stop
+          @click.stop="editActions?.upgradeNodeVersion(id, cardId)"
+        >升到 v{{ currentVersionNo }}</button>
       </div>
     </div>
   </NeoBaseNode>
@@ -304,5 +359,28 @@ async function togglePlay() {
   background: var(--lnk-accent-subtle);
   color: var(--lnk-accent-text);
   font-family: var(--lnk-font-mono);
+}
+.cc-node-edit {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--lnk-border-subtle);
+  background: var(--lnk-surface-raised);
+}
+.cc-node-edit button,
+.cc-node-upgrade {
+  padding: 3px 8px;
+  border: 1px solid var(--lnk-border-default);
+  border-radius: var(--lnk-radius-md);
+  background: var(--lnk-surface-base);
+  color: var(--lnk-text-primary);
+  font-size: var(--lnk-text-2xs);
+  cursor: pointer;
+}
+.cc-node-upgrade {
+  margin-left: auto;
+  border-color: var(--lnk-warning-border);
+  background: var(--lnk-warning-bg);
+  color: var(--lnk-warning);
 }
 </style>

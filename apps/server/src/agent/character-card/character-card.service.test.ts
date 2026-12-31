@@ -233,4 +233,21 @@ describe('CharacterCardService：会话绑定事实（锁定边的数据源）',
       voiceSource: 'cloned',
     })
   })
+
+  it('⭐ 管理台列表统计：bindingCount = 全部绑定，staleBindingCount = 钉住旧版本的绑定数', async () => {
+    const { deps } = makeDeps()
+    // 当前版本 v2；v1 被 2 处绑定、v2 被 1 处绑定 => 3 总 / 2 旧版在用
+    const prisma = deps.prisma as any
+    prisma.characterCard.findMany = async () => [{ id: 'c1', name: '林晚', alias: '', status: 'active', currentVersionId: 'v2', createdAt: new Date(0), updatedAt: new Date(0) }]
+    prisma.characterCardVersion.findMany = async () => [{ id: 'v1', versionNo: 1 }, { id: 'v2', versionNo: 2 }]
+    prisma.characterCardVersion.findFirst = async ({ where }: any) =>
+      [{ id: 'v1', versionNo: 1 }, { id: 'v2', versionNo: 2 }].find((v) => v.id === where.id) ?? null
+    prisma.characterCardBinding.findMany = async () => [
+      { cardVersionId: 'v1' }, { cardVersionId: 'v1' }, { cardVersionId: 'v2' },
+    ]
+    const svc = new CharacterCardService(deps as any)
+    const rows = await svc.list('u1')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id: 'c1', bindingCount: 3, staleBindingCount: 2 })
+  })
 })

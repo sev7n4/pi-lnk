@@ -17,6 +17,8 @@ export interface CanvasViewportSettings {
   edgeColor: string
   edgeGlow: boolean
   edgeDash: EdgeDashStyle
+  /** 显示锁定边（角色卡绑定视图投影）；关闭只折叠边，不动 CharacterCardBinding SSOT */
+  showCharacterLockEdges: boolean
   viewLocked: boolean
   bottomToolbarScale: number
 }
@@ -39,6 +41,7 @@ const defaults: CanvasViewportSettings = {
   edgeColor: '',
   edgeGlow: false,
   edgeDash: 'solid',
+  showCharacterLockEdges: true,
   viewLocked: false,
   bottomToolbarScale: 1,
 }

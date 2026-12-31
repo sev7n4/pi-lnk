@@ -44,8 +44,14 @@ import { computeContentViewport, createViewportRestorer, createViewportTracker }
 import { focusNodesInViewport } from '@/composables/useCanvasNodeFocus'
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace'
 import { annotateEdgesForSelection, annotateEdgesWithCharacterLocks } from '@/utils/edgeHighlight'
-import { characterCardsApi, type CharacterCardView } from '@/services/character-cards-api'
-import { indexBindingsByEdge, type CharacterCardBindingFact } from '@/utils/characterCardBindings'
+import { characterCardsApi, type CharacterCardVersionView, type CharacterCardView } from '@/services/character-cards-api'
+import CharacterCardEditDialog from '@/components/canvas/CharacterCardEditDialog.vue'
+import type { CharacterCardVersionInput } from '@lnkpi/shared'
+import {
+  applyCharacterLockEdgeVisibility,
+  indexBindingsByEdge,
+  type CharacterCardBindingFact,
+} from '@/utils/characterCardBindings'
 import { isValidCanvasConnection } from '@/utils/canvasEdgeValidation'
 import { useGenerationPolling, parseRecordText, parseRecordUrl, parseRecordUrls, parseRecordLastFrameUrl, type GenerationPollTask } from '@/composables/useGenerationPolling'
 import { buildNodeMediaInfoSummary, useMediaInspector } from '@/composables/useMediaInspector'
@@ -190,6 +196,8 @@ import {
   MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY,
   CANVAS_CHARACTER_CARD_BINDINGS_KEY,
   CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY,
+  CANVAS_CHARACTER_CARD_EDIT_KEY,
+  type CharacterCardEditActions,
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
 } from '@/composables/canvasNodeActions'
@@ -320,10 +328,22 @@ const edges = ref<CanvasEdge[]>([])
  * ① 锁定边（紫虚线 / 落后转琥珀）② 节点标题栏锁标记 ③ 角色卡节点的「被锁定数」。
  */
 const characterCardBindings = ref<CharacterCardBindingFact[]>([])
+/** 角色卡当前版本表（cardId → versionNo）：驱动画布节点的「升级此节点」提示 */
+const ccCurrentVersionByCard = ref<Record<string, number>>({})
+
+/** 编辑态抽屉状态（画布角色卡节点 / SSE B′ / 管理台共用同一表单） */
+const ccEditDialogOpen = ref(false)
+const ccEditMode = ref<'edit-turnaround' | 'edit-voice'>('edit-turnaround')
+const ccEditCardId = ref('')
+const ccEditNodeId = ref<string | undefined>(undefined)
+const ccEditVersion = ref<CharacterCardVersionView | null>(null)
+const ccEditInitialUrl = ref('')
+const characterCardRefineNodeId = ref<string | null>(null)
 
 async function loadCharacterCardBindings() {
   if (!sessionId.value) {
     characterCardBindings.value = []
+    ccCurrentVersionByCard.value = {}
     return
   }
   try {
@@ -332,6 +352,17 @@ async function loadCharacterCardBindings() {
   } catch {
     // ⛔ 读不到绑定事实 ≠ 没有绑定：宁可画布不显示锁定边，也不谎报「未锁定」
     characterCardBindings.value = []
+  }
+  try {
+    const cards = (await characterCardsApi.list()).data.data ?? []
+    const map: Record<string, number> = {}
+    for (const c of cards) {
+      if (c.currentVersion?.versionNo) map[c.id] = c.currentVersion.versionNo
+    }
+    ccCurrentVersionByCard.value = map
+  } catch {
+    // 读不到当前版本表时节点不显示升级提示（不谎报落后）
+    ccCurrentVersionByCard.value = {}
   }
 }
 
@@ -429,13 +460,16 @@ const downstreamEdgeIds = computed(() => {
 })
 
 const flowEdges = computed(() =>
-  annotateEdgesWithCharacterLocks(
-    annotateEdgesForSelection(
-      edges.value,
-      upstreamEdgeIds.value,
-      downstreamEdgeIds.value,
+  applyCharacterLockEdgeVisibility(
+    annotateEdgesWithCharacterLocks(
+      annotateEdgesForSelection(
+        edges.value,
+        upstreamEdgeIds.value,
+        downstreamEdgeIds.value,
+      ),
+      indexBindingsByEdge(characterCardBindings.value),
     ),
-    indexBindingsByEdge(characterCardBindings.value),
+    viewportSettings.value.showCharacterLockEdges,
   ) as Edge[],
 )
 
@@ -962,7 +996,14 @@ const refinePanelNode = computed((): EditableFlowNode | null => {
   if (!CX_IMAGE_EDIT_ENABLED) return null
   const target = canvasEditor.imageTarget
   if (!target) return null
-  return findNodeById(target.nodeId)
+  const node = findNodeById(target.nodeId)
+  // 编辑态复用既有 RefineWorkbench：角色卡节点用 turnaroundUrl 作为工作台输入，
+  // 应用产物回填角色卡编辑表单（不新建下游画布节点）。
+  if (node?.type === 'characterCard' && characterCardRefineNodeId.value === node.id) {
+    const data = (node.data ?? {}) as Record<string, unknown>
+    return { ...node, data: { ...data, url: data.turnaroundUrl } } as EditableFlowNode
+  }
+  return node
 })
 
 /** 精修 / 宫格切分工作台打开时，画布级 chrome 全部让位（spec §7） */
@@ -2951,6 +2992,98 @@ provide(CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY, (cardId: string) => {
 })
 provide(CANVAS_NODE_RENAME_KEY, renameNodeById)
 
+/** 角色卡编辑态（画布节点 / SSE B′ 共用）：追加不可变版本，节点升级与绑定升级严格分离 */
+async function openCharacterCardEdit(
+  cardId: string,
+  mode: 'edit-turnaround' | 'edit-voice',
+  nodeId?: string,
+) {
+  try {
+    const card = (await characterCardsApi.get(cardId)).data.data
+    const version =
+      card.versions?.find((v) => v.id === card.currentVersionId) ??
+      card.versions?.[0] ??
+      card.currentVersion ??
+      null
+    ccEditCardId.value = cardId
+    ccEditNodeId.value = nodeId
+    ccEditMode.value = mode
+    ccEditVersion.value = version
+    ccEditInitialUrl.value = ''
+    ccEditDialogOpen.value = true
+  } catch {
+    ElMessage.error('读取角色卡失败，请稍后重试')
+  }
+}
+
+const characterCardEditActions: CharacterCardEditActions = {
+  editTurnaround: (cardId, nodeId) => {
+    void openCharacterCardEdit(cardId, 'edit-turnaround', nodeId)
+  },
+  editVoice: (cardId, nodeId) => {
+    void openCharacterCardEdit(cardId, 'edit-voice', nodeId)
+  },
+  upgradeNodeVersion: (nodeId, cardId) => {
+    void (async () => {
+      try {
+        const card = (await characterCardsApi.get(cardId)).data.data
+        const version =
+          card.versions?.find((v) => v.id === card.currentVersionId) ??
+          card.versions?.[0] ??
+          card.currentVersion ??
+          null
+        if (!version) {
+          ElMessage.error('该角色卡没有可用版本')
+          return
+        }
+        // ⭐ 只改画布节点定格版本，绝不写任何 CharacterCardBinding（旧镜头永久锁旧版）
+        patchNodeData(nodeId, {
+          characterCardVersionId: version.id,
+          versionNo: version.versionNo,
+          turnaroundUrl: version.turnaroundUrl,
+          voiceProfileId: version.voiceProfileId,
+          voiceRefUrl: version.voiceRefUrl ?? null,
+          anchorPhrase: version.anchorPhrase,
+        })
+        persistUserEdit()
+        void refreshCharacterCardBindings()
+        ElMessage.success(`画布节点已升级到 v${version.versionNo}；已绑定旧版本的镜头仍锁旧版`)
+      } catch {
+        ElMessage.error('升级节点版本失败，请稍后重试')
+      }
+    })()
+  },
+  resolveCurrentVersionNo: (cardId) => ccCurrentVersionByCard.value[cardId] ?? null,
+}
+provide(CANVAS_CHARACTER_CARD_EDIT_KEY, characterCardEditActions)
+
+async function onCharacterCardEditSubmit(payload: { name?: string; snapshot: CharacterCardVersionInput }) {
+  try {
+    const res = await characterCardsApi.update(ccEditCardId.value, { snapshot: payload.snapshot })
+    ccEditDialogOpen.value = false
+    await refreshCharacterCardBindings()
+    const versionNo = (res.data.data as Record<string, unknown> | undefined)?.versionNo
+    ElMessage.success(
+      typeof versionNo === 'number'
+        ? `已追加 v${versionNo}；旧镜头仍锁旧版，需重跑才能更新`
+        : '角色卡已更新',
+    )
+  } catch {
+    ElMessage.error('追加角色卡版本失败，请稍后重试')
+  }
+}
+
+function onCharacterCardOpenImageStudio(url: string) {
+  const nodeId = ccEditNodeId.value
+  if (!nodeId) {
+    ElMessage.warning('请先从画布角色卡节点进入编辑态')
+    return
+  }
+  ccEditDialogOpen.value = false
+  characterCardRefineNodeId.value = nodeId
+  canvasEditor.openImageEditor({ nodeId, url })
+}
+
 /**
  * 节点参数 patch 通路（承诺形态，2026-11-02 提议微调真写回）：
  * 先本地 patch 再 await 落库——「保存并确认」类消费方（ProposeTuneSheet）必须
@@ -4351,6 +4484,15 @@ function closeRefineWorkbench() {
 
 function handleRefineApply(payload: RefineApplyPayload) {
   const nodeId = canvasEditor.imageTarget?.nodeId
+  // 角色卡编辑态复用既有 RefineWorkbench：产物回填编辑表单追加版本，不建下游节点
+  if (characterCardRefineNodeId.value && nodeId === characterCardRefineNodeId.value) {
+    characterCardRefineNodeId.value = null
+    canvasEditor.closeImageEditor()
+    ccEditInitialUrl.value = payload.url
+    ccEditDialogOpen.value = true
+    ElMessage.success('已应用图片 studio 产物，保存后追加新版本')
+    return
+  }
   const node = nodeId && findNodeById(nodeId)
   if (!node) {
     ElMessage.warning('原图节点已不存在')
@@ -7159,6 +7301,16 @@ onUnmounted(() => {
       :total-count="shareTotalCount"
       @update:model-value="onShareOpenChange"
       @toggle-all="setShareIncludeAll"
+    />
+
+    <CharacterCardEditDialog
+      :open="ccEditDialogOpen"
+      :mode="ccEditMode"
+      :current-version="ccEditVersion"
+      :initial-turnaround-url="ccEditInitialUrl"
+      @submit="onCharacterCardEditSubmit"
+      @close="ccEditDialogOpen = false"
+      @open-image-studio="onCharacterCardOpenImageStudio"
     />
   </div>
 </template>
