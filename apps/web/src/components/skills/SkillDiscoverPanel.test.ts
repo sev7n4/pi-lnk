@@ -269,11 +269,15 @@ describe('SkillDiscoverPanel — M1-3 发现页双区', () => {
     expect(sfc).not.toContain('还没有已安装技能')
   })
 
-  it('U4：开关 51×31 / knob 27 / 触控热区 ≥44，内置卡无开关（见 F2）', () => {
+  it('U4：开关统一走 AppSwitch 原语（44×26 / 触控热区 58×40），内置卡无开关（见 F2）', () => {
     const sfc = readFileSync(join(__dirname, 'SkillDiscoverPanel.vue'), 'utf8')
-    expect(sfc).toMatch(/\.mine-switch \{[^}]*width: 51px; height: 31px;/)
-    expect(sfc).toContain('.mine-switch::after { content: \'\'; position: absolute; inset: -7px; }')
-    expect(sfc).toContain('width: 27px; height: 27px;')
+    const ui = readFileSync(join(__dirname, '../ui/AppSwitch.vue'), 'utf8')
+    expect(sfc).toContain('<AppSwitch')
+    expect(sfc).not.toMatch(/\.mine-switch \{/)
+    expect(sfc).not.toContain('role="switch"')
+    expect(ui).toMatch(/\.app-switch::after \{[^}]*inset: -7px;/)
+    expect(ui).toContain('width: var(--lnk-switch-width)')
+    expect(ui).toContain('height: var(--lnk-switch-height)')
   })
 })
 

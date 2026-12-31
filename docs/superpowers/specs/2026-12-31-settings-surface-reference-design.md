@@ -72,11 +72,16 @@
 - `SettingsPage.vue`：3 个卡片 → `AppCard`；字体大小弹层容器圆角 → `--lnk-radius-card`。
 - `ProviderConfigDialog.vue`：dialog 圆角 → `--lnk-radius-card`；内容区卡片 → `AppCard`；页脚「完成」→ `AppPillButton`；开关 → `AppSwitch`。
 - `ProfilePane.vue`：两个手写开关（触感 / 授权自动生成）→ `AppSwitch`（后者 `tone="warning"`），删除本地重复 CSS。
+- **2027-01-01 · P2 收尾批次**（PR 随附）：
+  - `AutoApprovePanel.vue` / `VideoSettingsSelector.vue` / `SkillDiscoverPanel.vue`（2 处）开关 → `AppSwitch`；`styles/main.css` 的 `.auto-approve-switch` 全局共享段**整段删除**（全站开关唯一实现 = `AppSwitch`，S3 白名单清零）。
+  - `AppSwitch` 补 `::after { inset: -7px }` 触控热区（视觉仍 44×26，命中面 58×40），承接 `SkillDiscoverPanel` 原 51×31 开关 `::after` 的 ≥44 触摸目标承诺。
+  - `VideoSettingsSelector.vue` / `AudioVoiceSettingsSelector.vue`（3 处）/ `StoriesPage.vue` 的 `type="range"` → `AppSlider`（S4 白名单 12 → 9；剩余 9 处均为画布工具控件，随 P3 页面批次迁移）。
 
 ## 8. 非目标
 
 - 不推平全站圆角（P3 单独立项，按页面批次迁移）。
-- 不替换三处 `.auto-approve-switch` 的全局 CSS 遗留（`AutoApprovePanel.vue` 等随后续批次迁移，白名单只减不增）。
+- ~~不替换三处 `.auto-approve-switch` 的全局 CSS 遗留~~（2027-01-01 已完成：迁移 `AutoApprovePanel.vue` 并删除 `main.css` 共享段；S3 白名单清零）。
+- 不迁移画布工具类滑槽（剩余 9 处：笔刷/缩放/播放进度/裁剪微调）与全站圆角推平（P3 单独立项）。
 - 不做 el-input / el-tabs 的 Element Plus 主题重皮（另立）。
 
 ## 9. 风险

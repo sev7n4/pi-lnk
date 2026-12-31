@@ -238,22 +238,28 @@ describe('授权自动生成 · 对话页落点（状态胶囊 + 锚定浮层守
   it('⑦ 面板说明必须写清作用域（图片与音频免确认 / 视频仍逐次确认）', () => {
     expect(panel).toContain('图片与音频')
     expect(panel).toContain('视频仍会逐次确认')
-    expect(panel).toContain('role="switch"')
+    expect(panel).toContain('<AppSwitch')
+    expect(panel).toContain('tone="warning"')
     expect(panel).toContain('data-testid="auto-approve-panel-switch"')
   })
 
-  it('⑧ 触感开关单一来源：全局共享段定义，两个既有落点不得自带定义', () => {
-    const shared = rule(mainCss, '.auto-approve-switch {')
-    expect(shared).toContain('width: 44px')
-    expect(shared).toContain('height: 26px')
-    expect(shared).toContain('var(--lnk-border-subtle)')
+  it('⑧ 开关单一来源：统一走 AppSwitch（tone=warning 琥珀注意态），三处不得各自定义开关样式', () => {
+    expect(panel).toContain("import AppSwitch from '@/components/ui/AppSwitch.vue'")
+    const sw = readFileSync(join(here, '../ui/AppSwitch.vue'), 'utf8')
+    const style = sw.slice(sw.lastIndexOf('<style'))
+    expect(style).toContain('width: var(--lnk-switch-width)')
+    expect(style).toContain('height: var(--lnk-switch-height)')
+    expect(style).toContain('background: var(--lnk-border-subtle)')
     // ON 色 = 琥珀（不是 accent）：本能力语义是「agent 正在替你行动」的注意态
-    const onRule = rule(mainCss, ".auto-approve-switch[aria-checked='true']")
+    const onRule = /\.app-switch\[data-tone='warning'\]\[aria-checked='true'\]\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
     expect(onRule).toContain('var(--lnk-warning)')
     expect(onRule).not.toContain('--lnk-accent')
     // 旋钮随主题（深色主题下亮琥珀轨道 + 白旋钮对比不足）
-    expect(rule(mainCss, '.auto-approve-knob {')).toContain('var(--lnk-surface-canvas)')
-    // 三个落点：共享段 + 组件模板；PC 设置弹窗与移动设置不得再定义自己的规则
+    const knobRule = /\.app-switch\[data-tone='warning'\] \.app-switch-knob\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
+    expect(knobRule).toContain('var(--lnk-surface-canvas)')
+    // 共享段已删除：不得再存在第二份开关样式；三个落点只传 tone，不复制规则
+    expect(mainCss).not.toContain('.auto-approve-switch {')
+    expect(mainCss).not.toContain('.auto-approve-knob {')
     expect(providerDialog).not.toContain('.auto-approve-switch {')
     expect(profilePane).not.toContain('.auto-approve-switch {')
     expect(providerDialog).not.toContain('.auto-approve-knob {')

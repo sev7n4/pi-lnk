@@ -15,6 +15,8 @@ import {
 } from '@lnkpi/shared'
 // S2-1b：resolveModelKey 改读服务端下发目录（归一层注入 rows），不再直读 shared 常量。
 import { resolveModelKey } from '@/constants/studioModels'
+import AppSwitch from '@/components/ui/AppSwitch.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 
 const props = defineProps<{
   modelValue: VideoSettings
@@ -245,14 +247,13 @@ function aspectLabel(value: VideoAspectRatio): string {
           </div>
         </template>
         <template v-else>
-          <input
-            type="range"
+          <AppSlider
+            :model-value="modelValue.duration"
             :min="durationBounds.min"
             :max="durationBounds.max"
-            step="1"
-            class="w-full accent-[var(--neo-text-primary)]"
-            :value="modelValue.duration"
-            @input="patch({ duration: clampVideoDuration(($event.target as HTMLInputElement).value, durationBounds) })"
+            :step="1"
+            aria-label="视频时长"
+            @update:model-value="(v) => patch({ duration: clampVideoDuration(v, durationBounds) })"
           />
           <div class="mt-1 flex justify-between text-[10px]">
             <button
@@ -280,21 +281,13 @@ function aspectLabel(value: VideoAspectRatio): string {
           class="text-[10px] text-[var(--neo-text-muted)]"
           :class="audioSupported ? '' : 'opacity-50'"
         >生成音频</p>
-        <button
-          type="button"
-          role="switch"
+        <AppSwitch
+          :model-value="audioSupported ? (modelValue.generateAudio ?? true) : false"
           :disabled="!audioSupported"
-          :aria-checked="audioSupported ? (modelValue.generateAudio ?? true) : false"
-          class="relative h-[18px] w-8 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-          :class="audioSupported && (modelValue.generateAudio ?? true) ? 'bg-[var(--neo-text-primary)]' : 'bg-[var(--neo-border-strong)]'"
+          aria-label="生成音频"
           :title="audioSupported ? ((modelValue.generateAudio ?? true) ? '生成音频：开' : '生成音频：关') : '当前模型不支持生成音频'"
-          @click="audioSupported && patch({ generateAudio: !(modelValue.generateAudio ?? true) })"
-        >
-          <span
-            class="absolute top-[2px] h-[14px] w-[14px] rounded-full bg-[var(--neo-text-invert)] transition-all"
-            :class="audioSupported && (modelValue.generateAudio ?? true) ? 'left-[16px]' : 'left-[2px]'"
-          />
-        </button>
+          @update:model-value="(v) => audioSupported && patch({ generateAudio: v })"
+        />
       </div>
 
       <div v-if="showCrop" class="mb-3">

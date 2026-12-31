@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useClickOutside } from '@/composables/useClickOutside'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import {
   AUDIO_EMOTION_OPTIONS,
   AUDIO_LANGUAGE_OPTIONS,
@@ -124,15 +125,16 @@ function bumpPitch(delta: number) {
           >
             −
           </button>
-          <input
-            type="range"
-            min="0.5"
-            max="2"
-            step="0.1"
-            :value="modelValue.speed"
-            class="min-w-0 flex-1 accent-[var(--neo-text-primary)]"
-            @input="patch({ speed: Number(($event.target as HTMLInputElement).value) })"
-          >
+          <div class="min-w-0 flex-1">
+            <AppSlider
+              :model-value="modelValue.speed"
+              :min="0.5"
+              :max="2"
+              :step="0.1"
+              aria-label="语速"
+              @update:model-value="(v) => patch({ speed: v })"
+            />
+          </div>
           <button
             type="button"
             class="neo-popover-item rounded px-1.5 py-0.5"
@@ -152,15 +154,16 @@ function bumpPitch(delta: number) {
           >
             −
           </button>
-          <input
-            type="range"
-            min="0.1"
-            max="2"
-            step="0.1"
-            :value="modelValue.volume"
-            class="min-w-0 flex-1 accent-[var(--neo-text-primary)]"
-            @input="patch({ volume: Number(($event.target as HTMLInputElement).value) })"
-          >
+          <div class="min-w-0 flex-1">
+            <AppSlider
+              :model-value="modelValue.volume"
+              :min="0.1"
+              :max="2"
+              :step="0.1"
+              aria-label="音量"
+              @update:model-value="(v) => patch({ volume: v })"
+            />
+          </div>
           <button
             type="button"
             class="neo-popover-item rounded px-1.5 py-0.5"
@@ -180,15 +183,16 @@ function bumpPitch(delta: number) {
           >
             −
           </button>
-          <input
-            type="range"
-            min="-12"
-            max="12"
-            step="1"
-            :value="modelValue.pitch"
-            class="min-w-0 flex-1 accent-[var(--neo-text-primary)]"
-            @input="patch({ pitch: Number(($event.target as HTMLInputElement).value) })"
-          >
+          <div class="min-w-0 flex-1">
+            <AppSlider
+              :model-value="modelValue.pitch"
+              :min="-12"
+              :max="12"
+              :step="1"
+              aria-label="音调"
+              @update:model-value="(v) => patch({ pitch: v })"
+            />
+          </div>
           <button
             type="button"
             class="neo-popover-item rounded px-1.5 py-0.5"
