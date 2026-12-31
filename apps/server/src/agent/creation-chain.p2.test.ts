@@ -129,7 +129,7 @@ export function makePrisma(s: FakeState) {
 				return { ...created }
 			}),
 		},
-		pendingInterruption: { findFirst: vi.fn(async () => null) },
+		pendingInterruption: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
 		story: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },
 		session: {
 			findUnique: vi.fn(async () => ({ id: 'session-1', userId: 'owner-1', canvasData: JSON.stringify(s.canvas), stagedActions: null })),

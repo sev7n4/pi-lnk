@@ -5,6 +5,7 @@ import {
 	CHAIN_REENTRY_PRECONDITIONS,
 	CHAIN_STAGE_IDS,
 	chainImpact,
+	classifyEpisodeSet,
 	checkDegradeDelivery,
 	checkRequiredProducts,
 	compileChainPlan,
@@ -38,7 +39,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
 import { DeliveryExecutionService } from './delivery-execution.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
-import { isScriptFreezeApproved, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
+import { readScriptFreezeApproval, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
 
 /** S1 阶段 id（D16：S1 的完成判据 = Story 行就绪 ⇒ 建链即完成 ⇒ 链从 S2 开始推进）。 */
 const S1_STAGE_ID = 'S1' as const
@@ -88,6 +89,49 @@ function findParameterFormatQuestion(questions: unknown): { id: string } | null 
 		if (idHit || textHit) return { id: item.id }
 	}
 	return null
+}
+
+/**
+ * ⭐ 2027-01-01（规格 D9 / 修 F-11）：参数卡「集数」结构化题（skill 步骤 1 约定题 id = `episode_count`）。
+ * `Story.episodeCount` 是既有列（Prisma 缺省 1，此前只由 StoriesPage 创建时填）⇒
+ * 不补写入源，逐集 `partial` 判定对「缺省 1」的链就是死代码。
+ */
+const AUTO_CREATE_EPISODE_QUESTION_ID = 'episode_count'
+const AUTO_CREATE_EPISODE_QUESTION_TEXT = /集数|几集|多少集/
+
+function findEpisodeCountQuestion(questions: unknown): { id: string } | null {
+	if (!Array.isArray(questions)) return null
+	for (const q of questions) {
+		if (!q || typeof q !== 'object') continue
+		const item = q as { id?: unknown; question?: unknown }
+		if (typeof item.id !== 'string' || !item.id.trim()) continue
+		if (item.id === AUTO_CREATE_EPISODE_QUESTION_ID) return { id: item.id }
+		if (typeof item.question === 'string' && AUTO_CREATE_EPISODE_QUESTION_TEXT.test(item.question)) {
+			return { id: item.id }
+		}
+	}
+	return null
+}
+
+/**
+ * 解析「集数」结构化答案：**只接受恰好一个整数**的答案（`8` / `8 集` / `12 集（推荐）`）；
+ * 区间或多值（`8–12 集`）一律不写（区间不是确定的 N，猜了就是造数）；合法范围 2..99。
+ * 解析不了 ⇒ 返回 null（调用方保持原值、不报错：AC-10）。
+ */
+export function parseEpisodeCountAnswer(questions: unknown, answers: unknown): number | null {
+	const question = findEpisodeCountQuestion(questions)
+	if (!question) return null
+	if (!answers || typeof answers !== 'object') return null
+	const raw = (answers as Record<string, unknown>)[question.id]
+	const parts = Array.isArray(raw)
+		? raw.map((v) => String(v ?? ''))
+		: typeof raw === 'string' ? [raw] : []
+	const text = parts.join(' ').trim()
+	if (!text) return null
+	const nums = [...new Set((text.match(/\d+/g) ?? []).map((v) => Number(v)))]
+	if (nums.length !== 1) return null
+	const n = nums[0]!
+	return Number.isInteger(n) && n >= 2 && n <= 99 ? n : null
 }
 
 /** 链行形状（与 Prisma `CreationChain` 模型逐字段对齐，供控制器零额外读回消费）。 */
@@ -226,6 +270,12 @@ class ChainFreezeProjectionError extends Error {
 	}
 }
 
+/**
+ * S4 已批准但冻结指纹尚未落（定稿写入还没发生）⇒ **等待态**（规格 D5，修 F-5），
+ * 不是 repair：批准→确认→写入之间的 tick 撞 `script_not_frozen` 会把链抖成 needs_repair。
+ */
+class ChainFreezeFinalizePendingError extends Error {}
+
 /** 写前指令/产物锚点守卫失败（如 S3 复用 S2 节点）⇒ 零画布写入并 needs_repair。 */
 class ChainDirectiveError extends Error {
 	constructor(readonly reason: string) {
@@ -356,28 +406,34 @@ export class CreationChainService {
 		threadId?: string,
 	): Promise<CreationChainRow | null> {
 		const existing = await this.prisma.creationChain?.findFirst?.({ where: { sessionId } })
-		if (existing) return existing
 		const gate = await this.prisma.pendingInterruption?.findFirst?.({
 			where: { threadId: threadId?.trim() || sessionId, status: 'answered' },
 			orderBy: { createdAt: 'desc' },
 		})
-		if (!gate) return null
+		if (!gate) return existing
 		let questions: unknown
 		let answers: unknown
 		try {
 			questions = JSON.parse(gate.questionsJson ?? '[]')
 			answers = JSON.parse(gate.answerJson ?? '{}')
 		} catch {
-			return null
+			return existing
 		}
 		const formatQuestion = findParameterFormatQuestion(questions)
-		if (!formatQuestion) return null
+		if (!formatQuestion) return existing
 		const formatAnswer = answers && typeof answers === 'object'
 			? (answers as Record<string, unknown>)[formatQuestion.id]
 			: undefined
-		if (!Array.isArray(formatAnswer) || formatAnswer.length === 0) return null
+		if (!Array.isArray(formatAnswer) || formatAnswer.length === 0) return existing
 		const story = await this.prisma.story?.findFirst?.({ where: { sessionId, userId } })
-		if (!story) return null
+		if (!story) return existing
+		// ⭐ D9（2027-01-01）：先把参数卡「集数」写回 `Story.episodeCount` 再建链
+		//   （S1 的 artifactHash 含 episodeCount ⇒ 必须**先更新后建链**，否则摘要用的还是缺省 1）。
+		const episodeCount = parseEpisodeCountAnswer(questions, answers)
+		if (episodeCount !== null && (story as { episodeCount?: number }).episodeCount !== episodeCount) {
+			await this.prisma.story?.update?.({ where: { id: story.id }, data: { episodeCount } })
+		}
+		if (existing) return existing
 		return this.createForSession(sessionId, userId, 'drama_short')
 	}
 
@@ -398,15 +454,13 @@ export class CreationChainService {
 				detail: r?.detail ?? undefined,
 			}
 		})
-		const gate = await this.prisma.pendingInterruption?.findFirst?.({
-			where: { threadId: chain?.sessionId, status: 'answered' },
-			orderBy: { createdAt: 'desc' },
-		})
-		const pendingScriptFreezeApproved = !!gate && isScriptFreezeApproved({
-			status: gate.status,
-			questionsJson: gate.questionsJson ?? null,
-			answerJson: gate.answerJson ?? null,
-		})
+		// ⭐ D7（2027-01-01 / 修 F-4）：冻结批准事实**按 intent 查最近一条** script_freeze 门。
+		//   逐集后已答门变多（C2 首集样片等）：取「最近一条已答门」会把已批准结论翻回 false
+		//   ⇒ confirmHardStage('S4') 抛 script_freeze_approval_required、写路径拒绝投影。
+		const pendingScriptFreezeApproved = await readScriptFreezeApproval(
+			this.prisma.pendingInterruption,
+			chain?.sessionId,
+		)
 		const story = chain?.storyId
 			? (await this.prisma.story?.findUnique?.({ where: { id: chain.storyId } }))
 				?? (await this.prisma.story?.findFirst?.({ where: { sessionId: chain.sessionId } }))
@@ -757,8 +811,20 @@ export class CreationChainService {
 				const nodeIds = contents.map((c) => c.nodeId)
 				if (stageId === plan.gates.hardFreeze) {
 					// ⭐ 2026-12-29 裁决：写定稿路径是唯一冻结 producer；链只读核验事实，绝不重复投影。
+					// 2027-01-01（规格 D6）：核验入参带集号；directive 注入路径无集号来源 ⇒
+					// 从落库后的画布按 nodeId 回填（回填不到 ⇒ episode 缺省 ⇒ v2 摘要不通过；
+					// 只影响注入路径，生产发现路径拿的是 discovery.found 自带集号）。
 					const story = await tx.story.findFirst({ where: { sessionId } })
-					const failure = verifyScriptFreeze(story, contents.map((c) => c.content))
+					const episodeByNode = new Map(
+						discoverStageArtifacts(outcome.canvas, 'S4').found
+							.filter((f) => typeof f.episode === 'number')
+							.map((f) => [f.nodeId, f.episode!] as const),
+					)
+					const failure = verifyScriptFreeze(
+						story,
+						contents.map((c) => ({ episode: episodeByNode.get(c.nodeId), content: c.content })),
+						0,
+					)
 					if (failure) throw new ChainFreezeProjectionError(failure)
 				}
 				let artifactHash: string
@@ -887,7 +953,9 @@ export class CreationChainService {
 	 *   `stage_artifact_legacy_ep_title`（**不得**静默当 S3/S4：旧形态只有一层分集节点 ⇒
 	 *   结构上也分不出 S3/S4 ⇒ 误分类会把「剧本」当「梗概」⇒ S4 冻结锚到梗概节点）。
 	 * - **集数 SSOT = `Story.episodeCount` 既有列**（禁模型自报 / 禁 directive 自报 / 禁造数）。
-	 * - **S4 是硬门**：冻结未批准 ⇒ 发现路径**不得**把 S4 标 done（沿用 `script_freeze_required` 交回语义）。
+	 * - **S4 是硬门（2027-01-01 起为「完成闸」）**：集号集合 `complete` 之后冻结未批准 ⇒
+	 *   发现路径**不得**把 S4 标 done（`script_freeze_required` 交回）；`partial` 期间不问、不 done；
+	 *   已批准但定稿指纹未落 ⇒ `running` + `script_finalize_pending`（等待，不判 repair）。
 	 * - ⭐ **S4 冻结投影与写路径逐字一致**（F-1）：S4 标 done ⇒ `Story.contentHash` 非 null
 	 *   （沿用既有唯一 producer `ScriptFreezeProjectionService.projectOnTextWrite`，禁另写一份 hash 逻辑）。
 	 *   投影与阶段事实 upsert **同事务** ⇒ 投影失败 ⇒ 一起回滚 ⇒ 零半成品；
@@ -902,15 +970,8 @@ export class CreationChainService {
 		nowMs?: number,
 	): Promise<ReturnType<typeof decideChainStep>> {
 		const stageId = decision.stageId
-		// ① 硬门优先（S4 冻结）：冻结未批准 ⇒ 绝不把 S4 标 done（发现路径不得绕过冻结校验）。
-		if (stageId === plan.gates.hardFreeze) {
-			const stageFact = facts.stages.find((s) => s.stageId === stageId)
-			if (!facts.pendingScriptFreezeApproved && !stageFact?.confirmed) {
-				await this.updateChainState(chainId, 'awaiting_user', stageId)
-				await this.updateStageDetail(chainId, stageId, 'script_freeze_required')
-				return { kind: 'handoff', stageId, reason: 'script_freeze_required' }
-			}
-		}
+		// ①（2027-01-01 规格 D4/D5）S4 冻结闸**不再是进入闸**：判定下移到 discovery 之后
+		//    （集号 complete 才征确认，见下方 ⑤'）⇒ 草稿未齐时不抢答、也不把 S4 标 done。
 		// ② 画布快照（**零写**：build 返回 null ⇒ skipped_no_ops ⇒ canvasData 完全不写）。
 		//    ⭐ F-3：快照取不到（治理通道退让 `skipped_staged` / 会话不存在）⇒ **独立 reason**
 		//    `canvas_snapshot_unavailable`——「staged 退让」是**可恢复**状态（staged 应用后即可发现），
@@ -956,12 +1017,30 @@ export class CreationChainService {
 			}
 			return { kind: 'noop' }
 		}
-		// ④ 集数核验（S3 / S4）：SSOT = `Story.episodeCount`（既有列，零迁移）。
-		//    `episodeCount <= 1` ⇒ **不核验**（Prisma default 1 不得造成假红）。
+		// ④ 集号集合判定（S3 / S4；2027-01-01 规格 D2/D3）：SSOT = `Story.episodeCount`（既有列，零迁移）。
+		//    唯一口径 `classifyEpisodeSet`（shared）：`invalid` 才判死；`partial` = 逐集进行中（running）。
+		//    `episodeCount <= 1`（N 未知）⇒ 走旧整段语义（连续前缀非空即 complete，不假红）。
+		let episodeCount = 0
 		if (stageId === 'S3' || stageId === 'S4') {
-			const episodeCount = await this.readEpisodeCount(chainId, sessionId)
-			if (episodeCount > 1 && discovery.found.length !== episodeCount) {
-				return this.markRepair(chainId, stageId, 'episode_count_mismatch')
+			episodeCount = await this.readEpisodeCount(chainId, sessionId)
+			const verdict = classifyEpisodeSet(
+				discovery.found.map((f) => ({ episode: f.episode })),
+				episodeCount,
+			)
+			if (verdict.kind === 'invalid') {
+				return this.markRepair(chainId, stageId, verdict.reason)
+			}
+			if (verdict.kind === 'partial') {
+				return this.holdPartialStage(chainId, sessionId, stageId, facts, nowMs)
+			}
+		}
+		// ⑤' S4 **完成闸**（规格 D5）：集号 complete 之后才征冻结确认 —— 草稿未齐不问、不 done。
+		if (stageId === plan.gates.hardFreeze) {
+			const stageFact = facts.stages.find((s) => s.stageId === stageId)
+			if (!facts.pendingScriptFreezeApproved && !stageFact?.confirmed) {
+				await this.updateChainState(chainId, 'awaiting_user', stageId)
+				await this.updateStageDetail(chainId, stageId, 'script_freeze_required')
+				return { kind: 'handoff', stageId, reason: 'script_freeze_required' }
 			}
 		}
 		// ⑤ S5 机检输入**从画布回读**（`data.storyboard`，P1 落库元数据）⇒ 无需 directive 注入。
@@ -987,7 +1066,16 @@ export class CreationChainService {
 				//    ⇒ 天然幂等，且顺带获得「冻结后被篡改」检测（script_modified_after_freeze）。
 				if (stageId === plan.gates.hardFreeze) {
 					const story = await tx.story.findFirst({ where: { sessionId } })
-					const failure = verifyScriptFreeze(story, contents.map((c) => c.content))
+					// v2 清单摘要核验：发现集号（discovery.found[].episode）+ N 一起传入（规格 D6）。
+					const failure = verifyScriptFreeze(
+						story,
+						contents.map((c, idx) => ({ episode: discovery.found[idx]?.episode, content: c.content })),
+						episodeCount,
+					)
+					if (failure === 'script_not_frozen') {
+						// ⭐ D5（修 F-5）：已批准但指纹尚未落（定稿写入还没发生）⇒ **等待**，不判 repair。
+						throw new ChainFreezeFinalizePendingError()
+					}
 					if (failure) throw new ChainFreezeProjectionError(failure)
 				}
 				// ⭐ hash 口径与既有 directive 路径**逐字一致**（多节点按 nodeId 排序做确定性摘要）
@@ -1033,6 +1121,9 @@ export class CreationChainService {
 				})
 			})
 		} catch (err) {
+			if (err instanceof ChainFreezeFinalizePendingError) {
+				return this.holdFinalizePending(chainId, stageId, facts)
+			}
 			// ⭐ F-2：冻结投影失败必须映射到**自己的 reason**（与写路径逐字一致），
 			//    否则会被报成 `stage_execution_failed` ⇒ reason 语义错 ⇒ 上层/用户拿到错误的可执行原因。
 			const reason = err instanceof ChainFreezeProjectionError ? err.reason
@@ -1041,6 +1132,62 @@ export class CreationChainService {
 			return this.markRepair(chainId, stageId, reason)
 		}
 		return decision
+	}
+
+	/**
+	 * 逐集 `partial`（集号连续但未齐）⇒ 阶段与链保持 **running**（规格 D3）：
+	 * - 先过活性判活（既有口径）：停滞 ⇒ `awaiting_user` + `stage_artifact_stalled`（自愈闭集内）；
+	 * - 有活动 ⇒ 保持 running；**仅当状态变化时写库**（5s tick 不得刷 updatedAt 与写放大，AC-8）。
+	 */
+	private async holdPartialStage(
+		chainId: string,
+		sessionId: string,
+		stageId: ChainStageId,
+		facts: ChainExecutionFacts,
+		nowMs?: number,
+	): Promise<ReturnType<typeof decideChainStep>> {
+		const stageFact = facts.stages.find((x) => x.stageId === stageId)
+		const liveness = await this.readLiveness(sessionId, nowMs ?? Date.now())
+		if (liveness.stalled) {
+			if (facts.state === 'awaiting_user' && stageFact?.detail === 'stage_artifact_stalled') {
+				return { kind: 'noop' as const }
+			}
+			await this.updateChainState(chainId, 'awaiting_user', stageId)
+			await this.updateStageDetail(chainId, stageId, 'stage_artifact_stalled')
+			return { kind: 'handoff' as const, stageId, reason: 'stage_artifact_stalled' }
+		}
+		const stageChanged = stageFact?.status !== 'running' || (stageFact?.detail ?? null) !== null
+		if (stageChanged) {
+			await this.prisma.creationChainStage?.updateMany?.({
+				where: { chainId, stageId },
+				data: { status: 'running', detail: null },
+			})
+		}
+		if (facts.state !== 'running') await this.updateChainState(chainId, 'running', stageId)
+		return { kind: 'noop' as const }
+	}
+
+	/**
+	 * S4 已批准、定稿指纹尚未落（`contentHash == null`）⇒ **等待态**（规格 D5 / AC-4）：
+	 * 阶段与链保持 running + `detail='script_finalize_pending'`（非 repair），
+	 * 等写路径首次定稿写入把 v2 清单摘要落到 `Story.contentHash` 后，下一 tick 核验通过即 done。
+	 */
+	private async holdFinalizePending(
+		chainId: string,
+		stageId: ChainStageId,
+		facts: ChainExecutionFacts,
+	): Promise<ReturnType<typeof decideChainStep>> {
+		const stageFact = facts.stages.find((x) => x.stageId === stageId)
+		const settled = facts.state === 'running'
+			&& stageFact?.status === 'running'
+			&& stageFact?.detail === 'script_finalize_pending'
+		if (settled) return { kind: 'noop' as const }
+		await this.prisma.creationChainStage?.updateMany?.({
+			where: { chainId, stageId },
+			data: { status: 'running', detail: 'script_finalize_pending' },
+		})
+		if (facts.state !== 'running') await this.updateChainState(chainId, 'running', stageId)
+		return { kind: 'noop' as const }
 	}
 
 	/**

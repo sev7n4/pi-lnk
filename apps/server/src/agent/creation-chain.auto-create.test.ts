@@ -52,9 +52,11 @@ function fixture(opts: {
 				id: 'story-1', sessionId: 'session-1', userId: 'owner-1',
 				title: '某剧', synopsis: '', episodeCount: 3,
 			}),
+			update: vi.fn(async () => ({ id: 'story-1' })),
 		},
 		pendingInterruption: {
 			findFirst: vi.fn(async () => gate),
+			findMany: vi.fn(async () => []),
 		},
 	}
 	const prisma = { ...tx, $transaction: vi.fn(async (fn: (c: typeof tx) => Promise<unknown>) => fn(tx)) }
@@ -144,6 +146,75 @@ describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决
 		})
 		const svc = new CreationChainService(prisma as never)
 		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
+		expect(tx.creationChain.create).not.toHaveBeenCalled()
+	})
+})
+
+describe('CreationChainService.autoCreateFromParameterAnswer · AC-10 集数写回（D9）', () => {
+	const episodeQuestion = { id: 'episode_count', question: '一共多少集？', options: [{ label: '8 集', value: '8' }] }
+	const baseQuestions = [
+		{ id: 'genre', question: '类型？', options: [] },
+		{ id: 'format', question: '单集格式？', options: [] },
+		episodeQuestion,
+	]
+	const baseAnswers = { genre: ['悬疑'], format: ['短剧 60–90 秒/集'] }
+
+	it('AC-10a：回答 `episode_count = 8 集` ⇒ 写回 Story.episodeCount=8，且先写回后建链', async () => {
+		const { prisma, tx, created } = fixture({
+			questions: baseQuestions,
+			answers: { ...baseAnswers, episode_count: ['8 集'] },
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.story.update).toHaveBeenCalledTimes(1)
+		expect(tx.story.update).toHaveBeenCalledWith({ where: { id: 'story-1' }, data: { episodeCount: 8 } })
+		const updateOrder = tx.story.update.mock.invocationCallOrder[0]!
+		const createOrder = tx.creationChain.create.mock.invocationCallOrder[0]!
+		expect(updateOrder).toBeLessThan(createOrder)
+	})
+
+	it('AC-10b：区间/多值（`8–12 集`）不是确定的 N ⇒ 不写回、不报错，仍正常建链', async () => {
+		const { prisma, tx } = fixture({
+			questions: baseQuestions,
+			answers: { ...baseAnswers, episode_count: ['8–12 集'] },
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe('chain-auto')
+		expect(tx.story.update).not.toHaveBeenCalled()
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+
+	it('AC-10c：越界/非法（`1 集` / `100 集`）⇒ 不写回（合法范围 2..99）', async () => {
+		for (const value of ['1 集', '100 集']) {
+			const { prisma, tx } = fixture({
+				questions: baseQuestions,
+				answers: { ...baseAnswers, episode_count: [value] },
+			})
+			const svc = new CreationChainService(prisma as never)
+			await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')
+			expect(tx.story.update).not.toHaveBeenCalled()
+		}
+	})
+
+	it('AC-10d：同值回填 ⇒ 不产生无谓写（episodeCount 已相等）', async () => {
+		const { prisma, tx } = fixture({
+			questions: baseQuestions,
+			answers: { ...baseAnswers, episode_count: ['3'] },
+		})
+		const svc = new CreationChainService(prisma as never)
+		await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')
+		expect(tx.story.update).not.toHaveBeenCalled()
+	})
+
+	it('AC-10e：已有链时仍回填集数（幂等建链 + 集数修正）', async () => {
+		const { prisma, tx } = fixture({
+			existingChain: true,
+			questions: baseQuestions,
+			answers: { ...baseAnswers, episode_count: ['12 集'] },
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe('chain-existing')
+		expect(tx.story.update).toHaveBeenCalledWith({ where: { id: 'story-1' }, data: { episodeCount: 12 } })
 		expect(tx.creationChain.create).not.toHaveBeenCalled()
 	})
 })

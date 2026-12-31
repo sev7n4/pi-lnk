@@ -1,6 +1,6 @@
 # 短剧逐集剧本流水线实施计划（P1）
 
-> 状态：待用户确认规格 §14 三处建议裁决后执行（2027-01-01）
+> 状态：§14 三项已确认（2027-01-01）；M1–M5 已实现（代码 + skill 0.7.0 + 门禁 + web 标签），待 PR 合并与部署授权（**合并/部署/生产取证需单独授权**）
 > 对应规格：`docs/superpowers/specs/2027-01-01-per-episode-script-pipeline-design.md`
 > 决策来源：`docs/discussion/2026-12-31-script-writing-skill-benchmark-review-discussion.md` §9/§10
 > 分支约定：每个里程碑独立分支 + PR + squash merge；合并/部署/生产取证需单独授权。基线 origin/master `5dddfcb07`。
@@ -62,7 +62,7 @@
    - 版本 0.7.0 + 变更记录；
    - 逐集协议（规格 图 1 / D11）：删「S4 剧本消费 S3 节点 id 全集」「先回读全部 EPnn 梗概 节点 id 全集」「全部梗概节点非空正文落盘后自动接力 S4」；写「EPk 梗概 → EPk 剧本 → 本集流水 → 下一集」；
    - C2 提问（k=1 后，ask_user 短问）；
-   - 账本节点 `本集流水 · EPnn · <剧名>` 六小节 + **标题不得以 `EPnn ` 开头** 的禁令；
+   - 账本节点 `本集流水 · EPnn · <剧名>` 五小节（见规格 §5.8）+ **标题不得以 `EPnn ` 开头** 的禁令；
    - 冻结锚说明改为「全 N 集清单摘要（v2）+ 批准后逐集原样重写定稿」。
 2. `scripts/verify-drama-s3-layer.ts`：版本断言 `0.7.0`；替换被删交接句断言为逐集/账本/C2 断言；同步其变异自检文本；跑 `DRAMA_S3_LAYER_MUTATION_SELFTEST` 自检确认转红。
 3. 不动 `description` 冻结原文与反例划界（门禁 ④ 仍断言逐字一致）。

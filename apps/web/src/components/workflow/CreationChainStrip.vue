@@ -158,6 +158,10 @@ const stageReasonLabel = computed(() => {
     script_not_frozen: '剧本尚未冻结',
     script_modified_after_freeze: '剧本冻结后被改动',
     script_freeze_required: '需确认剧本冻结',
+    script_finalize_pending: '已确认冻结，等待定稿逐集写入',
+    episode_sequence_gap: '分集产物集号不连续（缺少中间集或未从 EP01 起）',
+    episode_duplicate: '分集产物存在重复集号',
+    episode_exceeds_expected: '分集产物集号超出设定集数',
     execution_confirm_required: '需确认执行交付',
     canvas_snapshot_unavailable: '画布快照暂不可用',
   }
