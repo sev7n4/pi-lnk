@@ -139,8 +139,12 @@ export function validateStoryboardTable(
       errors.push(`第 ${lineNo} 行 Shot ID 非法（应为 Sxx 或 V01·Sxx）`)
       continue
     }
-    if (seenShots.has(id.shotId)) errors.push(`第 ${lineNo} 行重复 Shot ID ${id.shotId}`)
-    seenShots.add(id.shotId)
+    // 唯一性按「完整 Shot ID」判：分组前缀 Vxx 是镜号命名空间的一部分
+    //（skill 约定「S03A 每场重新起编」⇒ V01·S01 与 V02·S01 是两个不同的镜，
+    //  但裸 S01 与 S01 仍互斥）。旧的全表裸 shotId 去重会把合法多场景表误判为重复。
+    const shotKey = id.videoNodeId ? `${id.videoNodeId}·${id.shotId}` : id.shotId
+    if (seenShots.has(shotKey)) errors.push(`第 ${lineNo} 行重复 Shot ID ${shotKey}`)
+    seenShots.add(shotKey)
 
     const durMatch = DURATION_CELL.exec(cells[idxDuration] ?? '')
     if (!durMatch) {

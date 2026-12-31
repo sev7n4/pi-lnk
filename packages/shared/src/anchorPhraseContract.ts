@@ -20,8 +20,8 @@ const ANCHOR_LINE = /(anchor\s*(?:phrase)?|锚定短语|锚点短语)\s*[:：=]?
 /** 成对引号：「」/“”/『』/""/'' —— 基准卡里 anchor 串通常带引号。 */
 const QUOTED = /[「『“"']([^「』“”"']{4,})[」』”"']/
 
-/** 时间分段标记：`[0-4s]` 或 `0–4s：`（半角/全角连字符都认）。单一真源，供 beat 覆盖与分镜表契约共用。 */
-export const TIME_SEGMENT_MARKER = /\[?\s*(\d+)\s*[-–~]\s*(\d+)\s*s\s*\]?[:：]?/g
+/** 时间分段标记：`[0-4s]` 或 `0–4s：`（半角/全角连字符都认；2026-12-31 起支持小数秒如 `2.5s-4.5s`）。单一真源，供 beat 覆盖与分镜表契约共用。 */
+export const TIME_SEGMENT_MARKER = /\[?\s*(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)\s*s\s*\]?[:：]?/g
 const BEAT_MARKER = TIME_SEGMENT_MARKER
 
 export interface AnchorSegment {

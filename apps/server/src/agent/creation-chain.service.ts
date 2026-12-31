@@ -14,9 +14,11 @@ import {
 	isVideoTimelineRenderEnabled,
 	resolveVideoModelCapabilities,
 	stageArtifactNodeIds,
+	serializeStoryboardScriptToTable,
 	storyboardToClips,
 	validateChainPlan,
 	validateDeliveryPlan,
+	validateStoryboardScript,
 	validateStoryboardTable,
 	type CanvasAction,
 	type CanvasData,
@@ -28,6 +30,7 @@ import {
 	type ChainStageFact,
 	type ChainStageId,
 	type DeliveryPlan,
+	type StoryboardScript,
 	type TimelineExport,
 } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
@@ -131,6 +134,8 @@ export interface ChainStoryboardMeta {
 	gatewayModelId?: string
 	assetNodeIds?: string[]
 	nodeBindings?: Record<string, string>
+	/** 可选：结构化分镜脚本（编辑面真源）。缺省 = 旧路径（纯 markdown 镜头表继续合法）。 */
+	script?: StoryboardScript
 }
 
 export interface ChainS6CompileDirective {
@@ -1140,8 +1145,17 @@ export class CreationChainService {
 	): string | undefined {
 		if (!sb?.modelKey) return 'storyboard_input_missing'
 		if (!table.trim()) return 'storyboard_table_missing'
-		const { maxDuration } = resolveVideoModelCapabilities(sb.modelKey, sb.gatewayModelId)
-		if (!validateStoryboardTable(table, { maxDuration }).ok) return 'storyboard_table_invalid'
+		const capabilities = resolveVideoModelCapabilities(sb.modelKey, sb.gatewayModelId)
+		// 2026-12-31：结构化分镜脚本存在时先校验脚本本身，再比对「序列化串 == table == content」
+		//（单一真源防漂移：任一不等即 storyboard_form_table_drift）；无 script 时两步跳过 ⇒ 旧路径逐字节不变。
+		if (sb.script) {
+			if (!validateStoryboardScript(sb.script, capabilities).ok) return 'storyboard_script_invalid'
+			const serialized = serializeStoryboardScriptToTable(sb.script).trim()
+			if (serialized !== table.trim() || (sb.table ? sb.table.trim() !== serialized : false)) {
+				return 'storyboard_form_table_drift'
+			}
+		}
+		if (!validateStoryboardTable(table, { maxDuration: capabilities.maxDuration }).ok) return 'storyboard_table_invalid'
 		if (sb.table && sb.table.trim() !== table.trim()) return 'storyboard_table_drift'
 		const assetIds = new Set(sb.assetNodeIds ?? [])
 		if (!assetIds.size) return 'storyboard_asset_anchor_missing'

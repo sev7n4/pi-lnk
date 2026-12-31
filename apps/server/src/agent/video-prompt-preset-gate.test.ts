@@ -145,9 +145,25 @@ describe('AgentCanvasToolsService video prompt preset gate', () => {
     expect(result).toMatchObject({ confirmed: false, reason: 'invalid_time_segments' })
   })
 
-  it('rejects time segments on a 5s short shot', async () => {
+  it('accepts continuous time segments on a 5s short shot (2026-12-31 <8s 禁令已删)', async () => {
     const preset = validPreset()
     preset.timeSegments = [{ startSec: 0, endSec: 5, action: 'one action' }]
+    videoNode({
+      prompt: promptFor(preset),
+      videoPromptPreset: preset,
+      videoSettings: { duration: 5 },
+    })
+    const result = await svc.proposeGeneration({ sessionId: 's1', userId: 'u1', nodeId: 'video-1' })
+    expect('summary' in result).toBe(true)
+    expect(canvas.nodes[0]?.data?.status).toBe('pending_confirm')
+  })
+
+  it('still rejects discontinuous time segments on a 5s short shot', async () => {
+    const preset = validPreset()
+    preset.timeSegments = [
+      { startSec: 0, endSec: 2, action: 'first' },
+      { startSec: 3, endSec: 5, action: 'second' },
+    ]
     videoNode({
       prompt: promptFor(preset),
       videoPromptPreset: preset,

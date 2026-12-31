@@ -158,6 +158,9 @@ function validateCameraValue(key: keyof VideoPromptPresetData['camera'], value: 
  * 区间连续、不重叠、从 0 起、末段覆盖 duration 的纯区间校验（单一真源）。
  * 供 preset 硬门与分镜表 Beat 时间轴契约共用；8s / continuousTake 策略不在此层。
  */
+/** 时间边界浮点容差（支持 `2.5s-4.5s` 这类小数秒分段）。 */
+const SEGMENT_EPSILON = 1e-6
+
 export function validateTimeSegmentIntervals(
   segments: VideoPromptPresetTimeSegment[],
   duration?: number,
@@ -174,14 +177,14 @@ export function validateTimeSegmentIntervals(
       return `时间分段 ${index + 1} 缺少动作描述`
     }
     if (index === 0) {
-      if (segment.startSec !== 0) return '第一个时间分段必须从 0 秒开始'
-    } else if (segment.startSec !== previousEnd) {
+      if (Math.abs(segment.startSec - 0) > SEGMENT_EPSILON) return '第一个时间分段必须从 0 秒开始'
+    } else if (Math.abs(segment.startSec - previousEnd!) > SEGMENT_EPSILON) {
       return `时间分段 ${index + 1} 与前一段不连续`
     }
     previousEnd = segment.endSec
   }
 
-  if (duration !== undefined && previousEnd !== duration) {
+  if (duration !== undefined && Math.abs(previousEnd! - duration) > SEGMENT_EPSILON) {
     return '最后一个时间分段必须覆盖到声明的 duration'
   }
   return null
@@ -199,9 +202,9 @@ function validateTimeSegments(input: {
   if (needsSegments && !hasSegments) {
     return 'duration>=8 且 continuousTake=true 时必须提供时间分段'
   }
-  if (duration !== undefined && duration < 8 && hasSegments) {
-    return 'duration<8 的短镜不得写时间分段'
-  }
+  // 2026-12-31：原「duration<8 的短镜不得写时间分段」禁令已按
+  // 2026-12-31-drama-storyboard-structured-script-form-design.md §12.3 Q4 删除——
+  // 任何合法时长都允许逐段 timeSegments（连续/覆盖校验照跑），段密度由分镜脚本 warnings 提示。
   if (!hasSegments) return null
   return validateTimeSegmentIntervals(segments!, duration)
 }

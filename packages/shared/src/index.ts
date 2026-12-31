@@ -110,6 +110,7 @@ export * from './creationChainStep'
 export * from './creationChainDiscovery'
 export * from './degradeDeliveryContract'
 export * from './storyboardToClips'
+export * from './storyboardScriptContract'
 
 // 机器载荷清单（K4 单一来源，H1-e）：web 渲染面过滤用，见 machinePayloads.ts 文档。
 export * from './machinePayloads'

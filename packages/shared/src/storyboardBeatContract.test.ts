@@ -158,4 +158,20 @@ describe('validateStoryboardTable', () => {
     expect(verdict.ok).toBe(false)
     expect(verdict.errors.join('\n')).toContain('重复 Shot ID S01')
   })
+
+  it('不同分组下的同名镜号（V01·S01 与 V02·S01）合法——镜号每场重新起编', () => {
+    const verdict = validateStoryboardTable(
+      table([row('V01·S01', '[0-3s] 甲', '3s'), row('V02·S01', '[0-3s] 乙', '3s')]),
+    )
+    expect(verdict.errors).toEqual([])
+    expect(verdict.ok).toBe(true)
+  })
+
+  it('同一分组下重复镜号（V01·S01 两次）仍转红', () => {
+    const verdict = validateStoryboardTable(
+      table([row('V01·S01', '[0-3s] 甲', '3s'), row('V01·S01', '[0-3s] 乙', '3s')]),
+    )
+    expect(verdict.ok).toBe(false)
+    expect(verdict.errors.join('\n')).toContain('重复 Shot ID V01·S01')
+  })
 })
