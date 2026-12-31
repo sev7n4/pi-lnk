@@ -1,6 +1,6 @@
 # Seed-Audio 1.5 专用 dock 面板 + 变换回执 UI 设计规格
 
-状态：待评审（设计稿，2026-12-31）
+状态：已评审确认（2027-01-01 用户确认：①翻配默认派生成片 video 并自动连线、`includeVideo` 可关；②dock 发起变换即执行、服务端自动建锚点；③面板不显示积分数、不加 BYOK 徽标，与既有面板一致）
 前置：Seed-Audio 1.5 P0/P1（生成四类任务 + 分轨/翻配变换）已上线（PR #1202，squash `69b777ae2`）；agent 可用性补口（attach_refs 收 audio / 预置音色回填 / skill 与 prompt-registry 同步）见 PR #1214。
 分支约定：实现走 feature 分支 + PR + squash merge。
 
@@ -32,7 +32,7 @@
 
 **做**
 
-- `SeedAudioDockPanel.vue`：六类任务 chip、参考素材条（含音频/视频本地上传）、提示词（`@音频N` 插入）、预置音色、参数抽屉、校验提示条、BYOK 徽标、生成/开始变换按钮。
+- `SeedAudioDockPanel.vue`：六类任务 chip、参考素材条（含音频/视频本地上传）、提示词（`@音频N` 插入）、预置音色、参数抽屉、校验提示条、生成/开始变换按钮（**不显示积分数、不显示 BYOK 徽标**，底部动作条与既有 `AudioDockPanel` 同构——用户 2027-01-01 裁决）。
 - 生成链路补齐：`GenerateAudioDto` 透传、`studio.controller` 传参、前端 `AudioGenerateOptions` / `useNodeGeneration.generateForNode` 读取节点 data 组装 Seed 参数、`runAudioGeneration`（agent 路径）同字段回退读取。
 - 变换用户通道：`POST /audio-transform/start`（AuthGuard），服务端建任务锚点 + 自动连线 + detached worker 复用 `runAudioTransform`；worker 补「锚点→派生节点」与「源→锚点」连线。
 - `seedAudioTransform` 回执 UI：锚点节点卡摘要（`CanvasNodeAudio`）、检查器区（`MediaInspectorDrawer`）、成片 video 节点卡角标与字幕入口、派生音轨卡序号/类型角标。
@@ -217,7 +217,7 @@ flowchart LR
    - 生成态：`DockPromptSection`（占位符按任务切换）+ 音色选择器（仅参考音频/参考视频）+ 约束提示条。
    - 变换态：参考条隐藏，改「源资产」选择器（分轨列有 `url` 的 audio 节点，翻配列有 `url` 的 video 节点；默认选中当前节点若类型匹配且有 `url`，否则首个候选，无候选则禁用并提示「画布上还没有可用的音频/视频节点」）+ 任务特有字段（分轨：拆分策略输入框，必填；翻配：目标语种下拉，必填）+ 选项区。
 5. **参数抽屉**：可折叠，默认折叠只显示「输出格式 / 采样率」两项；展开后显示语速/响度/音高（仅生成类）与水印开关（默认关）。分轨/翻配不渲染语速/响度/音高（provider 对其显式报错）。
-6. **底部动作条**：左侧 BYOK 徽标（文案「BYOK · 方舟 Key 计费」，**不**显示静态积分数，避免与定价档未定冲突；定价拍板后另改）；右侧主按钮：
+6. **底部动作条**：左侧 `UniversalModelSelector`（与既有 `AudioDockPanel` 同构）；**不渲染 `DockCreditBadge`、不加 BYOK 徽标**（用户 2027-01-01 裁决：BYOK 用户自行承担方舟费用、与本产品积分无关；定价档拍板前不显示任何积分/费用文案，保持与既有面板一致）；右侧主按钮：
    - 生成态：`DockGenerateButton`（`disabled = !generating && !validate.ok`），hover/title 展示阻断原因；保留现有 `DockGenerateButton` 组件。
    - 变换态：普通主按钮「开始分轨（派生新节点）」/「开始翻配（派生新节点）」，本地 `busy` 状态防连点，成功后提示「已创建任务节点，结果将派生到右侧」。
 
@@ -318,7 +318,7 @@ flowchart LR
 | 并发/重复点击 | 按钮本地 busy 防连点；同一源重复发起会产生多个任务锚点（v1 不阻止，按独立任务计费；如需要可后续加去重） |
 | 音频/视频本地上传 | `persistMediaUrl`/上传服务对 audio/video MIME 的支持需实现前核实；不支持则 `+` 仅保留图片/音频中已支持项并在提示条说明「从画布连线挂载」 |
 | 30 语种码表 | 仓内无现成清单；实现前按官方文档核对后落 shared 常量，不凭记忆写 |
-| 计费文案 | 定价档未拍板；面板只显示 BYOK 徽标，不写死积分数字 |
+| 计费文案 | 定价档未拍板；面板**不显示积分、不显示 BYOK 徽标**（2027-01-01 用户裁决），保持与既有 `AudioDockPanel` 底部动作条一致 |
 | 布局遮挡 | 自动派生节点按固定偏移布局，可能与既有节点重叠（与现有 worker 同风险）；沿用现状，不回退为整图重排 |
 
 ## 12. 后续包（本包外）

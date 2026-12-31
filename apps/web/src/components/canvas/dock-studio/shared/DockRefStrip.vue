@@ -13,11 +13,19 @@ const props = withDefaults(
     showAddUpload?: boolean
     addUploadDisabled?: boolean
     addUploadBusy?: boolean
+    /** 可选：显式覆盖芯片角标（如 Seed-Audio 的「音频1…」）；未命中仍走 resolveRefRoleLabel。 */
+    roleLabelOverrides?: Record<string, string>
+    /** 可选：逐芯片决定是否可点击插入 @mention（Seed-Audio 只允许音频 ref）。 */
+    isMentionable?: (ref: NodeRef) => boolean
+    addUploadTitle?: string
+    addUploadAriaLabel?: string
   }>(),
   {
     showAddUpload: false,
     addUploadDisabled: false,
     addUploadBusy: false,
+    addUploadTitle: '上传参考图',
+    addUploadAriaLabel: '上传参考图',
   },
 )
 
@@ -25,7 +33,7 @@ const roleLabels = computed(() => {
   const mode = props.videoMode ?? 'text_to_video'
   const map = new Map<string, string>()
   for (const refItem of props.refs) {
-    const label = resolveRefRoleLabel(refItem, props.refs, mode)
+    const label = props.roleLabelOverrides?.[refItem.refId] ?? resolveRefRoleLabel(refItem, props.refs, mode)
     if (label) map.set(refItem.refId, label)
   }
   return map
@@ -97,6 +105,7 @@ function onDragEnd() {
         :key="refItem.refId"
         :ref-item="refItem"
         :role-label="roleLabels.get(refItem.refId)"
+        :mentionable="isMentionable ? isMentionable(refItem) : true"
         draggable
         :dragging="dragRefId === refItem.refId"
         :drag-over="dragOverRefId === refItem.refId"
@@ -114,8 +123,8 @@ function onDragEnd() {
         class="dock-ref-strip__add"
         :class="{ 'is-prominent': addUploadProminent, 'is-busy': addUploadBusy }"
         :disabled="addUploadDisabled || addUploadBusy"
-        :title="addUploadBusy ? '上传中…' : '上传参考图'"
-        aria-label="上传参考图"
+        :title="addUploadBusy ? '上传中…' : addUploadTitle"
+        :aria-label="addUploadAriaLabel"
         @click="emit('addUpload')"
       >
         <span v-if="addUploadBusy" class="dock-ref-strip__add-busy">…</span>

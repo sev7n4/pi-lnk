@@ -61,6 +61,8 @@ const emit = defineEmits<{
   export: []
   continueShot: []
   refine: []
+  /** Seed-Audio 变换已发起（服务端已建锚点）：宿主刷新画布并轮询锚点终态 */
+  transformStarted: [anchorNodeId: string]
   /** ---- 快捷工具行 ---- */
   edit: []
   slice: [cols: number, rows: number]
@@ -222,6 +224,7 @@ onUnmounted(() => {
             @export="emit('export')"
             @continue-shot="emit('continueShot')"
             @refine="emit('refine')"
+            @transform-started="emit('transformStarted', $event)"
           />
           <button
             v-if="isMobileLayout && !generating"

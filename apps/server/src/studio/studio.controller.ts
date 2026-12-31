@@ -212,6 +212,40 @@ class GenerateAudioDto extends CanvasScopeFields {
   @IsOptional()
   @IsBoolean()
   instrumental?: boolean
+
+  // ── Seed-Audio 1.5 显式任务参数（service options 类型已具备，此前 DTO/controller 漏传） ──
+  @IsOptional()
+  @IsString()
+  taskType?: string
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  include?: string[]
+
+  @IsOptional()
+  @IsBoolean()
+  watermark?: boolean
+
+  @IsOptional()
+  @IsString()
+  outputFormat?: string
+
+  @IsOptional()
+  @IsNumber()
+  sampleRate?: number
+
+  @IsOptional()
+  @IsNumber()
+  speechRate?: number
+
+  @IsOptional()
+  @IsNumber()
+  loudnessRate?: number
+
+  @IsOptional()
+  @IsNumber()
+  pitchRate?: number
 }
 
 class GenerateTextDto extends CanvasScopeFields {
@@ -740,6 +774,14 @@ export class StudioController {
         caption: dto.caption,
         lyrics: dto.lyrics,
         instrumental: dto.instrumental,
+        taskType: dto.taskType,
+        include: dto.include,
+        watermark: dto.watermark,
+        outputFormat: dto.outputFormat,
+        sampleRate: dto.sampleRate,
+        speechRate: dto.speechRate,
+        loudnessRate: dto.loudnessRate,
+        pitchRate: dto.pitchRate,
       },
       dto.refs,
       dto.mentionedKeys,

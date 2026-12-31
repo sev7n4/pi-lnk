@@ -2173,6 +2173,38 @@ async function handleAgentTurnComplete() {
   }, 4000)
 }
 
+/**
+ * Seed-Audio 资产变换已发起（服务端已建任务锚点 + 源→锚点边）：
+ * 刷新画布让锚点出现，并按 5s 轮询直到锚点终态（completed / error，最长约 12 分钟）。
+ * 不自动改选中节点（避免抢焦）；完成的可见性靠锚点卡摘要 + 右侧派生节点。
+ */
+async function handleAudioTransformStarted(anchorNodeId: string) {
+  try {
+    await loadSession()
+  } catch {
+    // ignore
+  }
+  const deadline = Date.now() + 12 * 60 * 1000
+  const timer = window.setInterval(() => {
+    void (async () => {
+      if (Date.now() > deadline) {
+        window.clearInterval(timer)
+        return
+      }
+      try {
+        await loadSession()
+        const anchor = nodes.value.find((n) => n.id === anchorNodeId)
+        const status = anchor?.data?.status
+        if (status === 'completed' || status === 'error') {
+          window.clearInterval(timer)
+        }
+      } catch {
+        // ignore
+      }
+    })()
+  }, 5000)
+}
+
 function resolveNewNodePosition(type: string) {
   const flow = vueFlowRef.value as {
     screenToFlowCoordinate?: (pos: { x: number; y: number }) => { x: number; y: number }
@@ -3992,8 +4024,19 @@ async function handleContinueShot() {
   await focusNodeById(childId)
 }
 
-/** 历史记录「定位」：优先 nodeId，再按 generationRecordId / materialId 反查 */
-async function handleHistoryLocate(payload: string | { recordId: string; nodeId?: string | null }) {
+/** 历史记录「定位」：优先 nodeIds 多节点，再 nodeId，再按 generationRecordId / materialId 反查 */
+async function handleHistoryLocate(
+  payload: string | { recordId: string; nodeId?: string | null; nodeIds?: string[] },
+) {
+  if (typeof payload !== 'string' && Array.isArray(payload.nodeIds) && payload.nodeIds.length) {
+    const valid = payload.nodeIds.filter((id) => nodes.value.some((n) => n.id === id))
+    if (!valid.length) {
+      ElMessage.warning('当前画布中没有找到对应节点')
+      return
+    }
+    await focusNodesByIds(valid)
+    return
+  }
   const recordId = typeof payload === 'string' ? payload : payload.recordId
   const nodeId = typeof payload === 'string' ? undefined : payload.nodeId
   const node =
@@ -7131,6 +7174,7 @@ onUnmounted(() => {
           @patch="patchSelectedNode"
           @remove-ref="handleRemoveRef"
           @generate="handleNodeGenerate"
+          @transform-started="handleAudioTransformStarted"
           @continue-shot="handleContinueShot"
           @close="onPaneClick"
           @refine="openRefineForSelected"
