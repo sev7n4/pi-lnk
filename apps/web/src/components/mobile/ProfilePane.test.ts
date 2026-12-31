@@ -128,3 +128,34 @@ describe('LoginPage — 独立注册登录页（第 6 点）', () => {
     expect(routerReplace).toHaveBeenCalledWith('/workflow')
   })
 })
+
+describe('ProfilePane — 移动端偏好设置「字体大小」入口（2026-12-31）', () => {
+  it('展开「设置」后有字体大小入口；点击打开全屏二级页，确认后关闭', async () => {
+    const { wrapper } = mountPane(true)
+    // 二级项默认收起：先展开「设置」
+    const settingsBtn = wrapper.findAll('button').find((b) => b.text().includes('设置'))
+    expect(settingsBtn, '应有「设置」一级入口').toBeTruthy()
+    await settingsBtn!.trigger('click')
+    const entry = wrapper.find('[data-testid="open-font-size-settings"]')
+    expect(entry.exists()).toBe(true)
+    expect(entry.text()).toContain('字体大小')
+    expect(document.body.querySelector('[data-testid="font-size-page"]')).toBeNull()
+
+    await entry.trigger('click')
+    const page = document.body.querySelector('[data-testid="font-size-page"]')
+    expect(page, '点击后应出现全屏字体大小页').toBeTruthy()
+    expect(page!.textContent).toContain('字体大小')
+    expect(page!.textContent).toContain('跟随系统')
+
+    // 滑到「大」后确认 ⇒ 写偏好并关闭全屏页
+    const range = page!.querySelector<HTMLInputElement>('input[data-testid="font-size-range"]')!
+    range.value = '2'
+    range.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    ;(page!.querySelector('[data-testid="font-size-confirm"]') as HTMLElement).click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="font-size-page"]')).toBeNull()
+    expect(JSON.parse(localStorage.getItem('lnkpi.preferences') || '{}').fontSizeLevel).toBe(2)
+    wrapper.unmount()
+  })
+})

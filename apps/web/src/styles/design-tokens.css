@@ -93,24 +93,31 @@
     'Microsoft YaHei', system-ui, sans-serif;
   --lnk-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
+  /* ---- 全局字号缩放（2026-12-31 用户「字体大小」偏好）----
+     唯一开关：`:root` 上的数值倍率（缺省 1 = 标准）。由 index.html 首屏引导脚本 /
+     usePreferences 的 syncFontScale 写入 html 内联样式（优先级高于本文件）。
+     字号阶梯与行高阶梯全部乘它 ⇒ 组件消费 token 即自动跟随；组件内字面量 px 由
+     postcss.font-scale.js 补上同一变量，Tailwind 字号类在 tailwind.config.js 里同源。 */
+  --lnk-font-scale: 1;
+
   /* ---- 字号阶梯（Major Third 1.25，基准 14px：工具型密集界面）---- */
-  --lnk-text-2xs: 11px;  --lnk-lh-2xs: 16px;
-  --lnk-text-xs: 12px;   --lnk-lh-xs: 18px;
-  --lnk-text-sm: 13px;   --lnk-lh-sm: 20px;
-  --lnk-text-base: 14px; --lnk-lh-base: 22px;
-  --lnk-text-md: 16px;   --lnk-lh-md: 24px;
-  --lnk-text-lg: 18px;   --lnk-lh-lg: 26px;
-  --lnk-text-xl: 20px;   --lnk-lh-xl: 28px;
-  --lnk-text-2xl: 24px;  --lnk-lh-2xl: 32px;
-  --lnk-text-3xl: 30px;  --lnk-lh-3xl: 38px;
-  --lnk-text-4xl: 36px;  --lnk-lh-4xl: 44px;
+  --lnk-text-2xs: calc(11px * var(--lnk-font-scale));  --lnk-lh-2xs: calc(16px * var(--lnk-font-scale));
+  --lnk-text-xs: calc(12px * var(--lnk-font-scale));   --lnk-lh-xs: calc(18px * var(--lnk-font-scale));
+  --lnk-text-sm: calc(13px * var(--lnk-font-scale));   --lnk-lh-sm: calc(20px * var(--lnk-font-scale));
+  --lnk-text-base: calc(14px * var(--lnk-font-scale)); --lnk-lh-base: calc(22px * var(--lnk-font-scale));
+  --lnk-text-md: calc(16px * var(--lnk-font-scale));   --lnk-lh-md: calc(24px * var(--lnk-font-scale));
+  --lnk-text-lg: calc(18px * var(--lnk-font-scale));   --lnk-lh-lg: calc(26px * var(--lnk-font-scale));
+  --lnk-text-xl: calc(20px * var(--lnk-font-scale));   --lnk-lh-xl: calc(28px * var(--lnk-font-scale));
+  --lnk-text-2xl: calc(24px * var(--lnk-font-scale));  --lnk-lh-2xl: calc(32px * var(--lnk-font-scale));
+  --lnk-text-3xl: calc(30px * var(--lnk-font-scale));  --lnk-lh-3xl: calc(38px * var(--lnk-font-scale));
+  --lnk-text-4xl: calc(36px * var(--lnk-font-scale));  --lnk-lh-4xl: calc(44px * var(--lnk-font-scale));
 
   /* ---- 显示档（签名画面专用：首屏 / 个人页封面 / 分享页）----
      不接 Major Third 阶梯：展示档按视觉锚点定档，行高比锁在 1.29–1.33。
      守卫 design-token.test.ts 的 head 白名单已同步（标题行高 ≤1.35）。 */
-  --lnk-text-display-1: 48px;  --lnk-lh-display-1: 64px;  /* 1.33 */
-  --lnk-text-display-2: 56px;  --lnk-lh-display-2: 72px;  /* 1.29 */
-  --lnk-text-display-3: 64px;  --lnk-lh-display-3: 84px;  /* 1.31 */
+  --lnk-text-display-1: calc(48px * var(--lnk-font-scale));  --lnk-lh-display-1: calc(64px * var(--lnk-font-scale));  /* 1.33 */
+  --lnk-text-display-2: calc(56px * var(--lnk-font-scale));  --lnk-lh-display-2: calc(72px * var(--lnk-font-scale));  /* 1.29 */
+  --lnk-text-display-3: calc(64px * var(--lnk-font-scale));  --lnk-lh-display-3: calc(84px * var(--lnk-font-scale));  /* 1.31 */
 
   --lnk-weight-regular: 400;
   --lnk-weight-medium: 500;

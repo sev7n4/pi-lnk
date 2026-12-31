@@ -133,3 +133,66 @@ describe('SettingsPage — 外观主题双选项', () => {
     wrapper.unmount()
   })
 })
+
+describe('SettingsPage — 字体大小入口与弹层（2026-12-31）', () => {
+  const steps = [
+    { level: '2', label: '大', scale: '1.1' },
+    { level: '4', label: '超大', scale: '1.3' },
+  ]
+
+  beforeEach(() => {
+    document.documentElement.style.removeProperty('--lnk-font-scale')
+    // 清理上一用例可能残留的 Teleport 节点（失败时 wrapper 可能未 unmount）
+    document.body.innerHTML = ''
+  })
+
+  it('入口位于偏好设置页，默认摘要「标准」', async () => {
+    const wrapper = await freshPage()
+    expect(wrapper.find('[data-testid="open-font-size-settings"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('字体大小')
+    expect(wrapper.get('[data-testid="font-size-summary"]').text()).toBe('标准')
+    wrapper.unmount()
+  })
+
+  it('点击入口 ⇒ 弹层出现（Teleport body）；滑槽确认 ⇒ 摘要变化 + 偏好落盘 + 全局倍率', async () => {
+    const wrapper = await freshPage()
+    await wrapper.get('[data-testid="open-font-size-settings"]').trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector('[data-testid="font-size-dialog"]')
+    expect(dialog, '点击后应出现字体大小弹层').toBeTruthy()
+    expect(document.body.querySelector('[data-testid="font-size-dialog-scrim"]')).toBeTruthy()
+
+    for (const s of steps) {
+      // 每轮重新查询：确认后弹层 v-if 会销毁旧节点，下一轮是新节点
+      const dlg = document.body.querySelector('[data-testid="font-size-dialog"]')
+      expect(dlg, '每轮开始时应存在字体大小弹层').toBeTruthy()
+      const range = dlg!.querySelector<HTMLInputElement>('input[data-testid="font-size-range"]')!
+      range.value = s.level
+      range.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      ;(dlg!.querySelector('[data-testid="font-size-confirm"]') as HTMLElement).click()
+      await flushPromises()
+      expect(wrapper.get('[data-testid="font-size-summary"]').text()).toBe(s.label)
+      expect(document.documentElement.style.getPropertyValue('--lnk-font-scale')).toBe(s.scale)
+      const stored = JSON.parse(localStorage.getItem('lnkpi.preferences') || '{}')
+      expect(stored.fontSizeLevel).toBe(Number(s.level))
+      expect(document.body.querySelector('[data-testid="font-size-dialog"]')).toBeNull()
+      expect(document.body.querySelector('[data-testid="font-size-dialog-scrim"]')).toBeNull()
+      // 再开弹层进入下一轮（确认后已关闭）
+      await wrapper.get('[data-testid="open-font-size-settings"]').trigger('click')
+      await flushPromises()
+    }
+    wrapper.unmount()
+  })
+
+  it('点遮罩关闭弹层且不写偏好', async () => {
+    const wrapper = await freshPage()
+    await wrapper.get('[data-testid="open-font-size-settings"]').trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('[data-testid="font-size-dialog-scrim"]') as HTMLElement).click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="font-size-dialog"]')).toBeNull()
+    expect(document.documentElement.style.getPropertyValue('--lnk-font-scale')).toBe('')
+    wrapper.unmount()
+  })
+})

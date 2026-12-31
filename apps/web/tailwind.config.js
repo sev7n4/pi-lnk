@@ -144,6 +144,27 @@ export default {
         accelerate: 'var(--lnk-ease-accelerate)',
         spring: 'var(--lnk-ease-spring)',
       },
+      /* ---- 全局字号缩放（2026-12-31 用户「字体大小」偏好）----
+         Tailwind 默认字号阶梯（rem）逐档包一层 `calc(… * var(--lnk-font-scale, 1))`；
+         倍率 = 1 时与原默认值逐像素一致（零视觉回归），调大/调小时 text-xs…text-9xl
+         全站自动跟随。字面量 px 的 `font-size`（含 text-[13px] 任意值）由
+         postcss.font-scale.js 补同一变量；组件 CSS 里 `var(--lnk-text-*)` 走 design-tokens。
+         新增 fontSize 键时须同样接入该变量（src/styles/font-scale.test.ts 守卫）。 */
+      fontSize: {
+        xs: ['calc(0.75rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(1rem * var(--lnk-font-scale, 1))' }],
+        sm: ['calc(0.875rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(1.25rem * var(--lnk-font-scale, 1))' }],
+        base: ['calc(1rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(1.5rem * var(--lnk-font-scale, 1))' }],
+        lg: ['calc(1.125rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(1.75rem * var(--lnk-font-scale, 1))' }],
+        xl: ['calc(1.25rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(1.75rem * var(--lnk-font-scale, 1))' }],
+        '2xl': ['calc(1.5rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(2rem * var(--lnk-font-scale, 1))' }],
+        '3xl': ['calc(1.875rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(2.25rem * var(--lnk-font-scale, 1))' }],
+        '4xl': ['calc(2.25rem * var(--lnk-font-scale, 1))', { lineHeight: 'calc(2.5rem * var(--lnk-font-scale, 1))' }],
+        '5xl': ['calc(3rem * var(--lnk-font-scale, 1))', { lineHeight: '1' }],
+        '6xl': ['calc(3.75rem * var(--lnk-font-scale, 1))', { lineHeight: '1' }],
+        '7xl': ['calc(4.5rem * var(--lnk-font-scale, 1))', { lineHeight: '1' }],
+        '8xl': ['calc(6rem * var(--lnk-font-scale, 1))', { lineHeight: '1' }],
+        '9xl': ['calc(8rem * var(--lnk-font-scale, 1))', { lineHeight: '1' }],
+      },
       backgroundImage: {
         'hero-gradient':
           'radial-gradient(ellipse 80% 50% at 50% -20%, rgba(109,93,252,0.25), transparent)',

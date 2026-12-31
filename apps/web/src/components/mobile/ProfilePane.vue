@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import { usePreferences } from '@/composables/usePreferences'
 import { useAutoApproveGeneration } from '@/composables/useAutoApproveGeneration'
 import ThemeToggle from '@/components/layout/ThemeToggle.vue'
+import FontSizeSettingsPanel from '@/components/settings/FontSizeSettingsPanel.vue'
 import TopupModal from '@/components/membership/TopupModal.vue'
 import { OFFICIAL_SITE_URL } from '@/constants/brand'
 import BrandPatternAvatar from '@/components/account/BrandPatternAvatar.vue'
@@ -48,6 +49,9 @@ const showTopup = ref(false)
 
 /** 设置二级卡片展开态（后续二级项在此追加） */
 const settingsOpen = ref(false)
+
+/** 字体大小二级页（2026-12-31）：全屏页复刻「偏好设置 → 字体大小」设计，确认后写全局偏好 */
+const showFontSize = ref(false)
 
 /**
  * 进入官方：官网地址尚未确定（OFFICIAL_SITE_URL 预留为空）。
@@ -157,6 +161,19 @@ function onLogout() {
           <span class="row-label">外观</span>
           <ThemeToggle class="profile-theme-toggle" />
         </div>
+        <!-- 字体大小（2026-12-31）：移动端偏好设置二级页（预览卡 / 跟随系统 / 五档滑槽）。
+             与 PC 设置页共用同一面板组件，双主题消费 --lnk-* 令牌。 -->
+        <button
+          type="button"
+          class="row-item"
+          data-testid="open-font-size-settings"
+          @click="showFontSize = true"
+        >
+          <span class="row-label">字体大小</span>
+          <svg class="row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m9 5 7 7-7 7" />
+          </svg>
+        </button>
         <!-- PR MOBILE-CONN-ENH：触感反馈开关（S-5 / S-6）。受偏好门控；iOS 无 Vibration
              API ⇒ 开关仍显示但静默 no-op（N-1 平台限制，已在设置文案诚实告知）。 -->
           <div class="row-item is-static haptics-row">
@@ -230,6 +247,16 @@ function onLogout() {
     </button>
 
     <TopupModal v-model="showTopup" />
+
+    <!-- 字体大小全屏二级页：Teleport body（ProfilePane 自身 fixed，避免层叠上下文困住） -->
+    <Teleport to="body">
+      <div v-if="showFontSize" class="font-size-page" data-testid="font-size-page">
+        <FontSizeSettingsPanel
+          @close="showFontSize = false"
+          @confirmed="showFontSize = false"
+        />
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -423,5 +450,15 @@ function onLogout() {
   color: var(--lnk-error);
   font-size: var(--lnk-text-base, 14px);
   cursor: pointer;
+}
+
+/* 字体大小全屏二级页（2026-12-31）：盖住 ProfilePane(75) 与底部页签，顶部/底部让出安全区。 */
+.font-size-page {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  overflow-y: auto;
+  background: var(--lnk-surface-canvas);
+  padding: calc(env(safe-area-inset-top, 0px) + 4px) 0 calc(env(safe-area-inset-bottom, 0px) + 8px);
 }
 </style>

@@ -6,17 +6,28 @@
  * 外观做成浅/深双选项：缩略预览用主题不变式 L2 令牌（恒白/恒深，不随当前主题翻转），
  * 选中态用主题稳定的 accent 三件套（禁用会翻转的 hi-bg/hi-text）。
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ProviderConfigDialog from '@/components/canvas/ProviderConfigDialog.vue'
+import FontSizeSettingsPanel from '@/components/settings/FontSizeSettingsPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCanvasTheme } from '@/composables/useCanvasTheme'
+import { usePreferences } from '@/composables/usePreferences'
+import { FONT_SIZE_LEVELS, clampFontLevel } from '@/utils/fontScale'
 
 const router = useRouter()
 const auth = useAuthStore()
 const { theme, setTheme } = useCanvasTheme()
+const prefs = usePreferences()
 
 const showModelSettings = ref(false)
+/** 字体大小设置弹层（2026-12-31）：与移动端共用同一面板组件（预览 / 跟随系统 / 五档滑槽） */
+const showFontSize = ref(false)
+const fontSizeSummary = computed(() =>
+  prefs.value.fontSizeFollowSystem
+    ? '跟随系统'
+    : FONT_SIZE_LEVELS[clampFontLevel(prefs.value.fontSizeLevel)]!.label,
+)
 
 function closeSettings() {
   if (window.history.length > 1) router.back()
@@ -101,6 +112,26 @@ onMounted(() => {
     <section class="mt-4 rounded-2xl border border-overlay/8 bg-surface-elevated px-6 py-1">
       <button
         type="button"
+        data-testid="open-font-size-settings"
+        class="flex w-full items-center justify-between gap-4 py-4 text-left text-sm text-fg-2 transition-colors hover:text-fg"
+        @click="showFontSize = true"
+      >
+        <span class="flex flex-col gap-0.5">
+          <span>字体大小</span>
+          <span class="text-xs text-fg-3">调整全局文字大小，支持跟随系统</span>
+        </span>
+        <span class="flex items-center gap-1.5 shrink-0 text-xs text-fg-3">
+          <span data-testid="font-size-summary">{{ fontSizeSummary }}</span>
+          <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m9 5 7 7-7 7" />
+          </svg>
+        </span>
+      </button>
+    </section>
+
+    <section class="mt-4 rounded-2xl border border-overlay/8 bg-surface-elevated px-6 py-1">
+      <button
+        type="button"
         data-testid="open-model-settings"
         class="flex w-full items-center justify-between gap-4 py-4 text-left text-sm text-fg-2 transition-colors hover:text-fg"
         @click="showModelSettings = true"
@@ -116,5 +147,33 @@ onMounted(() => {
     </section>
 
     <ProviderConfigDialog v-model="showModelSettings" />
+
+    <!-- 字体大小弹层（2026-12-31）：与移动端同一面板组件；遮罩/阴影/圆角全部消费 --lnk-* 令牌 -->
+    <Teleport to="body">
+      <div
+        v-if="showFontSize"
+        class="fixed inset-0 flex items-center justify-center p-4"
+        style="z-index: var(--lnk-z-modal)"
+      >
+        <div
+          class="absolute inset-0"
+          style="background: var(--lnk-scrim)"
+          data-testid="font-size-dialog-scrim"
+          @click="showFontSize = false"
+        />
+        <div
+          class="relative max-h-[86vh] w-full max-w-[440px] overflow-y-auto rounded-3xl border border-line shadow-[var(--lnk-shadow-lg)]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="字体大小"
+          data-testid="font-size-dialog"
+        >
+          <FontSizeSettingsPanel
+            @close="showFontSize = false"
+            @confirmed="showFontSize = false"
+          />
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

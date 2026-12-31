@@ -423,8 +423,25 @@ describe('非颜色阶梯', () => {
   const num = (name: string) => {
     const v = blocks.base.decls.get(name)
     expect(v, `缺 ${name}`).toBeTruthy()
-    return parseFloat(v!)
+    // 2026-12-31 全局字号缩放：字号/行高阶梯改为 `calc(Npx * var(--lnk-font-scale))`
+    // （倍率恒定，阶梯比值不变）。这里解出基准 px 值，既有阶梯断言照旧成立。
+    const scaled = /^calc\(\s*([\d.]+)px\s*\*\s*var\(--lnk-font-scale\)\s*\)$/.exec(v!)
+    if (scaled) return parseFloat(scaled[1]!)
+    const px = /^(-?[\d.]+)px$/.exec(v!)
+    if (px) return parseFloat(px[1]!)
+    // 其余阶梯（层级 unitless / 动效 ms）沿用 parseFloat 前缀取值
+    const loose = parseFloat(v!)
+    expect(Number.isFinite(loose), `${name} 不是可解析的数值：${v}`).toBe(true)
+    return loose
   }
+
+  it('全局字号缩放：全部字号/行高阶梯引用 --lnk-font-scale，缺省倍率 = 1', () => {
+    expect(blocks.base.decls.get('--lnk-font-scale')).toBe('1')
+    const ladder = Array.from(blocks.base.decls.keys()).filter((k) => /^--lnk-(text|lh)-/.test(k))
+    expect(ladder.length, '必须解析出字号/行高阶梯（否则是正则失效的假绿）').toBeGreaterThanOrEqual(26)
+    const unscaled = ladder.filter((k) => !blocks.base.decls.get(k)!.includes('var(--lnk-font-scale)'))
+    expect(unscaled, `未接入全局字号缩放的字号令牌：${unscaled.join(', ')}`).toEqual([])
+  })
 
   it('间距全部为 4 的倍数', () => {
     const spaces = Array.from(blocks.base.decls.keys())
