@@ -151,3 +151,35 @@ flowchart TD
 
 - 存量画布里的外域参考图无需迁移：生成前内联已覆盖（D-8）。
 - 如后续希望把「转存」做成画布节点的显式状态（persisted 徽标），复用 `PersistRemoteService` 写回的 `storageTier` 字段即可，不在本单。
+
+## 9. 上线后取证补丁（2026-12-31 晚，生产实测发现）
+
+**发现**：本规格 P1 上线后，在 `lnkpi-api` 容器内用 `hima.auto` 实跑内联，返回 `参考图下载 … 超时（10000ms）`
+（T5 FAIL，P1 未真正生效）。根因是**容器出站代理**：生产容器带
+`HTTP(S)_PROXY=http://172.17.0.1:17891` + `NODE_USE_ENV_PROXY=1`，该代理隧道对外域不可用
+（hima.auto 经代理隧道断开/超时；example.com 也挂到超时），而容器**直连外域正常**
+（同一容器内 `undici.Agent` dispatcher 直连 hima.auto：200 / 131ms；example.com / baidu 直连 200）。
+P1-① 的 `openDownloadStream`（裸 `fetch`）与 P1-② 的 `httpGet`（`upstreamFetch`）都受同一问题影响。
+
+**修法（复用既有出网降级设施，不新造机制）**：
+- `apps/server/src/provider/outbound-fetch.ts`：导出 `loadDirectDispatcher()`；新增
+  `fetchMediaWithEgressFallback(url, init, deps)` —— 代理配置存在且目标不在 `NO_PROXY` 时，
+  **直连 dispatcher 先试**（首尝试上限 min(timeoutMs, 15s)），失败回落默认出口（代理，完整超时）；
+  NO_PROXY 域名/无代理时走默认出口一次（与旧行为一致）。
+- `apps/server/src/media/media.service.ts`：`openDownloadStream` 的 remote 分支改走
+  `fetchMediaWithEgressFallback(..., { timeoutMs: DOWNLOAD_TIMEOUT_MS })`，保留 `AbortSignal.timeout(180s)`
+  覆盖响应头 + body 流。
+- `apps/server/src/libs/http/client.ts`：`httpGet` 在代理配置存在且目标不在 `NO_PROXY` 时
+  先 `upstreamFetch(url, { dispatcher })` 直连，失败回落 `upstreamFetch(url)`（默认出口）；
+  其余情况保持单次 `upstreamFetch(url)` 不变（既有测试与调用面语义不变）。
+
+**判据**（`outbound-fetch.test.ts` / `client.test.ts` / `media.service.test.ts`）：
+- 代理存在且非 NO_PROXY：首次调用带直连 `dispatcher`；
+- 直连失败（含首尝试超时）→ 回落默认出口一次；
+- NO_PROXY 命中：只走默认出口一次、不注入 dispatcher；
+- 直连与默认出口均失败：抛默认出口错误（不静默吞掉）；
+- `openDownloadStream` 的 180s 超时信号仍能中止挂起下载（信号经 boundedFetch 透传到 fetch）。
+
+**生产复测**：同一容器探针 T5 由 FAIL→PASS（外域参考图内联为 data URL），并新增
+`openDownloadStream` 直连下载外域字节断言；api 容器 `translateUpstreamFailure`/`buildNotifyPayload`
+断言同前（T1–T4 PASS），runtime pod `notify-coalesce` 断言 R1 PASS / R2 PASS。

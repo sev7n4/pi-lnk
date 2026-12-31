@@ -98,7 +98,7 @@ export function shouldFallbackDirect(url: URL, err: unknown): boolean {
 }
 
 /** 动态加载 undici Agent（直连 dispatcher），避免 undici 成为静态依赖。 */
-async function loadDirectDispatcher(): Promise<unknown | undefined> {
+export async function loadDirectDispatcher(): Promise<unknown | undefined> {
   try {
     const specifier = 'undici'
     const mod = (await import(/* @vite-ignore */ specifier)) as { Agent?: new () => unknown }
@@ -106,6 +106,47 @@ async function loadDirectDispatcher(): Promise<unknown | undefined> {
   } catch {
     return undefined
   }
+}
+
+/** 直连首尝试上限：fetch 只等到响应头，15s 足够覆盖正常 CDN；代理楔死时也不至于占死长超时。 */
+export const MEDIA_DIRECT_FIRST_TIMEOUT_MS = 15_000
+
+export type MediaEgressFetchDeps = OutboundFetchDeps & {
+  /** 直连首尝试上限（ms），缺省 min(timeoutMs, 15s)。 */
+  directTimeoutMs?: number
+}
+
+/**
+ * 媒体/外链下载出网（2026-12-31 生产上线取证补丁）：
+ * 生产 api 容器带 `HTTP(S)_PROXY=http://172.17.0.1:17891`（宿主 SSH 反向隧道，**楔死/限域**）
+ * 且 `NODE_USE_ENV_PROXY=1` ⇒ 裸 `fetch` / `upstreamFetch` 对外域（hima.auto 等）经代理失败或挂到超时，
+ * 而容器直连外域正常（实测 hima.auto 200/131ms）。
+ * ⇒ 代理配置存在且目标不在 NO_PROXY 时，先用 undici `Agent` 直连尝试；直连失败再回落默认出口（代理）。
+ * 复用既有 `loadDirectDispatcher` / `fetchChannelModels` 的降级模式，不新造超时机制。
+ */
+export async function fetchMediaWithEgressFallback(
+  url: string | URL,
+  init: RequestInit = {},
+  deps: MediaEgressFetchDeps = {},
+): Promise<Response> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const target = typeof url === 'string' ? new URL(url) : url
+  const timeoutMs = deps.timeoutMs ?? CHANNEL_MODELS_FETCH_TIMEOUT_MS
+  if (isProxyConfigured() && !isNoProxyHost(target.hostname)) {
+    const dispatcher = deps.directDispatcher ?? (await loadDirectDispatcher())
+    if (dispatcher) {
+      try {
+        return await boundedFetch(fetchImpl, target, {
+          ...init,
+          timeoutMs: deps.directTimeoutMs ?? Math.min(timeoutMs, MEDIA_DIRECT_FIRST_TIMEOUT_MS),
+          dispatcher,
+        })
+      } catch {
+        // 直连失败（无路由 / 超时 / 被拦）⇒ 回落默认出口（代理）；默认出口的结果/错误以它为准
+      }
+    }
+  }
+  return boundedFetch(fetchImpl, target, { ...init, timeoutMs })
 }
 
 /**

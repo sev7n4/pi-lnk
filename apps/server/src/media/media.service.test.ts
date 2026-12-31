@@ -144,6 +144,13 @@ describe('openDownloadStream 超时护栏', () => {
   it('外部上游挂起时由 AbortSignal 超时终止，不占死 worker 槽', async () => {
     // AbortSignal.timeout 用的是原生 libuv 计时器，fake timers 无法推进；
     // 这里以受控 signal 替代，验证「超时信号接线 + 上游挂起时可中断」这一生产行为。
+    // 清掉代理环境：本用例验的是「单一出口下超时信号接线」，出网直连降级另有专测。
+    const envKeys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] as const
+    const savedEnv: Record<string, string | undefined> = {}
+    for (const k of envKeys) {
+      savedEnv[k] = process.env[k]
+      delete process.env[k]
+    }
     const controller = new AbortController()
     let capturedSignal: AbortSignal | null | undefined
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
@@ -162,12 +169,18 @@ describe('openDownloadStream 超时护栏', () => {
         filename: 'hanging.mp4',
       })
       expect(timeoutSpy).toHaveBeenCalledWith(180_000)
-      expect(capturedSignal).toBe(controller.signal)
+      // boundedFetch 中转信号（外层 AbortSignal.timeout → fetch 收到的 signal），
+      // 断言存在真实 signal 且 abort 能透传到 fetch（不是身份相等）。
+      expect(capturedSignal).toBeInstanceOf(AbortSignal)
       controller.abort(new Error('download timed out'))
       await expect(pending).rejects.toThrow('download timed out')
     } finally {
       fetchSpy.mockRestore()
       timeoutSpy.mockRestore()
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k]
+        else process.env[k] = savedEnv[k]
+      }
     }
   })
 })

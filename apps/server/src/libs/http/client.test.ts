@@ -20,12 +20,22 @@ function walk(dir: string, acc: string[] = []): string[] {
 }
 
 describe('httpGet（统一出网端口）', () => {
+  const ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'] as const
+  const savedEnv: Record<string, string | undefined> = {}
   beforeEach(() => {
+    for (const k of ENV_KEYS) {
+      savedEnv[k] = process.env[k]
+      delete process.env[k]
+    }
     vi.useFakeTimers()
     vi.clearAllMocks()
   })
   afterEach(() => {
     vi.useRealTimers()
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k]
+      else process.env[k] = savedEnv[k]
+    }
   })
 
   it('成功：透传 upstreamFetch 的 Response', async () => {
@@ -59,6 +69,40 @@ describe('httpGet（统一出网端口）', () => {
     const assertion = expect(p).rejects.toThrow(/超时/)
     await vi.advanceTimersByTimeAsync(DEFAULT_HTTP_TIMEOUT_MS)
     await assertion
+  })
+
+  it('代理配置存在且目标不在 NO_PROXY 时优先直连 dispatcher（2026-12-31 生产取证）', async () => {
+    process.env.HTTPS_PROXY = 'http://172.17.0.1:17891'
+    const fakeRes = { ok: true, status: 200 } as unknown as Response
+    ;(upstreamFetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(fakeRes)
+    const dispatcher = { __direct: true }
+    const res = await httpGet('https://hima.auto/x.jpg', { directDispatcher: dispatcher })
+    expect(res).toBe(fakeRes)
+    expect(upstreamFetch).toHaveBeenCalledTimes(1)
+    expect(upstreamFetch).toHaveBeenCalledWith('https://hima.auto/x.jpg', { dispatcher })
+  })
+
+  it('直连失败时回落默认出口（代理），不影响既有可用链路', async () => {
+    process.env.HTTPS_PROXY = 'http://172.17.0.1:17891'
+    const fakeRes = { ok: true, status: 200 } as unknown as Response
+    ;(upstreamFetch as unknown as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error('direct blocked'))
+      .mockResolvedValueOnce(fakeRes)
+    const res = await httpGet('https://hima.auto/x.jpg', { directDispatcher: { __direct: true } })
+    expect(res).toBe(fakeRes)
+    expect(upstreamFetch).toHaveBeenCalledTimes(2)
+    expect(upstreamFetch).toHaveBeenNthCalledWith(2, 'https://hima.auto/x.jpg')
+  })
+
+  it('NO_PROXY 豁免的域名走默认出口，不注入直连 dispatcher', async () => {
+    process.env.HTTPS_PROXY = 'http://172.17.0.1:17891'
+    process.env.NO_PROXY = 'hima.auto'
+    const fakeRes = { ok: true, status: 200 } as unknown as Response
+    ;(upstreamFetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(fakeRes)
+    const res = await httpGet('https://hima.auto/x.jpg', { directDispatcher: { __direct: true } })
+    expect(res).toBe(fakeRes)
+    expect(upstreamFetch).toHaveBeenCalledTimes(1)
+    expect(upstreamFetch).toHaveBeenCalledWith('https://hima.auto/x.jpg')
   })
 
   it('R-IO-1 静态判据：upstreamFetch( 仅可出现在统一端口（client.ts）', () => {

@@ -12,6 +12,7 @@ import { Readable } from 'stream'
 import { parseUploadRefPath, resolvePublicMediaUrl } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { assertSafeOutboundUrl } from '../provider/ssrf'
+import { fetchMediaWithEgressFallback } from '../provider/outbound-fetch'
 
 const UPLOADS_ROOT = join(process.cwd(), 'uploads')
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
@@ -243,9 +244,13 @@ export async function openDownloadStream(
     }
   }
 
-  const upstream = await fetch(source.fetchUrl, {
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  })
+  // 2026-12-31：外链下载走带直连降级的出网助手（容器代理隧道对外域不可用，直连可达）。
+  // 传入 AbortSignal.timeout 覆盖响应头 + body 流全程；direct-first 首尝试上限 15s，失败回落默认出口。
+  const upstream = await fetchMediaWithEgressFallback(
+    source.fetchUrl,
+    { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) },
+    { timeoutMs: DOWNLOAD_TIMEOUT_MS },
+  )
   if (!upstream.ok) {
     throw new BadRequestException(`上游资源不可达 (${upstream.status})`)
   }
