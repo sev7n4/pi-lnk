@@ -30,19 +30,20 @@ function walk(dir: string, exts: string[]): string[] {
 
 const VUE_FILES = walk(SRC, ['.vue'])
 
-/** 开关存量白名单（2026-12-31 迁移 ProviderConfigDialog / ProfilePane / FontSizeSettingsPanel 后剩余 3 处）。只减不增。 */
-const SWITCH_ALLOWLIST = [
-  'components/agent/AutoApprovePanel.vue',
-  'components/canvas/VideoSettingsSelector.vue',
-  'components/skills/SkillDiscoverPanel.vue',
-]
+/**
+ * 开关存量白名单（2027-01-01 清空：AutoApprovePanel / VideoSettingsSelector / SkillDiscoverPanel
+ * 迁移到 AppSwitch 后，全站开关唯一实现 = components/ui/AppSwitch.vue）。只减不增。
+ */
+const SWITCH_ALLOWLIST: string[] = []
 
-/** 滑槽存量白名单（迁移 FontSizeSettingsPanel 后剩余 12 处）。只减不增。 */
+/**
+ * 滑槽存量白名单（2026-12-31 迁移 FontSizeSettingsPanel，2027-01-01 再迁
+ * VideoSettingsSelector / AudioVoiceSettingsSelector / StoriesPage 后剩余 9 处）。
+ * 剩余均为画布工具控件（笔刷/缩放/播放进度/裁剪微调），随 P3 页面批次迁移。只减不增。
+ */
 const SLIDER_ALLOWLIST = [
   'components/agent/presentation/NodeViewerView.vue',
   'components/canvas/NodeElementEditOverlay.vue',
-  'components/canvas/VideoSettingsSelector.vue',
-  'components/canvas/AudioVoiceSettingsSelector.vue',
   'components/canvas/AnnotateOverlay.vue',
   'components/canvas/NodeInpaintOverlay.vue',
   'components/canvas/CanvasBottomLeftControls.vue',
@@ -50,11 +51,10 @@ const SLIDER_ALLOWLIST = [
   'components/canvas/refine/InpaintPanel.vue',
   'components/canvas/refine/CropToolPanel.vue',
   'components/canvas/refine/RefineSelectionPanel.vue',
-  'pages/StoriesPage.vue',
 ]
 
-/** 圆角字面量基线（2026-12-31 实测 256，只减不增）。 */
-const RADIUS_LITERAL_BASELINE = 256
+/** 圆角字面量基线（2026-12-31 实测 256 → 2027-01-01 实测 255，只减不增）。 */
+const RADIUS_LITERAL_BASELINE = 255
 
 describe('参考表面 · 形状令牌（S1）', () => {
   const expected: Array<[string, RegExp]> = [

@@ -7,9 +7,11 @@
  * 文案与开关是「一个能力的两处落点」，必须单源 ⇒ 抽成本组件，两处各渲染一次（禁复制文案）。
  *
  * ⭐ 令牌纪律：零新令牌。琥珀三件套（`--lnk-warning` / `--lnk-warning-bg` / `--lnk-warning-border`）
- * 双主题已存在；开关轨道/旋钮走 `styles/main.css` 的**共享段**（与 PC 设置弹窗、移动「我的→设置」
- * 两处既有开关同一实现 ⇒ 同一能力全站同色同规格）。
+ * 双主题已存在；开关统一走 `@/components/ui` 的 AppSwitch（tone="warning"：本能力语义是
+ * 「agent 正在替你行动」的注意态，与主行动色 accent 区分）⇒ 与其它开关同一实现/同规格。
  */
+import AppSwitch from '@/components/ui/AppSwitch.vue'
+
 withDefaults(defineProps<{ authorized?: boolean }>(), { authorized: false })
 
 const emit = defineEmits<{ toggle: [] }>()
@@ -31,21 +33,17 @@ const emit = defineEmits<{ toggle: [] }>()
     <div class="auto-approve-panel-sep" />
     <div class="auto-approve-panel-row">
       <span class="auto-approve-panel-row-label">自动生成</span>
-      <button
-        type="button"
-        role="switch"
-        class="auto-approve-switch"
-        :aria-checked="authorized"
+      <AppSwitch
+        :model-value="authorized"
+        tone="warning"
         :aria-label="
           authorized
             ? '收回授权，恢复每次确认'
             : '授权自动生成，后续图片与音频卡片不再逐次确认'
         "
         data-testid="auto-approve-panel-switch"
-        @click="emit('toggle')"
-      >
-        <span class="auto-approve-knob" />
-      </button>
+        @update:model-value="emit('toggle')"
+      />
     </div>
     <p class="auto-approve-panel-foot">仅在可信任务中保持开启</p>
   </div>

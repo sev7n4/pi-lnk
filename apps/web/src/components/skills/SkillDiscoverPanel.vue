@@ -15,6 +15,7 @@ import { computed, onMounted, ref } from 'vue'
 import BrandPatternAvatar from '@/components/account/BrandPatternAvatar.vue'
 import SkillImportDialog from './SkillImportDialog.vue'
 import SkillDetailSheet from './SkillDetailSheet.vue'
+import AppSwitch from '@/components/ui/AppSwitch.vue'
 import { displayNameFromDesc } from '@/constants/agentSkillMap'
 import {
   skillApi,
@@ -367,17 +368,12 @@ onMounted(() => {
                   :aria-label="`查看 ${item.displayName} 详情`"
                   @click.stop="openMineDetail(item, 'custom')"
                 >ⓘ</button>
-                <button
-                  type="button"
-                  class="mine-switch"
-                  role="switch"
-                  :aria-checked="item.enabled"
+                <AppSwitch
+                  :model-value="item.enabled"
                   :aria-label="item.enabled ? `停用 ${item.displayName}（停用后不再自动生效，也不出现在 + / / 列表）` : `启用 ${item.displayName}`"
                   data-testid="mine-toggle"
                   @click.stop="onToggle(item)"
-                >
-                  <span class="mine-knob" />
-                </button>
+                />
               </div>
               <!-- 二轮 R7（2026-11-18）：状态行 + 元数据行两行结构（桌面端仍单行连排）——
                    原四段元数据单行省略会把版本/来源吞掉；移动端分两行各自省略，信息保得住。 -->
@@ -413,17 +409,12 @@ onMounted(() => {
                   :aria-label="`查看 ${item.displayName} 详情`"
                   @click.stop="openMineDetail(item, 'market')"
                 >ⓘ</button>
-                <button
-                  type="button"
-                  class="mine-switch"
-                  role="switch"
-                  :aria-checked="item.enabled"
+                <AppSwitch
+                  :model-value="item.enabled"
                   :aria-label="item.enabled ? `停用 ${item.displayName}（停用后不再自动生效，也不出现在 + / / 列表）` : `启用 ${item.displayName}`"
                   data-testid="mine-toggle"
                   @click.stop="onToggle(item)"
-                >
-                  <span class="mine-knob" />
-                </button>
+                />
               </div>
               <p class="summary manage-summary" :title="`${item.enabled ? '已启用 · 自动可用' : '已停用'} · ${item.skill} · v${item.version}`">
                 <span class="sum-status">{{ item.enabled ? '已启用 · 自动可用' : '已停用' }}</span>
@@ -533,11 +524,6 @@ onMounted(() => {
 }
 .manage-actions { margin-top: auto; }
 .detail-open { appearance: none; border: 0; background: transparent; color: var(--lnk-text-muted); cursor: pointer; flex: none; min-width: var(--lnk-touch-target); min-height: var(--lnk-touch-target); display: inline-flex; align-items: center; justify-content: center; font-size: var(--lnk-text-sm); }
-.mine-switch { position: relative; appearance: none; border: 0; cursor: pointer; flex-shrink: 0; width: 51px; height: 31px; border-radius: var(--lnk-radius-full); background: var(--lnk-border-strong); transition: background var(--lnk-duration-fast) ease; padding: 0; }
-.mine-switch::after { content: ''; position: absolute; inset: -7px; }
-.mine-switch[aria-checked="true"] { background: var(--lnk-accent); }
-.mine-knob { position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: var(--lnk-radius-full); background: var(--lnk-surface-raised); box-shadow: var(--lnk-shadow-xs); transition: left var(--lnk-duration-fast) ease; }
-.mine-switch[aria-checked="true"] .mine-knob { left: 22px; }
 
 /* F2：只读内置技能卡——无 mine-toggle / 卸载出口，与用户已安装技能边界清晰。 */
 .builtin-card { background: var(--lnk-surface-canvas); }

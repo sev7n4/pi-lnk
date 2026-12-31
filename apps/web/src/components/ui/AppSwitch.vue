@@ -86,4 +86,10 @@ function onToggle() {
 .app-switch:disabled .app-switch-knob {
   background: var(--lnk-text-disabled);
 }
+/* 触控热区：44×26 视觉外形 / 命中面扩到 58×40（≥44 触摸目标）；不改变任何视觉尺寸。 */
+.app-switch::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
 </style>

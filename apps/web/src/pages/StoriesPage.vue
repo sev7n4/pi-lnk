@@ -8,6 +8,7 @@ import {
   type CreationChainStageId,
 } from '@/services/creation-chain-api'
 import { useAuthStore } from '@/stores/auth'
+import AppSlider from '@/components/ui/AppSlider.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -154,7 +155,7 @@ onMounted(load)
         </div>
         <div>
           <label class="mb-1 block text-xs text-fg-3">计划集数 {{ episodes }}</label>
-          <input v-model.number="episodes" type="range" min="1" max="12" class="w-full" />
+          <AppSlider v-model="episodes" :min="1" :max="12" aria-label="计划集数" />
         </div>
         <div class="flex justify-end gap-2">
           <el-button @click="showCreate = false">取消</el-button>
