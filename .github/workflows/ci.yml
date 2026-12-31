@@ -107,6 +107,10 @@ jobs:
       - name: Verify deploy rollback guard (offline stubs)
         run: bash scripts/verify-deploy-rollback.sh
 
+      # 2026-12-31 生产 P0：容器启动失败未写 status 终态 ⇒ CI 卡满 120 分钟且堵死并发组。
+      - name: Verify deploy status terminal guard (offline stubs)
+        run: bash scripts/verify-deploy-status-terminal.sh
+
       - name: Verify L1 eval regression gate (offline stubs)
         run: bash scripts/verify-eval-regression-gate.sh
 

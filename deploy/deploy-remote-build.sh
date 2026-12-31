@@ -17,7 +17,13 @@ export USE_TENCENT_APT_MIRROR=1
 export DOCKER_BUILDKIT=1
 export COMPOSE_DOCKER_CLI_BUILD=1
 
-COMPOSE="docker compose -f deploy/docker-compose.prod.yml"
+# ⛔ 可注入点（与 deploy/rollback-api-image.sh 同约定）：DOCKER_BIN / CURL_BIN / COMPOSE_FILE。
+# 护栏的失败路径只能在生产炸一次才知道 ⇒ 必须能用桩在 CI 里离线跑。
+# 2026-12-31 生产 P0：容器启动失败未写 status 终态 ⇒ CI 卡 120 分钟且堵死并发组。
+DOCKER_BIN="${DOCKER_BIN:-docker}"
+CURL_BIN="${CURL_BIN:-curl}"
+COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.prod.yml}"
+COMPOSE="${DOCKER_BIN} compose -f ${COMPOSE_FILE}"
 
 log() {
   echo "[$(date -u +%H:%M:%S)] $*" >>"$LOG_FILE"
@@ -30,7 +36,7 @@ set_status() {
 
 on_fail() {
   set_status failed
-  docker logs lnkpi-api --tail 40 2>&1 || true
+  "$DOCKER_BIN" logs lnkpi-api --tail 40 2>&1 || true
   exit 1
 }
 
@@ -40,7 +46,7 @@ log "=== Disk before build (${LNKPI_API_IMAGE}) ==="
 df -h / /var/lib/docker 2>/dev/null || df -h /
 
 log "=== Prune unused Docker data ==="
-docker image prune -f >/dev/null 2>&1 || true
+"$DOCKER_BIN" image prune -f >/dev/null 2>&1 || true
 # 仅在 Docker 数据盘 >85% 时清理 builder cache，避免误删 apt/pnpm 层缓存导致冷构建 1h+
 docker_use_pct=$(df /var/lib/docker 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
 if [[ -z "${docker_use_pct}" ]]; then
@@ -48,7 +54,7 @@ if [[ -z "${docker_use_pct}" ]]; then
 fi
 if [[ "${docker_use_pct:-0}" -gt 85 ]]; then
   log "Docker disk ${docker_use_pct}% — pruning builder cache older than 7d"
-  docker builder prune -f --filter 'until=168h' >/dev/null 2>&1 || true
+  "$DOCKER_BIN" builder prune -f --filter 'until=168h' >/dev/null 2>&1 || true
 else
   log "Docker disk ${docker_use_pct}% — keeping builder cache"
 fi
@@ -57,11 +63,11 @@ fi
 # Docker 按层内容寻址共享 → 多留一个历史版本的真实磁盘增量 ≈ 业务层（apps/server/dist，约 1MB）。
 KEEP_PREVIOUS="${LNKPI_KEEP_PREVIOUS:-1}"
 protect_ids="$(
-  docker images --format '{{.ID}}' --filter "reference=lnkpi-api:${IMAGE_TAG}" 2>/dev/null || true
-  docker images --format '{{.ID}}' --filter 'reference=lnkpi-api:latest' 2>/dev/null || true
+  "$DOCKER_BIN" images --format '{{.ID}}' --filter "reference=lnkpi-api:${IMAGE_TAG}" 2>/dev/null || true
+  "$DOCKER_BIN" images --format '{{.ID}}' --filter 'reference=lnkpi-api:latest' 2>/dev/null || true
 )"
 prev_ids="$(
-  docker images --format '{{.ID}} {{.CreatedAt}}' lnkpi-api 2>/dev/null \
+  "$DOCKER_BIN" images --format '{{.ID}} {{.CreatedAt}}' lnkpi-api 2>/dev/null \
     | sort -k2,3 -r \
     | awk '{print $1}' \
     | uniq \
@@ -71,7 +77,7 @@ prev_ids="$(
 keep_ids="$(printf '%s\n%s\n' "$protect_ids" "$prev_ids" | sed '/^[[:space:]]*$/d' | sort -u)"
 prev_tag=""
 if [[ -n "${prev_ids//[[:space:]]/}" ]]; then
-  prev_tag="$(docker images --format '{{.ID}} {{.Tag}}' lnkpi-api 2>/dev/null \
+  prev_tag="$("$DOCKER_BIN" images --format '{{.ID}} {{.Tag}}' lnkpi-api 2>/dev/null \
     | awk -v id="$(printf '%s\n' "$prev_ids" | head -n1)" '$1==id && $2!="latest" && $2!="<none>" {print $2; exit}')"
   if [[ -n "$prev_tag" ]]; then
     printf '%s\n' "$prev_tag" > .last-api-image 2>/dev/null || true
@@ -82,22 +88,29 @@ else
   log "no previous lnkpi-api image to keep (first deploy or already pruned)"
 fi
 log "=== Prune old lnkpi-api images (keep ${LNKPI_API_IMAGE}, latest${prev_tag:+, lnkpi-api:${prev_tag}}) ==="
-docker images --format '{{.ID}} {{.Tag}}' lnkpi-api 2>/dev/null | while read -r id tag; do
+"$DOCKER_BIN" images --format '{{.ID}} {{.Tag}}' lnkpi-api 2>/dev/null | while read -r id tag; do
   [[ -z "${tag:-}" || "$tag" == "<none>" ]] && continue
   printf '%s\n' "$keep_ids" | grep -qx "$id" && continue
   log "pruning lnkpi-api:${tag}"
-  docker rmi "lnkpi-api:${tag}" 2>/dev/null || true
+  "$DOCKER_BIN" rmi "lnkpi-api:${tag}" 2>/dev/null || true
 done
 
 log "=== Building ${LNKPI_API_IMAGE} on CVM ==="
 if ! $COMPOSE build --progress=plain api >>"$LOG_FILE" 2>&1; then
   on_fail
 fi
-docker tag "${LNKPI_API_IMAGE}" lnkpi-api:latest
+"$DOCKER_BIN" tag "${LNKPI_API_IMAGE}" lnkpi-api:latest
 
 log "=== Starting container ==="
 # 只起 api：pi-runtime 由 K3s 独立部署（见 docs/ops/RUNBOOK-pi-runtime-deploy.md），不在本 compose 内
-$COMPOSE up -d --no-build --force-recreate --remove-orphans api
+# ⛔ 必须 `|| on_fail`：容器起不来时 compose 返回非 0（"dependency failed to start:
+# container lnkpi-api is unhealthy"）。此前本行**没有** `|| on_fail` ⇒ 脚本被 set -e
+# 直接打断 ⇒ status 文件永远停在 `running` ⇒ CI 的 "Wait for CVM build" 轮询 180 次
+# 直到 job 超时（实测卡满 120 分钟），且**占住 concurrency 组**把后续部署全部堵死。
+# 2026-12-31 生产 P0 实证（VoiceProfilesController DI 崩 ⇒ 容器 unhealthy）。
+if ! $COMPOSE up -d --no-build --force-recreate --remove-orphans api; then
+  on_fail
+fi
 
 # ⚠️⚠️ 视频时间线渲染 worker 必须在**同一次部署**里一起重建。
 # 以前这里只 up api ⇒ worker 永远停在旧镜像：2026-12-12 实测落后 **2 周**
@@ -108,14 +121,17 @@ $COMPOSE up -d --no-build --force-recreate --remove-orphans api
 # ⚠️ 开关关闭时**不起**（profile 默认不启动），保持既有语义。
 if [[ "${VIDEO_TIMELINE_RENDER_ENABLED:-false}" == "true" ]]; then
   log "=== Starting video-timeline worker (${LNKPI_API_IMAGE}) ==="
-  $COMPOSE --profile video-timeline up -d --no-build --force-recreate video-timeline-worker
+  # ⛔ 同上：worker 依赖 api 健康；api 起不来时这里也会非 0 退出 ⇒ 必须写终态。
+  if ! $COMPOSE --profile video-timeline up -d --no-build --force-recreate video-timeline-worker; then
+    on_fail
+  fi
 else
   log "VIDEO_TIMELINE_RENDER_ENABLED != true ⇒ 跳过 video-timeline-worker（profile 默认不启动）"
 fi
 
 log "=== Port binding ==="
 ss -tlnp | grep ':5100' || true
-docker port lnkpi-api 2>/dev/null || true
+"$DOCKER_BIN" port lnkpi-api 2>/dev/null || true
 
 if command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | grep -qi active; then
   log "=== UFW active, allowing TCP 5100 ==="
@@ -125,11 +141,11 @@ fi
 
 log "=== Waiting for health ==="
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  if curl -fsS "http://127.0.0.1:5100/api/health" >/dev/null 2>&1; then
-    curl -fsS "http://127.0.0.1:5100/api/health" | head -c 200
+  if "$CURL_BIN" -fsS "http://127.0.0.1:5100/api/health" >/dev/null 2>&1; then
+    "$CURL_BIN" -fsS "http://127.0.0.1:5100/api/health" | head -c 200
     echo ""
     log "=== Sync platform channel baseUrl from container env ==="
-    docker exec lnkpi-api node -e "
+    "$DOCKER_BIN" exec lnkpi-api node -e "
 const { PrismaClient } = require('@prisma/client');
 const url = (process.env.OPENAI_BASE_URL || '').trim();
 if (!url) { console.log('skip platform baseUrl sync: OPENAI_BASE_URL unset'); process.exit(0); }
@@ -186,5 +202,5 @@ else
   log "!!! 自动回滚未成功，需人工介入（marker: ${ROLLBACK_MARKER}）"
 fi
 set_status failed
-docker logs lnkpi-api --tail 40 2>&1 || true
+"$DOCKER_BIN" logs lnkpi-api --tail 40 2>&1 || true
 exit 1
