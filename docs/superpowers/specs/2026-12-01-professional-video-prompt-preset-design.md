@@ -21,7 +21,7 @@
 ## 1. 目标（5 条，均可验收）
 
 1. **稳定调用模板**：agent 生成视频 prompt 时，能通过专用工具 `set_video_prompt_preset` 显式选择五类基础模板（风格 / 配色 / 构图 / 节奏 / 相机），并把选择结果落到 `node.data.videoPromptPreset`。
-2. **长镜头时间分段**：当 `videoSettings.duration >= 8` 且 `continuousTake=true` 时，必须提供连续、不重叠、覆盖 `[0, duration]` 的时间分段；4/5 秒短镜禁止写时间分段。
+2. **长镜头时间分段**：当 `videoSettings.duration >= 8` 且 `continuousTake=true` 时，必须提供连续、不重叠、覆盖 `[0, duration]` 的时间分段；~~4/5 秒短镜禁止写时间分段~~（**2026-12-31 废止**：`duration<8` 不再禁写，见 §4.6 变更注与新规格 §12.3 Q4）。
 3. **专业覆盖**：初始 catalog 覆盖用户提供的竞品截图中清晰可见的风格 / 配色 / 构图 / 节奏项，以及用户明确给出的相机机身 / 镜头 / 焦距 / 光圈枚举。
 4. **可审计、可拦截**：server 在 `proposeGeneration` 阶段校验 preset ID 合法性、单选约束、`auto` 是否解析成具体值、marker 是否写入 prompt、时间分段是否连续；不合法则 fail-closed，且不发生状态转移。
 5. **不重复造轮子**：复用 `imagePromptingGuide` 的 catalog/resolver 模式、`videoPromptSlotContract` 的纯函数 + 硬门模式、`video-prompt-contract` 的 after_tool 软提醒模式；不新建 gate 引擎，不把模板正文塞进 prompt-registry 预算。
@@ -124,6 +124,7 @@
 - 区间必须连续、不重叠、不超界，并覆盖 `[0, duration]`。第一段 `startSec` 必须为 `0`，最后一段 `endSec` 必须等于 `duration`。
 - 每段只写一个变化；禁止把静帧外观重述成多段。
 - 短镜（4/5 秒或任意 `duration < 8`）不写时间分段；写了则 hard fail，提示拆镜或加长时长。
+  - ⚠️ **2026-12-31 变更（已被取代）**：该条由 `docs/superpowers/specs/2026-12-31-drama-storyboard-structured-script-form-design.md` §12.3 二次裁决**废止** —— 删 `duration < 8 && hasSegments` 的 fail 分支，任何合法时长都允许逐段 `timeSegments`（连续性/覆盖校验照跑）；护栏改为段密度提示。理由：行业实践（Seedance 2.5「5 秒建议 2–3 个时间戳」/ Kling 4.0 分段示例）+ 模型最小时长本就是 4s（`<4s` 门不可达）。本行保留为历史记录，实施以新规格为准。
 - `continuousTake=false` 时允许 `timeSegments` 缺省；若提供，仍必须满足连续、不重叠、覆盖声明规则。
 
 ---
@@ -357,7 +358,7 @@ flowchart TD
 | catalog 太大导致 agent 选择困难 | `useWhen` 摘要注入 system/fewShot；本期不进 prompt-registry，后续 C 消费 |
 | 器材名诱发虚假“真实拍摄”声明 | 展开只写视觉意图；软提醒禁止伪造拍摄元数据 |
 | 风格与配色 / 构图互相打架 | 单选 + `incompatible_preset_combination` 只判已知硬冲突；其余交人工审片 |
-| 时间分段与“一镜一动作”冲突 | 只在 `duration>=8 && continuousTake=true` 必填；短镜写了就拒 |
+| 时间分段与“一镜一动作”冲突 | 只在 `duration>=8 && continuousTake=true` 必填；~~短镜写了就拒~~（**2026-12-31 废止**：短镜可写分段，见 §4.6 变更注） |
 | 已有视频节点没有 preset，生成时被硬门拒绝 | 这是 fail-closed 的预期行为；skills 明确生成前必须先调用 `set_video_prompt_preset`，错误信息给出可行动修复提示 |
 | 用户希望前端选择器 | 本期明确不做；node.data 结构已为后续 UI 预留 |
 

@@ -60,7 +60,7 @@ flowchart TD
   - `needsSegments = duration >= 8 && (continuousTake === true || multiShot === true)`；
   - `continuousTake === true && multiShot === true` 互斥（避免语义打架）；
   - `CONFLICT_RHYTHM_LABELS` 快切族仅在 `multiShot === true` 时放行，且每段必须含 `Shot N` 标记与连续切点；
-  - `duration < 8` 的短镜禁写分段规则保持不变。
+  - ~~`duration < 8` 的短镜禁写分段规则保持不变。~~（**2026-12-31 注**：该禁令已按 `2026-12-31-drama-storyboard-structured-script-form-design.md` §12.3 Q4 **删除**——任何合法时长都允许 `timeSegments`；本规格引用的是旧规则，实施时以新规格为准）
 - `expectedPresetMarkers` 与 `resolveVideoPromptPreset` 透传 `multiShot` 与 `timeSegments`，不改既有 marker 格式。
 
 ### 3.3 skill 文案

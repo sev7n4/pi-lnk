@@ -124,6 +124,15 @@
 |---|---|---|
 | [`superpowers/specs/2026-12-31-video-editing-frame-capture-design.md`](./superpowers/specs/2026-12-31-video-editing-frame-capture-design.md) | **视频剪辑能力规划与帧截取规格**——在 P0/P1/P2 时间线编辑器之上补齐「首帧 / 尾帧 / 当前帧 / 指定时刻」服务端 FFmpeg 确定性抽帧（落 `image` 节点 + `frameCapture` 溯源，零付费、独立能力位、双通道同构）与帧级精修（逐帧步进、精确时间码、裁到播放头、设为入点/出点）；含 14 条现状事实、近似物辨析（`lastFrameUrl` / `captureBaseImage` / `coverUrl` 均非帧截取）、等价物检索表、3 张结构图、AC1–AC13 判据与实施期 F0 spike 证据及 D-1/D-2/D-3 裁决 | 活资产 —— 实施依据 |
 
+## 短剧分镜脚本结构化表单（2026-12-31 起）
+
+| 文件 | 内容 | 性质 |
+|---|---|---|
+| [`superpowers/specs/2026-12-31-drama-storyboard-structured-script-form-design.md`](./superpowers/specs/2026-12-31-drama-storyboard-structured-script-form-design.md) | **短剧分镜脚本结构化表单规格（已拍板·可进实施计划）**——对齐「分镜=视频节点、分镜镜头=时间线区间」语义；`StoryboardScript` 结构化契约（五条硬规则：切分 / 连续时间线 / 台词三型对白·独白·旁白 + 对话对象与站位 / 音效闭集四轨含设计性静默 / 光影运镜逐镜头必填）；按模型时长能力切分 `planEpisodeUnits`（单集时长=用户选择或自定义，profile 只作推荐）；确定性序列化 11 列镜头表接既有 S5 机检与 S6 编译；~~`<8s` 维持 preset 硬门~~ ⇒ **二次裁决放开 `<8s` 分段**（删禁令、改段密度软建议）、**Σ 不再要求等于单集时长**（补镜头语义）；2 张结构图 + AC-1–AC-9 + Q1–Q7 裁决记录、H-1/H-2 移交清单与 §12.3 二次裁决证据表 | 活资产 —— 实施依据 |
+| [`superpowers/plans/2026-12-31-drama-storyboard-structured-script-form.md`](./superpowers/plans/2026-12-31-drama-storyboard-structured-script-form.md) | **分镜脚本结构化表单实施计划**——M0 规格基线 → M1 shared 契约与纯函数（`StoryboardScript` 类型 / `planEpisodeUnits` / `validateStoryboardScript` 含 warnings / 序列化 / motion 组合）→ M2 放开 preset `<8s` 禁令 + `TIME_SEGMENT_MARKER` 支持小数（含既有判据翻转）→ M3 server 机检两步 → M4 表单组件与保存通道 → M5 skills 同步 → M6 门禁类型面 → M7 合并部署（需授权）；含 AC 对照与变异自检清单 | 活资产 —— 实施依据（待执行） |
+| [`superpowers/specs/2026-12-31-storyboard-cinematography-reasoning-design.md`](./superpowers/specs/2026-12-31-storyboard-cinematography-reasoning-design.md) | **分镜镜头摄影推理规格（草案·待立项）**——由 Q3 裁决移交：景别 / 机位 / 运镜 × 剧情节奏（一镜到底·蒙太奇快切·升格变速·抽帧拖影·正反交替·渐进加速）的推理与形态2 多硬切启用；含 1 张结构图、等价物检索待办表、P1–P5 开放问题 | 占位 —— 待立项取证 |
+| [`superpowers/specs/2026-12-31-storyboard-asset-batch-dispatch-design.md`](./superpowers/specs/2026-12-31-storyboard-asset-batch-dispatch-design.md) | **分镜表 → 资产批量派发规格（草案·待立项）**——由 Q7 裁决移交：分镜表推理资产清单（角色三视图+音色/场景/道具）→ `add_nodes_batch` 批量建图片与音频节点写提示词 → 批量 `propose_generation` 确认门 → 组资产节点一根连线 → 回填 `assetNodeIds/nodeBindings`；含 1 张结构图、等价物检索待办表、A1–A7 开放问题 | 占位 —— 待立项取证 |
+
 ## Coding agent 编码能力基础设施决策（2026-11-23 起）
 
 | 文件 | 内容 | 性质 |

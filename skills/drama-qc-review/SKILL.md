@@ -46,7 +46,7 @@ description: 短剧/漫剧审片与一致性审计。当用户要求审片、质
 | `invalid_mode_or_capability` | refs 数量不足以支撑 `first_last_frame` / `reference_to_video` | 回 drama-motion-video 补参考或切模式；模型能力由 adapter/preflight 继续 fail-closed |
 | `invalid_prompt_preset` | 缺 `videoPromptPreset` / 维度不齐 / label 非法（错误自带合法 label 清单） | 回 drama-motion-video 先 `list_video_prompt_presets` 查权威 label，再 `set_video_prompt_preset` 按清单逐字重传 |
 | `missing_prompt_preset_marker` | prompt 缺 marker、marker 格式错或与 preset 不一致 | 回 drama-motion-video 按工具返回 blocks 补齐 `[风格=...]` / `[配色=...]` / `[构图=...]` / `[节奏=...]` / `[相机=...]` |
-| `invalid_time_segments` | 长镜头缺时间分段，或时间段断裂/重叠/超界，或短镜写了时间段 | 回 drama-motion-video 按 `duration>=8 && continuousTake=true` 补连续分段；短镜删掉时间段 |
+| `invalid_time_segments` | 长镜头缺时间分段，或时间段断裂/重叠/超界（**任何时长**写分段都必须连续覆盖 `[0,duration]`；`<8s` 不再禁写——2026-12-31 起） | 回 drama-motion-video 按 `duration>=8 && continuousTake=true` 补连续分段；分段断裂/重叠按下发规则重写覆盖区间 |
 | `incompatible_preset_combination` | `continuousTake=true` 与快切/交叉剪辑/多景别交替/正反交替冲突 | 回 drama-motion-video 改节奏 preset，或关闭 continuousTake 并拆镜 |
 | `ref_upstream_not_ready` | refKey **已连到本节点**，但上游参考**尚未出图**（连线在、产物没就绪） | 回 drama-motion-video **等上游出图后重提**；**不要重新连线、不要改 refKey** |
 
