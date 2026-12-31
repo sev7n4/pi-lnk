@@ -12,6 +12,7 @@ import { createGenerationTools } from "./generation.js";
 import { createAudioPostTools } from "./audio-post.js";
 import { createVideoTimelineTools } from "./video-timeline.js";
 import { buildWebTools } from "./web.js";
+import { buildWebContentTools } from "./web-content.js";
 import { buildDeleteNodesTools } from "./delete-nodes.js";
 import { buildReadDocumentTools } from "./read-document.js";
 import { buildMemoryTools } from "./memory.js";
@@ -24,6 +25,9 @@ import { buildValidateCanvasLayoutTools as createValidateCanvasLayoutTools } fro
 
 /** P0 批次：web_search/web_fetch（感知层）。TAVILY_API_KEY 未配置时由 config.ts 条件装配。 */
 export { buildWebTools };
+
+/** 2027-01-01：fetch_web_content / web_trending（网页内容抓取 + 热度发现）。 */
+export { buildWebContentTools };
 
 /** S4 批次：remove_edges（tier=write_light，复用 Nest remove-edges，id 来自 get_canvas_layout）。 */
 export { buildRemoveEdgesTools };

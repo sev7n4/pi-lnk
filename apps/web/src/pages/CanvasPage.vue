@@ -203,6 +203,7 @@ import {
   type CanvasGroupResizeFn,
   type CanvasNodeRetryOverrides,
 } from '@/composables/canvasNodeActions'
+import { fetchVirtualTextContent, isVirtualAssetNodeId } from '@/utils/webContentVirtualNode'
 import { useCanvasRefPickMode } from '@/composables/useCanvasRefPickMode'
 import { useCanvasRefPickAdd } from '@/composables/useCanvasRefPickAdd'
 import { useSidebarAttachments } from '@/composables/useSidebarAttachments'
@@ -3266,6 +3267,8 @@ function openMobileNodeEditor(nodeId: string) {
 // patchNodeData({content}) + persistUserEdit —— 本地校正产物，不绕 agent
 function handleMobileViewerContentSave(nodeId: string, content: string) {
   if (!content) return
+  // 方案 B 虚拟节点（asset:<assetId>，无画布节点本体）⇒ 无治理写目标，fail-closed 不写画布/不落库。
+  if (isVirtualAssetNodeId(nodeId)) return
   patchNodeData(nodeId, { content })
   persistUserEdit()
 }
@@ -3447,8 +3450,41 @@ const mobileViewerNode = ref<{
   initialEdit?: boolean
 } | null>(null)
 
-provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any; initialEdit?: boolean }) => {
+/**
+ * 方案 B（spec 2027-01-01-web-content-fetch-trending-design.md §5.3）：文本类虚拟节点
+ * （`{ id:'asset:<assetId>', type:'text', data:{ url, title } }`，无画布节点本体）打开前
+ * 先按 `url` 拉正文（≤1MB）填入 `data.content` 再走同一个查看器；超限/失败 ⇒ 新标签打开 url。
+ * 其余节点（含在册画布节点）行为零变化。
+ */
+async function openMobileViewerNode(node: {
+  id?: string
+  type: 'image' | 'video' | 'audio' | 'text'
+  data?: any
+  initialEdit?: boolean
+}) {
+  const data = (node.data ?? {}) as Record<string, unknown>
+  const url = typeof data.url === 'string' ? data.url.trim() : ''
+  if (node.type === 'text' && !data.content && url) {
+    const text = await fetchVirtualTextContent(url)
+    if (text == null) {
+      try {
+        window.open(url, '_blank', 'noopener')
+      } catch {
+        /* 预览环境/弹窗被拦截：忽略 */
+      }
+      return
+    }
+    mobileViewerNode.value = {
+      ...node,
+      data: { ...data, content: text, format: data.format ?? 'markdown' },
+    }
+    return
+  }
   mobileViewerNode.value = node
+}
+
+provide(MOBILE_NODE_OPEN_VIEWER_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any; initialEdit?: boolean }) => {
+  void openMobileViewerNode(node)
 })
 
 /** 移动端时间线 ⤢ → 1:1 编辑浮层（复用同一 VideoTimelineCard，壳层单一拥有）。 */
@@ -3465,7 +3501,7 @@ provide(MOBILE_NODE_OPEN_TIMELINE_EDITOR_KEY, (node: { id?: string; data?: any }
  */
 provide(MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any }) => {
   if (!String(node?.data?.prompt ?? '').trim()) return
-  if (node?.id) openMobileNodeEditor(node.id)
+  if (node?.id && !isVirtualAssetNodeId(node.id)) openMobileNodeEditor(node.id)
 })
 
 /**
@@ -3477,6 +3513,8 @@ provide(MOBILE_NODE_OPEN_PROMPT_REVIEW_KEY, (node: { id?: string; type: 'image' 
  */
 provide(MOBILE_NODE_OPEN_EDITOR_KEY, (node: { id?: string; type: 'image' | 'video' | 'audio' | 'text'; data?: any }) => {
   if (!node?.id) return
+  // 方案 B：虚拟节点（asset:<assetId>）不是画布节点 ⇒ 编辑入口 fail-closed no-op。
+  if (isVirtualAssetNodeId(node.id)) return
   // PC 侧 editorNode 由 selectOnlyNode 驱动（DockStudioToolbar）；移动侧由 openMobileNodeEditor
   // 打开轻量编辑 sheet。两条通道同源，音频产物长条卡「编辑」在两端都有可见反馈。
   selectOnlyNode(node.id)
@@ -3490,6 +3528,8 @@ provide(MOBILE_NODE_OPEN_EDITOR_KEY, (node: { id?: string; type: 'image' | 'vide
 function openMobileNodeMenuFromViewer() {
   const node = mobileViewerNode.value
   if (!node?.id) return
+  // 方案 B：虚拟节点无画布菜单可挂（动作全集都作用于画布节点）⇒ fail-closed。
+  if (isVirtualAssetNodeId(node.id)) return
   // 规格 v1.5 §4.12.2（拍板项 O）：context='viewer' ⇒ 同一浮层、viewer 裁剪子集
   // （mobileNodeActionPolicy 剔除多选 / 重命名）。menuOpen 由 shell 从 context 派生。
   mobileActionNode.value = { id: node.id, type: node.type, data: node.data, context: 'viewer' }
@@ -3507,6 +3547,8 @@ function openMobileNodeMenuFromViewer() {
 function handleMobileViewerBottomAction(key: string, meta?: { mediaTime?: number }) {
   const node = mobileViewerNode.value
   if (!node?.id) return
+  // 方案 B：虚拟节点无画布写路径（编辑=改词回画布）⇒ fail-closed。
+  if (isVirtualAssetNodeId(node.id)) return
   if (key === 'edit') {
     // v1.5 Q（§4.12.8）：音频改词自动带入「at mm:ss」（圈住的时刻说不清，时间戳说得清）
     mobileEditorInitialOpinion.value =
@@ -3529,6 +3571,7 @@ function handleMobileViewerBottomAction(key: string, meta?: { mediaTime?: number
 function handleMobileViewerEditSave(nodeId: string, prompt: string, close: () => void = closeMobileViewer) {
   const text = prompt.trim()
   if (!text) return
+  if (isVirtualAssetNodeId(nodeId)) return
   patchNodeData(nodeId, { prompt: text })
   persistUserEdit()
   close()

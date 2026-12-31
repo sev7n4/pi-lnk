@@ -32,6 +32,25 @@ function durationLabelOf(data?: Record<string, unknown> | null): string {
   return `${min}:${String(sec).padStart(2, '0')}`
 }
 
+/** 抓取产物（无画布节点本体）：服务端回执的秒数 → 同口径 m:ss；非法/缺省返回空串（不造数）。 */
+function durationLabelOfSec(sec: unknown): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return ''
+  const totalSec = Math.round(sec)
+  const min = Math.floor(totalSec / 60)
+  const rest = totalSec % 60
+  return `${min}:${String(rest).padStart(2, '0')}`
+}
+
+/** 平台来源角标文案（只用服务端回执里的 platform 标识符，未知值原样透出）。 */
+const PLATFORM_LABELS: Record<string, string> = {
+  bilibili: 'B 站',
+  douyin: '抖音',
+  fanqie: '番茄',
+  hongguo: '红果',
+  direct: '直链',
+  web: '网页',
+}
+
 const props = defineProps<{
   item: DeliveryItem
   /** 画布节点本体（与画布同源，提供正文与 format） */
@@ -90,27 +109,42 @@ const typeLabel = computed(() => {
 /** 副标题：媒体取节点实况元数据（时长 / 分辨率），文本取可见字数；未知类型不造数。 */
 const subtitle = computed(() => {
   const data = props.node?.data
-  if (isAudio.value) return durationLabelOf(data) || '音频'
-  if (isVideo.value) return durationLabelOf(data) || '视频'
+  if (isAudio.value) return durationLabelOf(data) || durationLabelOfSec(props.item.durationSec) || '音频'
+  if (isVideo.value) return durationLabelOf(data) || durationLabelOfSec(props.item.durationSec) || '视频'
   if (isImage.value) {
     const resolution = typeof data?.imageResolution === 'string' ? data.imageResolution.trim() : ''
     return resolution || '图片'
   }
   if (props.item.nodeType === 'text') {
     const raw = typeof data?.content === 'string' ? data.content : ''
-    if (!raw) return isHtml.value ? 'HTML 文本' : '纯文本'
+    if (!raw) {
+      // 抓取产物（无画布节点本体）：用服务端回执已统计的 charCount，不按内容嗅探、不造数。
+      const chars = props.item.charCount
+      if (typeof chars === 'number' && Number.isFinite(chars) && chars > 0) {
+        return `共 ${Math.floor(chars)} 字`
+      }
+      return isHtml.value ? 'HTML 文本' : '纯文本'
+    }
     const count = isHtml.value ? stripHtmlTags(raw).length : raw.length
     return `共 ${count} 字`
   }
   return '产物'
 })
 
-/** 缩略图：优先 part.url / resolveNodeUrl，其次节点本体 url；图片加载失败回退类型图标。 */
+/** 来源角标：仅当条目带平台标识（抓取产物）时渲染；画布生成物无 platform ⇒ 空串（零变化）。 */
+const platformLabel = computed(() => {
+  const raw = typeof props.item.platform === 'string' ? props.item.platform.trim() : ''
+  if (!raw) return ''
+  return PLATFORM_LABELS[raw] ?? raw
+})
+
+/** 缩略图：优先 part.url / resolveNodeUrl，其次节点本体 url，再回退条目自带 url（抓取产物）。 */
 const thumbSrc = computed(() => {
   if (!isImage.value && !isVideo.value) return ''
   const fromPart = typeof props.thumbUrl === 'string' ? props.thumbUrl.trim() : ''
   const fromNode = typeof props.node?.data?.url === 'string' ? props.node.data.url.trim() : ''
-  return fromPart || fromNode
+  const fromItem = typeof props.item.url === 'string' ? props.item.url.trim() : ''
+  return fromPart || fromNode || fromItem
 })
 const posterSrc = computed(() => {
   const poster = props.node?.data?.poster
@@ -129,7 +163,8 @@ const audioSrc = computed(() => {
   if (!isAudio.value) return ''
   const fromPart = typeof props.thumbUrl === 'string' ? props.thumbUrl.trim() : ''
   const fromNode = typeof props.node?.data?.url === 'string' ? props.node.data.url.trim() : ''
-  return resolveMediaUrl(fromPart || fromNode)
+  const fromItem = typeof props.item.url === 'string' ? props.item.url.trim() : ''
+  return resolveMediaUrl(fromPart || fromNode || fromItem)
 })
 const audioEl = ref<HTMLAudioElement | null>(null)
 const audioPlaying = ref(false)
@@ -176,7 +211,7 @@ function stopAudio() {
   releaseAudioPlayback(el)
   audioPlaying.value = false
 }
-watch(() => [props.item.nodeId, audioSrc.value], () => stopAudio())
+watch(() => [props.item.key, audioSrc.value], () => stopAudio())
 
 /** 与 NodeTileView 同口径：无海报时主动取首帧（preload=metadata 已解码首帧），避免纯黑框。 */
 const videoThumbRef = ref<HTMLVideoElement | null>(null)
@@ -250,7 +285,7 @@ onBeforeUnmount(() => {
   <div
     class="delivery-text-card"
     :class="{ 'is-actions-visible': actionsVisible }"
-    :data-test="'delivery-tile-' + item.nodeId"
+    :data-test="'delivery-tile-' + item.key"
     :aria-label="typeLabel + ' ' + item.title"
     :title="typeLabel + ' · ' + item.title"
     role="button"
@@ -392,7 +427,7 @@ onBeforeUnmount(() => {
         type="button"
         class="delivery-text-card__play delivery-text-card__play--button delivery-text-card__play--bare"
         data-testid="delivery-tile-play"
-        :data-test="'delivery-audio-play-' + item.nodeId"
+        :data-test="'delivery-audio-play-' + item.key"
         :aria-label="(audioPlaying ? '暂停音频 ' : '播放音频 ') + item.title"
         :title="audioPlaying ? '暂停音频' : '播放音频'"
         @click.stop="toggleAudioPlay"
@@ -409,7 +444,14 @@ onBeforeUnmount(() => {
     </span>
     <span class="delivery-text-card__body">
       <span class="delivery-text-card__title" data-testid="delivery-tile-name">{{ item.title }}</span>
-      <span class="delivery-text-card__subtitle">{{ subtitle }}</span>
+      <span class="delivery-text-card__meta">
+        <span
+          v-if="platformLabel"
+          class="delivery-text-card__platform"
+          data-testid="delivery-tile-platform"
+        >{{ platformLabel }}</span>
+        <span class="delivery-text-card__subtitle">{{ subtitle }}</span>
+      </span>
     </span>
     <audio
       v-if="isAudio && audioSrc"
@@ -423,11 +465,12 @@ onBeforeUnmount(() => {
       @ended="onAudioEnded"
     />
     <span class="delivery-text-card__actions" @click.stop>
-      <span class="delivery-text-card__hover-actions">
+      <!-- 无画布节点（抓取产物未加入画布/节点已删）⇒ 没有治理写目标，隐藏编辑/引用/定位（fail-closed） -->
+      <span v-if="item.nodeId" class="delivery-text-card__hover-actions">
         <button
           type="button"
           class="delivery-text-card__edit"
-          :data-test="'delivery-edit-' + item.nodeId"
+          :data-test="'delivery-edit-' + item.key"
           :aria-label="'编辑' + entityLabel + ' ' + item.title"
           :title="'编辑' + entityLabel"
           @click.stop="emit('edit')"
@@ -437,7 +480,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="delivery-text-card__plus"
-          :data-test="'delivery-add-' + item.nodeId"
+          :data-test="'delivery-add-' + item.key"
           :aria-label="'将' + entityLabel + '加入 Agent 引用：' + item.title"
           title="加入 Agent 引用"
           @click.stop="emit('addToAgentRef')"
@@ -447,9 +490,10 @@ onBeforeUnmount(() => {
       </span>
       <!-- 定位常驻右中、落在卡片内；data-test / aria-label 与既有定位角标同源 -->
       <button
+        v-if="item.nodeId"
         type="button"
         class="delivery-text-card__locate"
-        :data-test="'delivery-locate-' + item.nodeId"
+        :data-test="'delivery-locate-' + item.key"
         :aria-label="'在画布中定位 ' + item.title"
         :title="'在画布中定位 ' + item.title"
         @click.stop="emit('locate')"
@@ -597,11 +641,28 @@ onBeforeUnmount(() => {
 }
 .delivery-text-card__subtitle {
   overflow: hidden;
+  min-width: 0;
   font-size: var(--lnk-text-xs);
   line-height: var(--lnk-lh-xs);
   color: var(--lnk-text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.delivery-text-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.delivery-text-card__platform {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--lnk-border-default);
+  border-radius: var(--lnk-radius-full);
+  background: var(--lnk-surface-sunken);
+  color: var(--lnk-text-secondary);
+  font-size: var(--lnk-text-xs);
+  line-height: var(--lnk-lh-xs);
 }
 .delivery-text-card__actions {
   display: flex;

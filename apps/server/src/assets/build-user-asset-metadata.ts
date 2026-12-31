@@ -2,6 +2,24 @@ import type { MediaInfo } from '@lnkpi/shared'
 
 export type StorageTier = 'upstream' | 'upload' | 'persisted'
 
+/** 网页内容抓取（fetch_web_content）写入来源与校验元数据（规格 §8.4）。 */
+export interface WebContentAssetMetadata {
+  sourceUrl: string
+  platform: string
+  extractor: string
+  title: string
+  author?: string
+  durationSec?: number
+  width?: number
+  height?: number
+  stats?: { viewCount?: number; likeCount?: number; metricsSource: string }
+  charCount?: number
+  chapterCount?: number
+  catalogCount?: number
+  fetchedAt: string
+  [key: string]: unknown
+}
+
 export interface UserAssetMetadata {
   generationRecordId?: string
   promptPreview?: string
@@ -12,6 +30,7 @@ export interface UserAssetMetadata {
   storageTier?: StorageTier
   upstreamUrl?: string
   objectKey?: string
+  webContent?: WebContentAssetMetadata
 }
 
 function parseGenerationMeta(raw?: string | null): Record<string, unknown> {

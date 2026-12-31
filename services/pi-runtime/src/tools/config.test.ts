@@ -17,13 +17,16 @@ test("env 缺失 → 纯文本模式只剩 todo_write（C1：todo 不依赖 Nest
 	}
 });
 
-test("env 齐全（TAVILY 缺省）→ 63（2026-12-31 帧截取 +1；Seed-Audio P1 两延迟工具 +2）", () => {
+test("env 齐全（TAVILY 缺省）→ 65（2027-01-01 fetch_web_content/web_trending +2）", () => {
 	process.env.NEST_BASE_URL = "http://127.0.0.1:1";
 	process.env.NEST_SERVICE_TOKEN = "tok";
 	delete process.env.TAVILY_API_KEY;
 	try {
 		const tools = resolveTools(new Metrics());
-		assert.equal(tools.length, 63);
+		assert.equal(tools.length, 65);
+		// 2027-01-01：网页内容抓取 / 热度发现无条件注册（不受 TAVILY 开关影响，常驻）
+		assert.ok(tools.some((t) => t.name === "fetch_web_content" && t.tier === "write_light"));
+		assert.ok(tools.some((t) => t.name === "web_trending" && t.tier === "read"));
 		assert.ok(tools.some((t) => t.name === "set_video_prompt_preset" && t.tier === "write_light"));
 		// 根治 P0/D2（2026-12-01）：权威 label 清单 discovery 工具必须与 set 同批常驻，
 		// 否则 label 无处可查（生产取证：模型连猜 7 次全被拒）。
@@ -117,13 +120,13 @@ test("B-5：gen 工具超时档位对齐老链路（image/text 210s、audio 330s
 	assert.equal(TOOL_TIMEOUT_OVERRIDES["/agent/internal/wait-video-generation"], 690_000);
 });
 
-test("P0：TAVILY_API_KEY 齐全 → 65 个工具（web_search/web_fetch 注册；帧截取 +1；Seed-Audio P1 +2）", () => {
+test("P0：TAVILY_API_KEY 齐全 → 67 个工具（web_search/web_fetch 注册；fetch_web_content/web_trending +2）", () => {
 	process.env.NEST_BASE_URL = "http://127.0.0.1:1";
 	process.env.NEST_SERVICE_TOKEN = "tok";
 	process.env.TAVILY_API_KEY = "test-key";
 	try {
 		const tools = resolveTools(new Metrics());
-		assert.equal(tools.length, 65);
+		assert.equal(tools.length, 67);
 		assert.ok(tools.some((t) => t.name === "web_search" && t.tier === "read"));
 		assert.ok(tools.some((t) => t.name === "web_fetch" && t.tier === "read"));
 	} finally {
@@ -133,13 +136,13 @@ test("P0：TAVILY_API_KEY 齐全 → 65 个工具（web_search/web_fetch 注册�
 	}
 });
 
-test("P0：TAVILY_API_KEY=REPLACE_ME 占位 → 视同未配置（63 个）", () => {
+test("P0：TAVILY_API_KEY=REPLACE_ME 占位 → 视同未配置（65 个）", () => {
 	process.env.NEST_BASE_URL = "http://127.0.0.1:1";
 	process.env.NEST_SERVICE_TOKEN = "tok";
 	process.env.TAVILY_API_KEY = "REPLACE_ME";
 	try {
 		const tools = resolveTools(new Metrics());
-		assert.equal(tools.length, 63);
+		assert.equal(tools.length, 65);
 		assert.ok(!tools.some((t) => t.name === "web_search"));
 	} finally {
 		delete process.env.NEST_BASE_URL;

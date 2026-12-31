@@ -40,8 +40,8 @@ class PersistRemoteDto {
   @MaxLength(4096)
   url!: string
 
-  @IsIn(['image', 'video', 'audio'])
-  kind!: 'image' | 'video' | 'audio'
+  @IsIn(['image', 'video', 'audio', 'text'])
+  kind!: 'image' | 'video' | 'audio' | 'text'
 
   @IsOptional()
   @Transform(({ value }) =>
@@ -77,8 +77,8 @@ class PersistRemoteDto {
 }
 
 class SaveUserAssetDto {
-  @IsIn(['image', 'video', 'audio'])
-  kind!: 'image' | 'video' | 'audio'
+  @IsIn(['image', 'video', 'audio', 'text'])
+  kind!: 'image' | 'video' | 'audio' | 'text'
 
   @IsString()
   @MaxLength(2048)
