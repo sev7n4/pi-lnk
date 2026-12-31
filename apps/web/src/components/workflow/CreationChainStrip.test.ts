@@ -134,8 +134,12 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
   it('具备当前阶段高亮、产物 nodeId 定位入口与回溯预览/显式确认分离', () => {
     expect(COMPONENT).toContain('isCurrent')
     expect(COMPONENT).toContain('artifactNodeId')
-    expect(COMPONENT).toMatch(/defineEmits<\{ 'locate-node': \[nodeId: string\] \}>\(\)/)
+    expect(COMPONENT).toMatch(/defineEmits<\{ 'locate-node': \[nodeId: string\]; 'edit-storyboard': \[nodeId: string\] \}>\(\)/)
     expect(COMPONENT).toContain("emit('locate-node', nodeId)")
+    // S5 产物「编辑分镜脚本」入口（spec §9.1）：仅 S5 且存在真实产物锚点时渲染，点击 emit 节点 id 给页面开浮层
+    expect(COMPONENT).toContain("stage.stageId === 'S5' && stage.artifactNodeId")
+    expect(COMPONENT).toContain("emit('edit-storyboard', stage.artifactNodeId)")
+    expect(COMPONENT).toContain('编辑分镜脚本')
     expect(COMPONENT).toContain('creationChainApi.previewImpact')
     expect(COMPONENT).toContain('creationChainApi.confirmImpact')
     expect(COMPONENT).toContain('确认执行回溯')
