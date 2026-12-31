@@ -94,6 +94,8 @@ const emit = defineEmits<{
   openSubagentTask: [part: Extract<TimelinePart, { kind: 'subagent_task' }>]
   /** B′ 角色卡产物卡「锁定到节点」CTA → CanvasPage 投影成画布角色卡节点。 */
   lockCharacterCard: [cardId: string]
+  /** B′ 编辑态两个独立子入口 → CanvasPage 追加版本。 */
+  editCharacterCard: [cardId: string, part: 'turnaround' | 'voice']
 }>()
 
 const VIDEO_URL_RE = /\.(mp4|webm|mov)(\?|$)/i
@@ -778,6 +780,8 @@ const rootClass = computed(() =>
         :card="part"
         class="my-1"
         @lock-to-node="emit('lockCharacterCard', $event)"
+        @edit-turnaround="emit('editCharacterCard', $event, 'turnaround')"
+        @edit-voice="emit('editCharacterCard', $event, 'voice')"
       />
 
       <!-- proposal（2026-11-02 卡片 UX 优化）：对话内决策中枢——标题取节点名、

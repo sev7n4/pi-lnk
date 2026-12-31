@@ -158,6 +158,12 @@ export type TimelinePart =
       /** 事件瞬间的锁定数 / 版本数快照（底条 tooltip；不随后续操作实时刷新） */
       lockedCount?: number
       historyVersionCount?: number
+      /** SSE 状态变体：缺省 = ready（兼容既有历史快照）；generating/failed 为占位态，绝不伪造卡片内容 */
+      status?: 'generating' | 'ready' | 'failed' | 'archived'
+      /** 失败态错误文案（来自 tool_result / error 事件） */
+      errorText?: string
+      /** 生成中占位对应的 toolCallId，用于成功/失败时原地收敛 */
+      pendingToolCallId?: string
     }
   | {
       kind: 'notice'
@@ -527,7 +533,67 @@ export function parseCharacterCardToolResult(result: unknown): CharacterCardPart
     ...(str(d.voiceSource) ? { voiceSource: str(d.voiceSource) } : {}),
     ...(num(d.lockedCount) !== undefined ? { lockedCount: num(d.lockedCount) } : {}),
     ...(num(d.historyVersionCount) !== undefined ? { historyVersionCount: num(d.historyVersionCount) } : {}),
+    status: str(d.status) === 'archived' ? 'archived' : 'ready',
   }
+}
+
+/** 从 `tool_call.args` 取角色卡名称（仅用于生成中占位的展示，不造 URL / 音色）。 */
+function characterCardPendingName(args: unknown): string {
+  if (!args || typeof args !== 'object') return '角色卡'
+  const name = (args as Record<string, unknown>).name
+  return typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : '角色卡'
+}
+
+/** 生成中占位：由 `tool_call` 派生，稳定 id 保证 live / 历史重放同源幂等。 */
+function upsertCharacterCardPending(
+  timeline: TurnTimeline,
+  toolCallId: string | undefined,
+  name: string,
+): void {
+  const id = toolCallId ? `character-card:pending:${toolCallId}` : nextPartId('cc-pending')
+  if (timeline.parts.some((p) => p.kind === 'character_card' && p.id === id)) return
+  timeline.parts.push({
+    kind: 'character_card',
+    id,
+    cardId: '',
+    versionNo: null,
+    name,
+    turnaroundUrl: '',
+    status: 'generating',
+    ...(toolCallId ? { pendingToolCallId: toolCallId } : {}),
+  })
+}
+
+/** 收敛同 toolCallId 的生成中占位；无 toolCallId 时回退最近一条未配对占位。 */
+function collapseCharacterCardPending(
+  timeline: TurnTimeline,
+  toolCallId: string | undefined,
+  outcome: 'resolved' | 'failed',
+  errorText?: string,
+): boolean {
+  let idx = toolCallId
+    ? timeline.parts.findIndex(
+        (p) => p.kind === 'character_card' && p.id === `character-card:pending:${toolCallId}`,
+      )
+    : -1
+  if (idx < 0) {
+    for (let i = timeline.parts.length - 1; i >= 0; i--) {
+      const p = timeline.parts[i]
+      if (p.kind === 'character_card' && p.status === 'generating' && !p.pendingToolCallId) {
+        idx = i
+        break
+      }
+    }
+  }
+  if (idx < 0) return false
+  if (outcome === 'resolved') {
+    timeline.parts.splice(idx, 1)
+  } else {
+    const pending = timeline.parts[idx] as Extract<TimelinePart, { kind: 'character_card' }>
+    pending.status = 'failed'
+    pending.errorText = errorText || '角色卡生成失败'
+  }
+  return true
 }
 
 /** 把 node_status 的 vendor 状态映射到 artifact 状态机。 */
@@ -818,6 +884,14 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
         args: summarizeToolArgs(name, d.args),
         status: 'running',
       })
+      // B′ 状态变体：角色卡生成中占位（与 tool 行同序；live 与历史重放同源）
+      if (CHARACTER_CARD_TOOLS.has(name)) {
+        upsertCharacterCardPending(
+          timeline,
+          d.toolCallId ? String(d.toolCallId) : undefined,
+          characterCardPendingName(d.args),
+        )
+      }
       return
     }
     case 'tool_result': {
@@ -861,9 +935,22 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
           )
       // B′ 角色卡产物卡（2026-12-31）：仅 create/update 成功回执派生，与 tool 行同序；
       // 稳定 id = character-card:<cardId> ⇒ update 追加版本时原地刷新，历史回放幂等。
-      if (!d.isError && CHARACTER_CARD_TOOLS.has(name)) {
-        const card = parseCharacterCardToolResult(d.result)
-        if (card) upsertCharacterCardPart(timeline, card)
+      // 状态变体：成功收敛 generating 占位为 ready/archived；失败/畸形回执收敛为 failed，绝不伪造卡片。
+      if (CHARACTER_CARD_TOOLS.has(name)) {
+        const callId = d.toolCallId ? String(d.toolCallId) : undefined
+        const card = d.isError ? null : parseCharacterCardToolResult(d.result)
+        if (card) {
+          collapseCharacterCardPending(timeline, callId, 'resolved')
+          upsertCharacterCardPart(timeline, card)
+        } else {
+          const summary = summarizeToolResult(d.result)
+          collapseCharacterCardPending(
+            timeline,
+            callId,
+            'failed',
+            (d.isError ? summary : undefined) || '角色卡生成失败',
+          )
+        }
       }
       const resultSummary = summarizeToolResult(d.result)
       if (existing) {
@@ -1275,6 +1362,13 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
     case 'error': {
       const d = event.data
       const text = d.message || d.retry_hint || '执行出错'
+      // 错误事件必须收敛所有悬挂的角色卡生成中占位，杜绝永久「生成中」
+      for (const p of timeline.parts) {
+        if (p.kind === 'character_card' && p.status === 'generating') {
+          p.status = 'failed'
+          p.errorText = text
+        }
+      }
       timeline.parts.push({
         kind: 'notice',
         id: nextPartId('notice'),

@@ -123,3 +123,23 @@ export function resolveLockEdgeClass(fact: CharacterCardBindingFact | undefined)
   if (!fact) return undefined
   return isBindingStale(fact) ? 'neo-edge-lock neo-edge-lock-stale' : 'neo-edge-lock'
 }
+
+/** 判断一条已注解的边是否为角色卡锁定边（class 含 `neo-edge-lock`）。 */
+export function isCharacterLockEdge(edge: { class?: unknown }): boolean {
+  return typeof edge.class === 'string' && edge.class.split(/\s+/).includes('neo-edge-lock')
+}
+
+/**
+ * 锁定边噪音开关的纯投影函数。
+ *
+ * ⭐ 只给锁定边设置 VueFlow 原生 `hidden`，**绝不改绑定事实数组、非锁定边、
+ * 或节点标题栏锁标记** —— 隐藏边是降噪，不是解除锁定。
+ */
+export function applyCharacterLockEdgeVisibility<T extends { class?: unknown }>(
+  edges: T[],
+  show: boolean,
+): Array<T & { hidden?: boolean }> {
+  return edges.map((edge) =>
+    show || !isCharacterLockEdge(edge) ? edge : { ...edge, hidden: true },
+  )
+}

@@ -129,6 +129,7 @@ export class CharacterCardService {
     return Promise.all(
       cards.map(async (card: any) => {
         const version = card.currentVersionId ? await this.repo.findVersion(userId, card.currentVersionId) : null
+        const usage = await this.repo.countUsagesByCard(card.id, version?.versionNo ?? null)
         return {
           id: card.id,
           name: card.name,
@@ -137,6 +138,7 @@ export class CharacterCardService {
           currentVersionId: card.currentVersionId,
           currentVersion: version ? rowToVersionInput(version) : null,
           digest: version?.digest ?? null,
+          ...usage,
           createdAt: card.createdAt,
           updatedAt: card.updatedAt,
         }

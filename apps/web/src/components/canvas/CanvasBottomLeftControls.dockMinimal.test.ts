@@ -55,7 +55,7 @@ describe('PC 底部胶囊条 IA 减法（9→4）', () => {
     // 底栏不再有闪电（连线）按钮；设置浮层仍含全部连线项
     expect(dockBody).not.toContain('连线设置')
     expect(code).toContain('<h3 class="dock-section-title">连线</h3>')
-    for (const key of ['edgeAnimated', 'edgeWidth', 'edgeColor', 'edgeDash', 'edgeGlow']) {
+    for (const key of ['edgeAnimated', 'edgeWidth', 'edgeColor', 'edgeDash', 'edgeGlow', 'showCharacterLockEdges']) {
       expect(code, `连线项 ${key} 必须在设置浮层可达`).toContain(key)
     }
   })

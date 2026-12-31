@@ -88,3 +88,61 @@ describe('AgentCharacterCardB2 — B′ 分栏精简版', () => {
     expect(w.find('[data-testid="sse-cc-name"]').text()).toBe('简宁')
   })
 })
+
+describe('AgentCharacterCardB2 — SSE 状态变体', () => {
+  it('⭐ generating：显示「生成中…」骨架，无假图、无音色胶囊、CTA 禁用', () => {
+    const w = mountCard({ status: 'generating', cardId: '', versionNo: null, turnaroundUrl: '', voiceRefUrl: null })
+    expect(w.attributes('data-status')).toBe('generating')
+    expect(w.find('[data-testid="sse-cc-state-placeholder"]').text()).toContain('生成中')
+    expect(w.find('[data-testid="sse-cc-turnaround"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sse-cc-voice-capsule"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sse-cc-lock-to-node"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('⭐ failed：显示错误文案，无假图、无音色胶囊、CTA 禁用', () => {
+    const w = mountCard({ status: 'failed', turnaroundUrl: '', voiceRefUrl: null, errorText: '音色未登记' })
+    expect(w.attributes('data-status')).toBe('failed')
+    expect(w.find('[data-testid="sse-cc-error"]').text()).toBe('音色未登记')
+    expect(w.find('[data-testid="sse-cc-turnaround"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sse-cc-voice-capsule"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sse-cc-lock-to-node"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('⭐ archived：保留历史图与信息、显示「已归档」，CTA 禁用', () => {
+    const w = mountCard({ status: 'archived' })
+    expect(w.attributes('data-status')).toBe('archived')
+    expect(w.find('[data-testid="sse-cc-archived-tag"]').text()).toBe('已归档')
+    expect(w.find('[data-testid="sse-cc-turnaround"]').exists()).toBe(true)
+    expect(w.find('[data-testid="sse-cc-lock-to-node"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('缺省 status = ready：CTA 可用（零回归）', () => {
+    const w = mountCard()
+    expect(w.attributes('data-status')).toBe('ready')
+    expect(w.find('[data-testid="sse-cc-lock-to-node"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('AgentCharacterCardB2 — 编辑态显现入口', () => {
+  it('⭐ 常态零编辑按钮（保住 B′ 唯一主 CTA）；hover 显现「编辑三视图 / 更换音色」两个独立入口', async () => {
+    const w = mountCard()
+    expect(w.find('[data-testid="sse-cc-edit-turnaround"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sse-cc-edit-voice"]').exists()).toBe(false)
+    await w.trigger('mouseenter')
+    expect(w.find('[data-testid="sse-cc-edit-turnaround"]').exists()).toBe(true)
+    expect(w.find('[data-testid="sse-cc-edit-voice"]').exists()).toBe(true)
+    await w.find('[data-testid="sse-cc-edit-turnaround"]').trigger('click')
+    await w.find('[data-testid="sse-cc-edit-voice"]').trigger('click')
+    expect(w.emitted('editTurnaround')).toEqual([['cc-1']])
+    expect(w.emitted('editVoice')).toEqual([['cc-1']])
+  })
+
+  it('⭐ generating / failed 态即使 hover 也不显现编辑入口（无假编辑）', async () => {
+    const gen = mountCard({ status: 'generating', cardId: '', turnaroundUrl: '' })
+    await gen.trigger('mouseenter')
+    expect(gen.find('[data-testid="sse-cc-edit-turnaround"]').exists()).toBe(false)
+    const fail = mountCard({ status: 'failed', turnaroundUrl: '' })
+    await fail.trigger('mouseenter')
+    expect(fail.find('[data-testid="sse-cc-edit-voice"]').exists()).toBe(false)
+  })
+})

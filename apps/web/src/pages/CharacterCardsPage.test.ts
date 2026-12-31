@@ -23,4 +23,17 @@ describe('CharacterCardsPage', () => {
     expect(SRC).not.toContain('bg-[#')
     expect(SRC).not.toMatch(/max-width:\s*767px/)
   })
+
+  it('⭐ S5 管理台表格化：7 列表头 + 统计 + 搜索 + 导出 + 批量告知（复用共享编辑表单）', () => {
+    for (const col of ['角色卡', '当前版本', '音色', '在用镜头', '旧版在用', '状态', '操作']) {
+      expect(SRC, `缺少列 ${col}`).toContain(`<th>${col}</th>`)
+    }
+    expect(SRC).toContain('bindingCount')
+    expect(SRC).toContain('staleBindingCount')
+    expect(SRC).toContain('data-testid="cc-search"')
+    expect(SRC).toContain('data-testid="cc-export"')
+    expect(SRC).toContain('CharacterCardEditDialog')
+    expect(SRC).toContain('不提供「一键把旧镜头升级到新版本」')
+    expect(SRC).not.toContain('一键升级')
+  })
 })

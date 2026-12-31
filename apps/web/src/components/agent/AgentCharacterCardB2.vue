@@ -15,6 +15,7 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useNodeWaveform } from '@/composables/useNodeWaveform'
+import { useLongPress } from '@/composables/useLongPress'
 import { resolveMediaUrl } from '@/services/api-base'
 import { claimAudioPlayback, releaseAudioPlayback } from '@/utils/audioPlayback'
 import type { CharacterCardPartData } from '@/components/agent/turnTimeline'
@@ -26,9 +27,25 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** 主 CTA：把该角色卡投影成画布角色卡节点，随后由用户拖线完成锁定 */
   lockToNode: [cardId: string]
+  /** 编辑态两个独立子入口（PC hover / 移动端长按显现） */
+  editTurnaround: [cardId: string]
+  editVoice: [cardId: string]
 }>()
 
 const cardId = computed(() => props.card.cardId)
+const status = computed(() => props.card.status ?? 'ready')
+const isGenerating = computed(() => status.value === 'generating')
+const isFailed = computed(() => status.value === 'failed')
+const isArchived = computed(() => status.value === 'archived')
+const hasContent = computed(() => !isGenerating.value && !isFailed.value)
+
+/** 编辑态显现（常态零额外按钮，保住 B′ 唯一主 CTA 契约） */
+const hovered = ref(false)
+const longPressed = ref(false)
+const editVisible = computed(() => hasContent.value && (hovered.value || longPressed.value))
+const { bindings: longPressBindings } = useLongPress(() => {
+  longPressed.value = true
+})
 const cardName = computed(() => props.card.name || '角色卡')
 const versionNo = computed(() => props.card.versionNo)
 const turnaroundSrc = computed(() =>
@@ -126,20 +143,38 @@ const historyTitle = computed(() =>
 </script>
 
 <template>
-  <div class="sse-cc-b2" data-testid="sse-character-card-b2" :data-card-id="cardId">
+  <div
+    class="sse-cc-b2"
+    :class="{
+      'is-generating': isGenerating,
+      'is-failed': isFailed,
+      'is-archived': isArchived,
+    }"
+    :data-status="status"
+    data-testid="sse-character-card-b2"
+    :data-card-id="cardId"
+    @mouseenter="hovered = true"
+    @mouseleave="hovered = false"
+    v-on="longPressBindings"
+  >
     <!-- 分栏区：PC 144 高（左 288×144 + 右 152）；窄栏/移动端切上下结构 -->
     <div class="sse-cc-b2__split">
       <!-- 左：三视图整张 2:1 原比例 contain，零裁切零留白；画面区零浮层胶囊 -->
       <div class="sse-cc-b2__media" data-testid="sse-cc-media">
-        <img
-          v-if="turnaroundSrc && !imgFailed"
-          :src="turnaroundSrc"
-          :alt="`${cardName} 三视图合成图`"
-          loading="lazy"
-          data-testid="sse-cc-turnaround"
-          @error="imgFailed = true"
-        >
-        <div v-else class="sse-cc-b2__media-empty">暂无三视图</div>
+        <template v-if="hasContent">
+          <img
+            v-if="turnaroundSrc && !imgFailed"
+            :src="turnaroundSrc"
+            :alt="`${cardName} 三视图合成图`"
+            loading="lazy"
+            data-testid="sse-cc-turnaround"
+            @error="imgFailed = true"
+          >
+          <div v-else class="sse-cc-b2__media-empty">暂无三视图</div>
+        </template>
+        <div v-else class="sse-cc-b2__media-placeholder" data-testid="sse-cc-state-placeholder">
+          {{ isGenerating ? '生成中…' : '生成失败' }}
+        </div>
       </div>
 
       <!-- 右：只保留类型徽标 / 当前版本 / 角色名 / 音色胶囊 -->
@@ -154,13 +189,15 @@ const historyTitle = computed(() =>
             角色卡
           </span>
           <span class="sse-cc-b2__spacer" />
-          <span v-if="versionNo !== null" class="sse-cc-b2__ver" data-testid="sse-cc-version">v{{ versionNo }}</span>
+          <span v-if="isArchived" class="sse-cc-b2__state-tag" data-testid="sse-cc-archived-tag">已归档</span>
+          <span v-else-if="versionNo !== null" class="sse-cc-b2__ver" data-testid="sse-cc-version">v{{ versionNo }}</span>
         </div>
 
         <div class="sse-cc-b2__name" data-testid="sse-cc-name" :title="cardName">{{ cardName }}</div>
+        <p v-if="isFailed" class="sse-cc-b2__err" data-testid="sse-cc-error">{{ props.card.errorText || '角色卡生成失败' }}</p>
 
         <!-- 音色胶囊：播放键 + 18 根波形 + 真实时长（在信息栏内，不压图面） -->
-        <div class="sse-cc-b2__voice" data-testid="sse-cc-voice-capsule">
+        <div v-if="hasContent" class="sse-cc-b2__voice" data-testid="sse-cc-voice-capsule">
           <button
             type="button"
             class="sse-cc-b2__play"
@@ -196,6 +233,7 @@ const historyTitle = computed(() =>
     <!-- 底条：🔒 锁定面 / 🕐 版本历史（纯图标 + tooltip）+ 唯一主 CTA -->
     <div class="sse-cc-b2__foot">
       <span
+        v-if="hasContent"
         class="sse-cc-b2__ibtn"
         :class="{ 'is-on': lockedCount > 0 }"
         :title="lockTitle"
@@ -209,6 +247,7 @@ const historyTitle = computed(() =>
         <span v-if="lockedCount > 0" class="sse-cc-b2__cnt">{{ lockedCount > 9 ? '9+' : lockedCount }}</span>
       </span>
       <span
+        v-if="hasContent"
         class="sse-cc-b2__ibtn"
         :title="historyTitle"
         :aria-label="historyTitle"
@@ -220,10 +259,25 @@ const historyTitle = computed(() =>
         </svg>
       </span>
       <span class="sse-cc-b2__spacer" />
+      <template v-if="editVisible">
+        <button
+          type="button"
+          class="sse-cc-b2__edit"
+          data-testid="sse-cc-edit-turnaround"
+          @click.stop="longPressed = false; emit('editTurnaround', cardId)"
+        >编辑三视图</button>
+        <button
+          type="button"
+          class="sse-cc-b2__edit"
+          data-testid="sse-cc-edit-voice"
+          @click.stop="longPressed = false; emit('editVoice', cardId)"
+        >更换音色</button>
+      </template>
       <button
         type="button"
         class="sse-cc-b2__cta"
-        :title="'在画布上创建角色卡节点，拖线到目标节点即可锁定'"
+        :disabled="status !== 'ready'"
+        :title="status === 'ready' ? '在画布上创建角色卡节点，拖线到目标节点即可锁定' : '当前状态不可锁定到节点'"
         data-testid="sse-cc-lock-to-node"
         @click.stop="emit('lockToNode', cardId)"
       >锁定到节点</button>
@@ -440,6 +494,58 @@ const historyTitle = computed(() =>
   color: var(--lnk-text-on-accent);
   font-size: var(--lnk-text-2xs);
   cursor: pointer;
+}
+
+/* SSE 状态变体：生成中 / 失败 / 已归档 —— 一律 --lnk-* 令牌，零裸色值 */
+.sse-cc-b2__media-placeholder {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-size: var(--lnk-text-xs);
+  color: var(--lnk-text-muted);
+}
+.sse-cc-b2.is-generating .sse-cc-b2__media-placeholder {
+  animation: sse-cc-b2-pulse 1.4s ease-in-out infinite;
+}
+.sse-cc-b2.is-failed .sse-cc-b2__media-placeholder {
+  color: var(--lnk-error);
+}
+.sse-cc-b2__err {
+  margin: 0;
+  font-size: var(--lnk-text-2xs);
+  line-height: 1.4;
+  color: var(--lnk-error);
+  word-break: break-word;
+}
+.sse-cc-b2__state-tag {
+  padding: 1px 6px;
+  border-radius: var(--lnk-radius-full);
+  border: 1px solid var(--lnk-warning-border);
+  background: var(--lnk-warning-bg);
+  color: var(--lnk-warning);
+  font-size: var(--lnk-text-2xs);
+}
+.sse-cc-b2.is-archived {
+  opacity: 0.72;
+}
+.sse-cc-b2__cta:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sse-cc-b2__edit {
+  padding: 0 8px;
+  height: 26px;
+  border: 1px solid var(--lnk-border-default);
+  border-radius: var(--lnk-radius-md);
+  background: var(--lnk-surface-base);
+  color: var(--lnk-text-secondary);
+  font-size: var(--lnk-text-2xs);
+  cursor: pointer;
+}
+@keyframes sse-cc-b2-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
 }
 
 /* 窄侧栏 / 移动端：全宽 2:1 三视图 + 紧凑信息条（366 宽下分栏会把三视图压到 95px 高） */

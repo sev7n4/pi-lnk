@@ -388,6 +388,18 @@ watch(
               {{ settings.edgeGlow ? '开' : '关' }}
             </button>
           </div>
+          <div class="dock-row">
+            <span class="dock-caption" title="仅折叠角色卡锁定边的显示，不改变任何绑定关系">显示锁定边</span>
+            <button
+              type="button"
+              class="dock-seg"
+              :class="{ 'is-on': settings.showCharacterLockEdges }"
+              data-testid="canvas-toggle-character-lock-edges"
+              @click="patch({ showCharacterLockEdges: !settings.showCharacterLockEdges })"
+            >
+              {{ settings.showCharacterLockEdges ? '开' : '关' }}
+            </button>
+          </div>
         </section>
       </div>
       <!-- 「Dock 缩放」元设置已下架：用户不该调工具栏自己的大小。

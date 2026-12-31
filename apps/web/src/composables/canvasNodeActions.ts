@@ -242,3 +242,20 @@ export const CANVAS_CHARACTER_CARD_BINDINGS_KEY: InjectionKey<
  */
 export const CANVAS_ADD_CHARACTER_CARD_BY_ID_KEY: InjectionKey<(cardId: string) => void> =
   Symbol('canvasAddCharacterCardById')
+
+/**
+ * 角色卡编辑态动作契约（spec 2026-12-31-character-card-edit-state-and-governance-design.md §5.1）。
+ *
+ * 消费方 = CanvasNodeCharacterCard / AgentSideRail ← AgentTurnTimeline ← AgentCharacterCardB2。
+ * 图像与音色是两个独立入口；任何提交都只追加 CharacterCardVersion，
+ * `upgradeNodeVersion` 只改画布节点定格版本，**绝不写任何 CharacterCardBinding**。
+ */
+export interface CharacterCardEditActions {
+  editTurnaround: (cardId: string, nodeId?: string) => void
+  editVoice: (cardId: string, nodeId?: string) => void
+  upgradeNodeVersion: (nodeId: string, cardId: string) => void
+  resolveCurrentVersionNo: (cardId: string) => number | null
+}
+
+export const CANVAS_CHARACTER_CARD_EDIT_KEY: InjectionKey<CharacterCardEditActions> =
+  Symbol('canvasCharacterCardEdit')
