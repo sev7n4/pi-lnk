@@ -29,9 +29,9 @@ const SELFTEST_TEXT_ENV = 'DRAMA_RENDER_DEGRADE_SELFTEST_TEXT'
 const SELFTEST_TARGET_ENV = 'DRAMA_RENDER_DEGRADE_SELFTEST_TARGET'
 
 const SKILLS = [
-	{ name: 'drama-storyboard', path: 'skills/drama-storyboard/SKILL.md', version: '0.7.1' },
-	{ name: 'drama-motion-video', path: 'skills/drama-motion-video/SKILL.md', version: '0.9.1' },
-	{ name: 'drama-qc-review', path: 'skills/drama-qc-review/SKILL.md', version: '0.4.0' },
+	{ name: 'drama-storyboard', path: 'skills/drama-storyboard/SKILL.md', version: '0.8.0' },
+	{ name: 'drama-motion-video', path: 'skills/drama-motion-video/SKILL.md', version: '0.10.0' },
+	{ name: 'drama-qc-review', path: 'skills/drama-qc-review/SKILL.md', version: '0.4.1' },
 ] as const
 
 /** 旧冲突句：与 `video-timeline-editing 1.1.0` 的实际能力矛盾，必须全部消失。 */
