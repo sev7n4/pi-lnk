@@ -279,3 +279,42 @@ describe('P3-D16 · S1 的锚点是 Story 行（不是画布节点）⇒ 不渲�
     expect(located).toContain('node-S3-ep2')
   })
 })
+
+/**
+ * ⭐ 规格 2026-12-31 §9.1：S5 产物（分镜脚本节点）上的「编辑分镜脚本」入口。
+ * 不新增阶段、不新建链控制；只挂在 S5 的真实产物锚点上，点击 emit 画布节点 id 给页面开浮层。
+ */
+describe('S5 分镜脚本编辑入口', () => {
+  const S5_NODE_ID = 'node-s5-storyboard'
+  const S5_CHAIN = {
+    ...CHAIN,
+    stages: CHAIN.stages.map((s) =>
+      s.stageId === 'S5' ? { ...s, status: 'done', artifactNodeId: S5_NODE_ID } : s,
+    ),
+  }
+
+  it('S5 有产物锚点 ⇒ 渲染「编辑分镜脚本」，点击 emit edit-storyboard(nodeId)', async () => {
+    apiGet.mockResolvedValue({ data: S5_CHAIN })
+    const wrapper = mountStrip()
+    await flushPromises()
+    const s5 = wrapper.find('[data-stage-id="S5"]')
+    const edit = s5.find('[data-testid="edit-storyboard"]')
+    expect(edit.exists()).toBe(true)
+    expect(edit.attributes('data-edit-storyboard-node-id')).toBe(S5_NODE_ID)
+    expect(edit.text()).toBe('编辑分镜脚本')
+    await edit.trigger('click')
+    expect(wrapper.emitted('edit-storyboard')).toEqual([[S5_NODE_ID]])
+    // 定位入口仍保留（编辑入口不是替代定位）
+    expect(s5.find(`[data-locate-node-id="${S5_NODE_ID}"]`).exists()).toBe(true)
+    // 非 S5 阶段不得渲染编辑分镜脚本入口
+    const editButtons = wrapper.findAll('[data-testid="edit-storyboard"]')
+    expect(editButtons).toHaveLength(1)
+  })
+
+  it('S5 无产物锚点时（未出产物）不渲染编辑入口', async () => {
+    apiGet.mockResolvedValue({ data: CHAIN })
+    const wrapper = mountStrip()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="edit-storyboard"]').exists()).toBe(false)
+  })
+})

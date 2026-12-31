@@ -81,6 +81,8 @@ import { NODE_GENERATION_STATUS, isDockGenerateBusy, isNodeGenerating, isPending
 import { nodeHasUsableOutput, shouldApplyGenerationPoll } from '@/utils/generationPollGate'
 import CanvasNodePrompt from '@/components/canvas/CanvasNodePrompt.vue'
 import DeliveryRepairCard from '@/components/canvas/DeliveryRepairCard.vue'
+import StoryboardScriptEditor from '@/components/storyboard/StoryboardScriptEditor.vue'
+import type { StoryboardMetaLike } from '@/composables/useStoryboardScript'
 import NodeRenderer from '@/components/canvas/NodeRenderer.vue'
 import NodePanelDock from '@/components/canvas/NodePanelDock.vue'
 import DockStudioToolbar from '@/components/canvas/DockStudioToolbar.vue'
@@ -390,6 +392,41 @@ const repairCardNodeId = ref<string | null>(null)
 const activeRepairEntry = computed(
   () => deliveryHandoffs.value.find((h) => h.nodeId === repairCardNodeId.value) ?? null,
 )
+
+/**
+ * ⭐ S5 分镜脚本编辑面板（规格 2026-12-31 §9.1）：从链路条的 S5 产物入口打开；
+ * 保存由表单自己走既有 `PATCH /sessions/:id/canvas`（update_node），这里只做
+ * 本地节点态回填 + 关闭浮层（不再二次落库，避免重复写）。
+ */
+const storyboardEditorNodeId = ref<string | null>(null)
+const storyboardEditorNode = computed(() =>
+  storyboardEditorNodeId.value ? nodes.value.find((n) => n.id === storyboardEditorNodeId.value) : undefined,
+)
+const storyboardEditorMeta = computed<StoryboardMetaLike | null>(() => {
+  const raw = (storyboardEditorNode.value?.data as Record<string, unknown> | undefined)?.storyboard
+  return raw && typeof raw === 'object' ? (raw as StoryboardMetaLike) : null
+})
+const storyboardEditorModelKey = computed(() => storyboardEditorMeta.value?.modelKey)
+const storyboardEditorEpisode = computed(() => {
+  const raw = (storyboardEditorNode.value?.data as Record<string, unknown> | undefined)?.episode
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 1
+})
+
+function openStoryboardEditor(nodeId: string) {
+  if (!nodeId) return
+  storyboardEditorNodeId.value = nodeId
+}
+
+function closeStoryboardEditor() {
+  storyboardEditorNodeId.value = null
+}
+
+/** 表单保存成功 ⇒ 本地节点态同步（服务端已由表单 PATCH 落库）。 */
+function onStoryboardSaved(payload: { content: string; storyboard: StoryboardMetaLike }) {
+  const id = storyboardEditorNodeId.value
+  if (id) patchNodeData(id, { content: payload.content, storyboard: payload.storyboard })
+  storyboardEditorNodeId.value = null
+}
 
 /**
  * ⭐ G-1b：当前交回件里**服务端声明**可替换的素材节点（附画布元数据：标题 + 媒体类型）。
@@ -6762,6 +6799,7 @@ onUnmounted(() => {
             chain-id=""
             :session-id="sessionId"
             @locate-node="focusNodeById"
+            @edit-storyboard="openStoryboardEditor"
           />
         </template>
 
@@ -6808,6 +6846,24 @@ onUnmounted(() => {
             :replaceable-nodes="activeReplaceableNodes"
             @done="onRepairDone"
             @failed="onRepairFailed"
+          />
+        </div>
+
+        <!-- S5 分镜脚本编辑浮层（规格 §9.1；保存走既有 PATCH 通道由表单自己完成）。 -->
+        <div
+          v-if="storyboardEditorNodeId && storyboardEditorNode"
+          class="fixed inset-0 z-[80] flex items-start justify-center overflow-auto p-4"
+          style="background: var(--lnk-scrim);"
+          data-test="storyboard-editor-overlay"
+        >
+          <StoryboardScriptEditor
+            :session-id="sessionId ?? ''"
+            :node-id="storyboardEditorNodeId"
+            :meta="storyboardEditorMeta"
+            :model-key="storyboardEditorModelKey"
+            :episode="storyboardEditorEpisode"
+            @saved="onStoryboardSaved"
+            @close="closeStoryboardEditor"
           />
         </div>
 

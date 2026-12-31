@@ -37,7 +37,7 @@ import {
  *   **不是**硬编码 `'story_row'` 字面量；S2–S7 的定位入口行为一字未改。
  */
 const props = defineProps<{ chainId: string; sessionId: string }>()
-const emit = defineEmits<{ 'locate-node': [nodeId: string] }>()
+const emit = defineEmits<{ 'locate-node': [nodeId: string]; 'edit-storyboard': [nodeId: string] }>()
 const { videoTimelineRenderEnabled } = useCapabilities()
 
 interface StageMeta {
@@ -304,6 +304,15 @@ watch(() => props.sessionId, () => {
           :data-locate-node-id="stage.artifactNodeId"
           @click="locate(stage.artifactNodeId)"
         >定位产物</button>
+        <!-- S5 产物（分镜脚本节点）的编辑入口（spec §9.1）：不新增阶段，只挂既有产物节点。 -->
+        <button
+          v-if="stage.stageId === 'S5' && stage.artifactNodeId"
+          type="button"
+          class="creation-chain-strip__link"
+          data-testid="edit-storyboard"
+          :data-edit-storyboard-node-id="stage.artifactNodeId"
+          @click="emit('edit-storyboard', stage.artifactNodeId)"
+        >编辑分镜脚本</button>
         <button
           v-for="nodeId in stage.artifactNodeIds"
           :key="nodeId"
