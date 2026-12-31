@@ -11,7 +11,7 @@ const OBJECT_STORAGE_ENV_KEYS = [
   'OBJECT_STORAGE_SECRET_KEY',
 ] as const
 
-const CAPABILITY_ENV_KEYS = [...OBJECT_STORAGE_ENV_KEYS, 'VIDEO_TIMELINE_RENDER_ENABLED'] as const
+const CAPABILITY_ENV_KEYS = [...OBJECT_STORAGE_ENV_KEYS, 'VIDEO_TIMELINE_RENDER_ENABLED', 'VIDEO_FRAME_CAPTURE_ENABLED'] as const
 
 function createAgentService() {
   return new AgentService(
@@ -165,6 +165,25 @@ describe('AgentService getCapabilities', () => {
       // 能力位必须是纯布尔 ⇒ 不可能夹带模型正文/用户数据/内部 URL
       expect(typeof caps.videoTimelineRenderEnabled).toBe('boolean')
       expect(Object.keys(caps)).toContain('videoTimelineRenderEnabled')
+    })
+  })
+
+  describe('videoFrameCaptureEnabled（独立帧截取能力位）', () => {
+    it("只认字面量 'true'，且与 render 开关独立", () => {
+      process.env.VIDEO_FRAME_CAPTURE_ENABLED = 'true'
+      const svc = createAgentService()
+      expect(svc.getCapabilities()).toEqual(
+        expect.objectContaining({ videoFrameCaptureEnabled: true, videoTimelineRenderEnabled: false }),
+      )
+    })
+
+    it('缺省 / 非字面量 true ⇒ false（fail-closed）', () => {
+      const svc = createAgentService()
+      expect(svc.getCapabilities().videoFrameCaptureEnabled).toBe(false)
+      for (const raw of ['1', 'TRUE', ' true']) {
+        process.env.VIDEO_FRAME_CAPTURE_ENABLED = raw
+        expect(svc.getCapabilities().videoFrameCaptureEnabled, `输入=${raw}`).toBe(false)
+      }
     })
   })
 })

@@ -7257,6 +7257,8 @@ onUnmounted(() => {
       :type="mobileViewerNode.type"
       :data="mobileViewerNode.data"
       :initial-edit="mobileViewerNode.initialEdit"
+      :node-id="mobileViewerNode.id"
+      :session-id="sessionId"
       @close="closeMobileViewer"
       @content-save="(content: string) => mobileViewerNode?.id && handleMobileViewerContentSave(mobileViewerNode.id, content)"
     />

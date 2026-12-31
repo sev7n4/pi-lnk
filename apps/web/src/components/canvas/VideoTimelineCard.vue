@@ -3,12 +3,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   clipDurationSec,
+  formatTimecode,
   visualDurationSec,
+  type FrameCaptureMode,
   type TimelineOp,
   type VideoTimeline,
 } from '@lnkpi/shared'
 import { createEditSession, type VideoTimelineEditSession } from '@/composables/useVideoTimelineEditSession'
 import { fetchTimelineSources, submitTimelineOps, type TimelineSource } from '@/composables/useVideoTimelineEdit'
+import { captureVideoFrame, parseTimecodeInput } from '@/composables/useVideoFrameCapture'
 import { useCapabilities } from '@/composables/useCapabilities'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { useTimelineAxis } from '@/components/timeline/useTimelineAxis'
@@ -29,12 +32,19 @@ import { resolveMediaUrl } from '@/services/api-base'
  *   「片段预览 · 非合成」。浏览器端无合成器，真合成预览不在本组件范围。
  * - compact 仅切换 CSS 尺寸令牌，不增删 DOM、不改交互、不做设备判定。
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   nodeId: string
   timeline: VideoTimeline
   status?: string
-  /** 可注入覆盖（默认读服务端能力位）；便于单测隔离。 */
-  renderEnabled?: boolean
+  /**
+   * 可注入覆盖（默认读服务端能力位）；便于单测隔离。
+   *
+   * ⛔ 必须是 `boolean | null` 而非 `boolean`：Vue 对 Boolean 类型 prop 做**布尔转换**
+   * （缺省 ⇒ `false`），若写成 `boolean` 则 `props.renderEnabled ?? 能力位` 永远取到
+   * `false`（`false` 不是 nullish）⇒ 能力位形同虚设、按钮恒禁用。
+   * 用 `null` 显式表达「未注入」即可解除转换。
+   */
+  renderEnabled?: boolean | null
   /** 具体禁用原因（缺省不得留空 tooltip）。 */
   renderDisabledReason?: string
   /** 成片 url（data.url）；存在时预览窗播成片，否则播片段。 */
@@ -47,7 +57,15 @@ const props = defineProps<{
   compact?: boolean
   /** 已脱离画布缩放、以 1:1 呈现（⤢ 恢复媒体全屏预览，播放头命中区恢复 14px）。 */
   expanded?: boolean
-}>()
+  /** 帧截取能力可注入覆盖（默认读服务端能力位）；便于单测隔离。类型同 `renderEnabled`（`boolean | null`，禁 Boolean 转换）。 */
+  captureEnabled?: boolean | null
+  /** 帧截取具体禁用原因（缺省不得留空 tooltip）。 */
+  captureDisabledReason?: string
+}>(), {
+  // 显式 null 默认值：解除 Vue 对 Boolean prop 的缺省转换（见上）。
+  renderEnabled: null,
+  captureEnabled: null,
+})
 
 const emit = defineEmits<{
   'request-render': []
@@ -58,9 +76,13 @@ const emit = defineEmits<{
 const route = useRoute()
 const editor = useCanvasEditorStore()
 const sessionId = computed(() => route.params.sessionId as string | undefined)
-const { videoTimelineRenderEnabled, videoTimelineRenderDisabledReason } = useCapabilities()
+const capabilities = useCapabilities()
+const { videoTimelineRenderEnabled, videoTimelineRenderDisabledReason } = capabilities
 const renderEnabled = computed(() => props.renderEnabled ?? videoTimelineRenderEnabled.value)
 const disabledReason = computed(() => props.renderDisabledReason ?? videoTimelineRenderDisabledReason.value)
+// 可选链兼容既有单测的 useCapabilities 替身（仅 mock render 两字段时 fail-closed）。
+const captureReady = computed(() => props.captureEnabled ?? capabilities.videoFrameCaptureEnabled?.value ?? false)
+const captureDisabledReason = computed(() => props.captureDisabledReason ?? capabilities.videoFrameCaptureDisabledReason?.value ?? '服务端帧截取未启用')
 const timelineStatus = computed(() => props.status ?? 'draft')
 
 const session: VideoTimelineEditSession = createEditSession(props.timeline, props.sources)
@@ -162,6 +184,27 @@ const previewStartOffset = computed(() => {
   return Math.max(0, (t.sourceInSec ?? 0) + (playheadSec.value - a.start))
 })
 
+/**
+ * 严格播放头命中：既有 activeVisual 为预览体验有「回退最后一段」兜底，
+ * 但截帧绝不能用相邻片段顶替（spec §6.1 / AC9），故另算严格命中。
+ */
+const strictActiveVisual = computed(() => {
+  for (const t of visualTracks.value) {
+    const start = visualStarts.value.get(t.nodeId) ?? 0
+    if (playheadSec.value >= start && playheadSec.value < start + clipDurationSec(t)) {
+      return { track: t, start }
+    }
+  }
+  return undefined
+})
+const captureSourceNodeId = computed(() =>
+  isFinalPreview.value
+    ? props.nodeId
+    : (strictActiveVisual.value?.track.type === 'video' ? strictActiveVisual.value.track.nodeId : ''),
+)
+const isSwitchingSource = ref(false)
+let switchTimer: ReturnType<typeof setTimeout> | undefined
+
 const videoRef = ref<HTMLVideoElement | null>(null)
 const isPlaying = ref(false)
 
@@ -236,8 +279,13 @@ function pauseAtEnd() {
   playheadSec.value = totalSec.value
 }
 watch(previewUrl, () => {
+  // 切源期间禁止截帧：防止截到切源前的旧帧（spec §7.2 预览诚实性护栏）。
+  isSwitchingSource.value = true
+  if (switchTimer) clearTimeout(switchTimer)
+  switchTimer = setTimeout(() => { isSwitchingSource.value = false }, 150)
   if (isPlaying.value) void nextTick(syncVideoToPlayhead)
 })
+onBeforeUnmount(() => { if (switchTimer) clearTimeout(switchTimer) })
 /** 放大：画布缩放态的 compact 工作台先以 1:1 脱离画布容器；1:1/PC 态再放大媒体预览。 */
 function requestFullscreen() {
   if (props.compact && !props.expanded) {
@@ -266,6 +314,7 @@ function selectClip(nodeId: string) {
 }
 const selectedTrack = computed(() => previewTimeline.value.tracks.find((x) => x.nodeId === selectedNodeId.value))
 const selectedIsAudio = computed(() => selectedTrack.value?.type === 'audio')
+const selectedIsVideo = computed(() => selectedTrack.value?.type === 'video')
 
 function splitSelected() {
   const id = selectedNodeId.value
@@ -355,6 +404,139 @@ function requestRender() {
   emit('request-render')
 }
 
+function onPreviewLoaded() {
+  isSwitchingSource.value = false
+  syncVideoToPlayhead()
+}
+
+/* ---- 帧资产截取（服务端 FFmpeg 唯一权威，浏览器只传 mode / 时刻 / 节点 id） ---- */
+const captureMenuOpen = ref(false)
+const captureBusy = ref(false)
+const captureError = ref('')
+const captureReceipt = ref<{ title: string; nodeId: string; url: string; deduped: boolean } | null>(null)
+const captureAtInput = ref('')
+
+const captureBlockReason = computed(() => {
+  if (!captureReady.value) return captureDisabledReason.value || '服务端帧截取未启用'
+  if (badData.value) return '时间线数据异常，无法截帧'
+  if (!sessionId.value) return '缺少画布上下文'
+  if (isSwitchingSource.value) return '预览切源中，请稍候'
+  if (!isFinalPreview.value) {
+    // 非成片预览：播放头必须**落在视频片段上**才可截帧。
+    // 落在图片片段或空隙都属「播放头不在视频片段上」——绝不拿相邻视频顶替（spec §6.1 / AC9）。
+    const hit = strictActiveVisual.value
+    if (!hit || hit.track.type !== 'video') return '播放头不在视频片段上（图片或空隙不可截帧）'
+  }
+  if (!captureSourceNodeId.value) return '当前预览不是视频画面'
+  return ''
+})
+const titleCaptureCurrent = computed(() => captureBlockReason.value || '截取当前预览视频的对应帧 · 本地抽帧不消耗积分')
+const titleCaptureMenu = computed(() => captureBlockReason.value || '从当前预览视频截取首帧 / 尾帧 / 指定时刻')
+const titleCaptureAt = computed(() => {
+  if (captureBlockReason.value) return captureBlockReason.value
+  return parseTimecodeInput(captureAtInput.value) === null ? '输入时间码 mm:ss.ff（如 00:02.40）' : '按指定时刻截取'
+})
+
+async function captureFrame(mode: FrameCaptureMode, explicitAtSec?: number) {
+  if (captureBlockReason.value || captureBusy.value) return
+  const atSec = explicitAtSec ?? (mode === 'at' ? parseTimecodeInput(captureAtInput.value) : undefined)
+  if (mode === 'at' && (atSec === null || atSec === undefined)) {
+    captureError.value = '时间码格式不正确，应为 mm:ss.ff'
+    return
+  }
+  // F12 教训：先 pause 再取值，避免播放中截到运动模糊帧。
+  videoRef.value?.pause?.()
+  isPlaying.value = false
+  captureBusy.value = true
+  captureError.value = ''
+  try {
+    const isFinal = isFinalPreview.value
+    const res = await captureVideoFrame({
+      sessionId: sessionId.value!,
+      nodeId: captureSourceNodeId.value,
+      mode,
+      scope: isFinal ? 'source' : 'timeline',
+      timelineNodeId: isFinal ? undefined : props.nodeId,
+      playheadSec: isFinal || strictActiveVisual.value ? playheadSec.value : undefined,
+      atSec: atSec ?? undefined,
+    })
+    if (!res.ok || !res.result) {
+      captureError.value = res.error ?? '截帧失败'
+      return
+    }
+    captureReceipt.value = {
+      title: res.result.title,
+      nodeId: res.result.nodeId,
+      url: res.result.persistedUrl ?? '',
+      deduped: res.result.deduped,
+    }
+    captureMenuOpen.value = false
+    captureAtInput.value = ''
+  } finally {
+    captureBusy.value = false
+  }
+}
+
+/** 回执「查看帧」入口：复用既有预览壳，绝不放无兑现的定位假按钮。 */
+function openCapturedFrame() {
+  const receipt = captureReceipt.value
+  if (!receipt?.url) return
+  editor.openMediaPreview({ url: resolveMediaUrl(receipt.url), kind: 'image', label: receipt.title, nodeId: receipt.nodeId })
+}
+
+/* ---- 帧级精修（零新 op：步进 / 时间码定位 / 裁到播放头 / 设为入点出点） ---- */
+const FRAME_STEP_SEC = 1 / 25
+const timecodeInput = ref('')
+watch(playheadSec, (sec) => { timecodeInput.value = formatTimecode(sec) }, { immediate: true })
+function stepFrame(delta: number) {
+  seek(Math.min(totalSec.value, Math.max(0, playheadSec.value + delta)))
+}
+function jumpToTimecode() {
+  const sec = parseTimecodeInput(timecodeInput.value)
+  if (sec === null) return
+  seek(Math.min(totalSec.value, sec))
+}
+/**
+ * 裁到播放头（保留左/右）：表达为**单 trim op**，不分解为 split+remove。
+ *
+ * 实施期回代码核实（2026-12-31）：`applyTimelineOps` 的 split 片段 id 由
+ * `ctx.nextId()` 动态生成——前端预览是 `vtseg_prev_N`、服务端是 `vtseg_<uuid>`，
+ * 故「split + remove(新 id)」跨通道无法同构（服务端 remove 必报 unknown_track）。
+ * trim 直接改 `source_in_sec / source_out_sec`，语义等价、单 op 原子、撤销一步还原。
+ */
+function cropToPlayhead(keep: 'left' | 'right') {
+  const id = selectedNodeId.value
+  const track = id ? previewTimeline.value.tracks.find((x) => x.nodeId === id) : undefined
+  if (!id || !track || track.type !== 'video' || badData.value) return
+  const inSec = track.sourceInSec ?? 0
+  const globalStart = visualStarts.value.get(id) ?? 0
+  const splitAt = inSec + (playheadSec.value - globalStart)
+  const outSec = track.sourceOutSec ?? track.durationSec
+  const frame = FRAME_STEP_SEC
+  if (splitAt <= inSec + frame || splitAt >= outSec - frame) return
+  apply(keep === 'left'
+    ? { op: 'trim', node_id: id, source_in_sec: inSec, source_out_sec: splitAt }
+    : { op: 'trim', node_id: id, source_in_sec: splitAt, source_out_sec: outSec })
+}
+/** 设为入点/出点：按帧量化后走既有 trim。 */
+function setTrimPoint(edge: 'in' | 'out') {
+  const id = selectedNodeId.value
+  const track = id ? previewTimeline.value.tracks.find((x) => x.nodeId === id) : undefined
+  if (!id || !track || track.type !== 'video' || badData.value) return
+  const start = visualStarts.value.get(id) ?? 0
+  const atRaw = (track.sourceInSec ?? 0) + (playheadSec.value - start)
+  const quant = Math.round(atRaw / FRAME_STEP_SEC) * FRAME_STEP_SEC
+  const inSec = track.sourceInSec ?? 0
+  const outSec = track.sourceOutSec ?? track.durationSec
+  if (edge === 'in') {
+    if (quant < 0 || quant >= outSec - FRAME_STEP_SEC) return
+    apply({ op: 'trim', node_id: id, source_in_sec: quant, source_out_sec: outSec })
+  } else {
+    if (quant <= inSec + FRAME_STEP_SEC) return
+    apply({ op: 'trim', node_id: id, source_in_sec: inSec, source_out_sec: quant })
+  }
+}
+
 /* ---- 图标化按钮的具体禁用原因（禁空白 tooltip） ---- */
 const selectionHint = () => (selectedNodeId.value ? '' : '先选中一个片段')
 const opSummary = computed(() => session.opCount.value ? `${session.opCount.value} 项待提交操作` : '暂无未提交操作')
@@ -417,7 +599,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
           :src="previewUrl"
           playsinline
           preload="metadata"
-          @loadedmetadata="syncVideoToPlayhead"
+          @loadedmetadata="onPreviewLoaded"
           @timeupdate="onTimeUpdate"
           @ended="pauseAtEnd"
         />
@@ -438,6 +620,46 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
           </svg>
         </button>
         <span class="vt-preview__time" data-vt-preview-time>{{ timecode(playheadSec) }} / {{ timecode(totalSec) }}</span>
+        <button
+          type="button"
+          class="vt-icon nodrag"
+          data-vt-step-back
+          :disabled="badData || playheadSec <= 0"
+          title="后退一帧（1/25s，Shift 为 1s）"
+          @click.stop="stepFrame($event.shiftKey ? -1 : -FRAME_STEP_SEC)"
+        >
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6M6 5v14" /></svg>
+        </button>
+        <button
+          type="button"
+          class="vt-icon nodrag"
+          data-vt-step-forward
+          :disabled="badData || playheadSec >= totalSec"
+          title="前进一帧（1/25s，Shift 为 1s）"
+          @click.stop="stepFrame($event.shiftKey ? 1 : FRAME_STEP_SEC)"
+        >
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6M18 5v14" /></svg>
+        </button>
+        <input
+          class="vt-timecode"
+          data-vt-timecode-input
+          type="text"
+          :value="timecodeInput"
+          :disabled="badData"
+          title="输入时间码 mm:ss.ff 回车定位"
+          @change="jumpToTimecode"
+          @keydown.enter.stop.prevent="jumpToTimecode"
+        />
+        <button
+          type="button"
+          class="vt-icon nodrag"
+          data-vt-capture-current
+          :disabled="Boolean(captureBlockReason) || captureBusy"
+          :title="titleCaptureCurrent"
+          @click.stop="captureFrame('current')"
+        >
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4M9 12h6M12 9v6" /></svg>
+        </button>
         <input
           class="vt-preview__seek"
           data-vt-preview-seek
@@ -469,6 +691,13 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
       时间线数据异常（片段时长无效）· 请重新加载或恢复上次可用版本
     </div>
 
+    <div v-if="captureReceipt" class="vt-capture-receipt" data-vt-capture-receipt>
+      <span>{{ captureReceipt.deduped ? '已复用帧' : '已截取' }} · {{ captureReceipt.title }}</span>
+      <button v-if="captureReceipt.url" type="button" data-vt-capture-view @click.stop="openCapturedFrame">查看帧</button>
+      <button type="button" data-vt-capture-receipt-close title="关闭回执" @click.stop="captureReceipt = null">×</button>
+    </div>
+    <div v-if="captureError" class="vt-error" data-vt-capture-error role="alert">截帧失败：{{ captureError }}</div>
+
     <!-- 图标化工具条：无模式切换、无文字按钮（缩放倍率除外） -->
     <div class="vt-toolbar nodrag" data-vt-toolbar @pointerdown.stop>
       <div class="vt-toolbar__group">
@@ -490,6 +719,51 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
         <button type="button" class="vt-icon" data-vt-move-right :disabled="!selectedNodeId || badData" :title="titleMoveRight" @click.stop="moveSelected(Math.min(previewTimeline.trackOrder.length - 1, previewTimeline.trackOrder.indexOf(selectedNodeId!) + 1))">
           <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6" /></svg>
         </button>
+      </div>
+
+      <div class="vt-toolbar__group">
+        <button type="button" class="vt-icon" data-vt-crop-left :disabled="!selectedIsVideo || badData" title="裁到播放头，保留左侧" @click.stop="cropToPlayhead('left')">
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14M8 7v10M12 9v6M16 11v2" /></svg>
+        </button>
+        <button type="button" class="vt-icon" data-vt-crop-right :disabled="!selectedIsVideo || badData" title="裁到播放头，保留右侧" @click.stop="cropToPlayhead('right')">
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v14M16 7v10M12 9v6M8 11v2" /></svg>
+        </button>
+        <button type="button" class="vt-icon" data-vt-set-in :disabled="!selectedIsVideo || badData" title="将播放头所在帧设为选中片段入点" @click.stop="setTrimPoint('in')">
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16M10 6v12M14 12h6" /></svg>
+        </button>
+        <button type="button" class="vt-icon" data-vt-set-out :disabled="!selectedIsVideo || badData" title="将播放头所在帧设为选中片段出点" @click.stop="setTrimPoint('out')">
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 4v16M14 6v12M10 12H4" /></svg>
+        </button>
+      </div>
+
+      <div class="vt-toolbar__group" style="position: relative">
+        <button
+          type="button"
+          class="vt-icon vt-icon--accent"
+          data-vt-capture-menu
+          :disabled="Boolean(captureBlockReason) || captureBusy"
+          :title="titleCaptureMenu"
+          @click.stop="captureMenuOpen = !captureMenuOpen"
+        >
+          <svg class="vt-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v12H3zM8 7l2-3h4l2 3M9 13h6M12 10v6" /></svg>
+        </button>
+        <div v-if="captureMenuOpen" class="vt-capture-menu nodrag" data-vt-capture-panel @pointerdown.stop @click.stop>
+          <button type="button" data-vt-capture-first :disabled="Boolean(captureBlockReason) || captureBusy" :title="titleCaptureMenu" @click.stop="captureFrame('first')">截取首帧</button>
+          <button type="button" data-vt-capture-last :disabled="Boolean(captureBlockReason) || captureBusy" :title="titleCaptureMenu" @click.stop="captureFrame('last')">截取尾帧</button>
+          <div class="vt-capture-menu__row">
+            <input
+              v-model="captureAtInput"
+              class="vt-timecode"
+              data-vt-capture-at-input
+              type="text"
+              placeholder="00:02.40"
+              title="指定时刻 mm:ss.ff"
+              @keydown.enter.stop.prevent="captureFrame('at')"
+            />
+            <button type="button" data-vt-capture-at :disabled="Boolean(captureBlockReason) || captureBusy" :title="titleCaptureAt" @click.stop="captureFrame('at')">取帧</button>
+          </div>
+          <div class="vt-capture-menu__note">本地抽帧 · 不消耗积分</div>
+        </div>
       </div>
 
       <div class="vt-toolbar__group">
@@ -713,6 +987,73 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
   flex: 1;
   min-width: 24px;
   accent-color: var(--lnk-accent-text);
+  cursor: pointer;
+}
+.vt-timecode {
+  width: 74px;
+  min-height: var(--vt-icon-size);
+  padding: 0 4px;
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-sm, 6px);
+  background: var(--lnk-surface-base);
+  color: var(--lnk-text-primary);
+  font-size: var(--lnk-text-2xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.vt-capture-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--vt-icon-size) + 6px);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  min-width: 156px;
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-sm, 6px);
+  background: var(--lnk-surface-overlay);
+  box-shadow: var(--lnk-shadow-popover, none);
+}
+.vt-capture-menu > button,
+.vt-capture-menu__row > button {
+  min-height: var(--lnk-touch-target);
+  padding: 0 8px;
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-sm, 6px);
+  background: var(--lnk-surface-base);
+  color: var(--lnk-text-primary);
+  cursor: pointer;
+  font-size: var(--lnk-text-xs);
+}
+.vt-capture-menu > button:hover:not(:disabled),
+.vt-capture-menu__row > button:hover:not(:disabled) {
+  border-color: var(--lnk-accent-border);
+  color: var(--lnk-accent-text);
+}
+.vt-capture-menu > button:disabled,
+.vt-capture-menu__row > button:disabled { opacity: 0.45; cursor: not-allowed; }
+.vt-capture-menu__row { display: flex; align-items: center; gap: 4px; }
+.vt-capture-menu__note { color: var(--lnk-text-secondary); font-size: var(--lnk-text-2xs); }
+.vt-capture-receipt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-sm, 6px);
+  background: var(--lnk-surface-sunken);
+  color: var(--lnk-text-primary);
+  font-size: var(--lnk-text-2xs);
+}
+.vt-capture-receipt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-capture-receipt > button {
+  min-height: var(--vt-icon-size);
+  border: 1px solid var(--lnk-border-subtle);
+  border-radius: var(--lnk-radius-sm, 6px);
+  background: var(--lnk-surface-base);
+  color: var(--lnk-accent-text);
   cursor: pointer;
 }
 .vt-toolbar {

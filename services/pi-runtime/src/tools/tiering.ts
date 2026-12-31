@@ -194,6 +194,8 @@ export const ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"video_timeline_create",
 	"video_timeline_edit",
 	"video_timeline_render",
+	// 2026-12-31 帧截取：skill 正文按名点名；write_light（零付费读操作），按 A1 常驻。
+	"video_frame_capture",
 	"cancel_generation",
 	// 交互与元
 	"ask_user",

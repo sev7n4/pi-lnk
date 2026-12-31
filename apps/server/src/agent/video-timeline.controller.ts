@@ -4,6 +4,7 @@ import type { Request } from 'express'
 import { AgentInternalGuard } from './agent-internal.guard'
 import { AuthGuard } from '../auth/auth.guard'
 import { VideoTimelineService, type TimelineResult } from './video-timeline.service'
+import { VideoFrameCaptureService, type FrameCaptureResult } from './video-frame-capture.service'
 import type { TimelineOp } from '@lnkpi/shared'
 
 type AuthedRequest = Request & { user: { sub: string; phone: string } }
@@ -65,10 +66,49 @@ function envelope(r: TimelineResult): { code: number; message: string; data: Rec
   }
 }
 
+/** 帧截取双通道共用 DTO：不接受裸 URL / userId，一律由服务端从画布解析。 */
+export class VideoFrameCaptureDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  nodeId!: string
+
+  @IsIn(['first', 'last', 'current', 'at'])
+  mode!: 'first' | 'last' | 'current' | 'at'
+
+  @IsOptional()
+  @IsIn(['source', 'timeline'])
+  scope?: 'source' | 'timeline'
+
+  @IsOptional()
+  @IsNumber()
+  atSec?: number
+
+  @IsOptional()
+  @IsNumber()
+  playheadSec?: number
+
+  @IsOptional()
+  @IsString()
+  timelineNodeId?: string
+
+  @IsOptional()
+  @IsString()
+  clipNodeId?: string
+}
+
+function captureEnvelope(r: FrameCaptureResult): { code: number; message: string; data: FrameCaptureResult } {
+  return { code: 0, message: 'ok', data: r }
+}
+
 @Controller('agent/internal')
 @UseGuards(AgentInternalGuard)
 export class VideoTimelineController {
-  constructor(private readonly service: VideoTimelineService) {}
+  constructor(
+    private readonly service: VideoTimelineService,
+    private readonly frameCapture: VideoFrameCaptureService,
+  ) {}
 
   @Post('video-timeline/create')
   async create(@Body() dto: { sessionId: string; userId: string; title: string; sourceNodeIds: string[] }) {
@@ -89,11 +129,20 @@ export class VideoTimelineController {
   async render(@Body() dto: { sessionId: string; userId: string; nodeId: string }) {
     return envelope(await this.service.render(dto))
   }
+
+  /** agent 通道：与浏览器端点共用 VideoFrameCaptureService，统一 {code:0,message,data} 包络。 */
+  @Post('video-timeline/capture-frame')
+  async captureFrame(@Body() dto: VideoFrameCaptureDto & { userId: string }) {
+    return captureEnvelope(await this.frameCapture.capture(dto))
+  }
 }
 
 @Controller('video-timeline')
 export class VideoTimelineBrowserController {
-  constructor(private readonly service: VideoTimelineService) {}
+  constructor(
+    private readonly service: VideoTimelineService,
+    private readonly frameCapture: VideoFrameCaptureService,
+  ) {}
 
   /** P1.2：手工浮层编辑写回，与 agent 通道共用 service.edit()/共享 reducer/事务写治理。 */
   @Post('edit')
@@ -122,5 +171,12 @@ export class VideoTimelineBrowserController {
   @UseGuards(AuthGuard)
   render(@Req() req: AuthedRequest, @Body() dto: { sessionId: string; nodeId: string }) {
     return this.service.render({ sessionId: dto.sessionId, userId: req.user.sub, nodeId: dto.nodeId })
+  }
+
+  /** 浏览器通道：不包络（与既有 edit/render 一致），userId 只取自 AuthGuard。 */
+  @Post('capture-frame')
+  @UseGuards(AuthGuard)
+  captureFrame(@Req() req: AuthedRequest, @Body() dto: VideoFrameCaptureDto) {
+    return this.frameCapture.capture({ ...dto, userId: req.user.sub })
   }
 }

@@ -1,7 +1,7 @@
 ---
 name: video-timeline-editing
 version: "1.1.0"
-description: 视频编辑时间线。用户说「把两个镜头剪成一条 / 连着播 / 合成一个视频 / 拼成一条成片 / 把镜头拼起来」时**先看本 skill**——哪怕他已经有了独立视频节点，也要走时间线草稿把它们连成一条，不要分别生成多个独立视频节点。也用于：把画布镜头/图片/音频拼成成片、插入图片指定时长、裁剪或排序片段、叠加旁白配乐、设置导出分辨率/格式，或先保存时间线再显式渲染。素材必须来自画布节点，禁止模型自报 URL。
+description: 视频编辑时间线、帧截取与帧级精修。用户说「把两个镜头剪成一条 / 连着播 / 合成一个视频 / 拼成一条成片 / 把镜头拼起来 / 截首帧 / 截尾帧 / 截当前帧 / 取某一秒的画面」时**先看本 skill**——拼接成片要走时间线草稿；截帧用 `video_frame_capture` 从已有视频节点服务端确定性抽帧并落 image 节点（零付费、不消耗积分）。也用于：把画布镜头/图片/音频拼成成片、插入图片指定时长、裁剪或排序片段、叠加旁白配乐、设置导出分辨率/格式，或先保存时间线再显式渲染。素材必须来自画布节点，禁止模型自报 URL。
 ---
 
 # 视频编辑时间线（video-timeline-editing）
@@ -10,6 +10,7 @@ description: 视频编辑时间线。用户说「把两个镜头剪成一条 / �
 
 - 多镜头短剧拼接、分镜成片合成、图片 + 视频混剪。
 - **用户口语入口**：「把两个镜头剪成一条」「连着播」「合成一个视频」「拼成一条成片」「把镜头拼起来」——这些都指**一条**连贯成片，不是多个独立视频节点。命中即用 `video_timeline_create` 建草稿。
+- **帧截取入口**：「截首帧 / 尾帧 / 当前帧 / 第 2.5 秒那一帧」——命中即用 `video_frame_capture(source_node_id, mode, ...)`，从画布已有 `video` 节点确定性抽帧，结果落一个新 `image` 节点（带 `frameCapture` 溯源），**不生成新视频、不消耗积分**。播放头不在视频片段上时返回 `playhead_not_on_video`，如实告知，不要拿相邻片段顶替。
 - 旁白 / 配乐叠加，最多 2 条音频轨，同一轨内片段不得重叠。
 - 需要「先保存草稿，用户确认后再渲染」的视频剪辑。
 
@@ -33,5 +34,6 @@ description: 视频编辑时间线。用户说「把两个镜头剪成一条 / �
 
 ## 工具可用性
 
-- `video_timeline_create` / `video_timeline_edit` / `video_timeline_render` 均为常驻工具，按名字直接调用。
+- `video_timeline_create` / `video_timeline_edit` / `video_timeline_render` / `video_frame_capture` 均为常驻工具，按名字直接调用。
+- `video_frame_capture` 的 `mode` 为 `first` / `last` / `current` / `at`；`at` 需传 `at_sec`（秒），时间线工作台场景传 `scope='timeline'` + `playhead_sec` + `timeline_node_id`，由服务端统一解析时刻。能力位 `videoFrameCaptureEnabled=false` 时如实说明服务端未启用。
 - 工具不在你的列表里时先 `tool_search` 关键词「视频时间线」。

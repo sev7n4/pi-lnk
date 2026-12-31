@@ -17,13 +17,13 @@ test("env 缺失 → 纯文本模式只剩 todo_write（C1：todo 不依赖 Nest
 	}
 });
 
-test("env 齐全（TAVILY 缺省）→ 60（2026-12-29 角色卡 P0 六延迟工具 54→60）", () => {
+test("env 齐全（TAVILY 缺省）→ 61（2026-12-31 帧截取 write_light 60→61）", () => {
 	process.env.NEST_BASE_URL = "http://127.0.0.1:1";
 	process.env.NEST_SERVICE_TOKEN = "tok";
 	delete process.env.TAVILY_API_KEY;
 	try {
 		const tools = resolveTools(new Metrics());
-		assert.equal(tools.length, 60);
+		assert.equal(tools.length, 61);
 		assert.ok(tools.some((t) => t.name === "set_video_prompt_preset" && t.tier === "write_light"));
 		// 根治 P0/D2（2026-12-01）：权威 label 清单 discovery 工具必须与 set 同批常驻，
 		// 否则 label 无处可查（生产取证：模型连猜 7 次全被拒）。
@@ -32,6 +32,7 @@ test("env 齐全（TAVILY 缺省）→ 60（2026-12-29 角色卡 P0 六延迟工
 		assert.ok(tools.some((t) => t.name === "video_timeline_create" && t.tier === "write_light"));
 		assert.ok(tools.some((t) => t.name === "video_timeline_edit" && t.tier === "write_light"));
 		assert.ok(tools.some((t) => t.name === "video_timeline_render" && t.tier === "gen"));
+		assert.ok(tools.some((t) => t.name === "video_frame_capture" && t.tier === "write_light"));
 		// P0 感知闭环（2026-10-14）：view_canvas_media 无条件注册（tier=read，常驻）
 		assert.ok(tools.some((t) => t.name === "view_canvas_media" && t.tier === "read"));
 		// VISP S-7（2026-11-05）：read_media 无条件注册（tier=read，常驻；R-V9 只读用户附件）
@@ -116,13 +117,13 @@ test("B-5：gen 工具超时档位对齐老链路（image/text 210s、audio 330s
 	assert.equal(TOOL_TIMEOUT_OVERRIDES["/agent/internal/wait-video-generation"], 690_000);
 });
 
-test("P0：TAVILY_API_KEY 齐全 → 62 个工具（web_search/web_fetch 注册；角色卡 P0 +6）", () => {
+test("P0：TAVILY_API_KEY 齐全 → 63 个工具（web_search/web_fetch 注册；帧截取 +1）", () => {
 	process.env.NEST_BASE_URL = "http://127.0.0.1:1";
 	process.env.NEST_SERVICE_TOKEN = "tok";
 	process.env.TAVILY_API_KEY = "test-key";
 	try {
 		const tools = resolveTools(new Metrics());
-		assert.equal(tools.length, 62);
+		assert.equal(tools.length, 63);
 		assert.ok(tools.some((t) => t.name === "web_search" && t.tier === "read"));
 		assert.ok(tools.some((t) => t.name === "web_fetch" && t.tier === "read"));
 	} finally {
@@ -132,13 +133,13 @@ test("P0：TAVILY_API_KEY 齐全 → 62 个工具（web_search/web_fetch 注册�
 	}
 });
 
-test("P0：TAVILY_API_KEY=REPLACE_ME 占位 → 视同未配置（60 个）", () => {
+test("P0：TAVILY_API_KEY=REPLACE_ME 占位 → 视同未配置（61 个）", () => {
 	process.env.NEST_BASE_URL = "http://127.0.0.1:1";
 	process.env.NEST_SERVICE_TOKEN = "tok";
 	process.env.TAVILY_API_KEY = "REPLACE_ME";
 	try {
 		const tools = resolveTools(new Metrics());
-		assert.equal(tools.length, 60);
+		assert.equal(tools.length, 61);
 		assert.ok(!tools.some((t) => t.name === "web_search"));
 	} finally {
 		delete process.env.NEST_BASE_URL;

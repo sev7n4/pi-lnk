@@ -80,6 +80,8 @@ export type VideoTimelineRenderState = 'loading' | 'enabled' | 'disabled' | 'unk
  * 回归锁见 useCapabilities.test.ts「首帧求值后再探测成功 ⇒ 必须重算为 enabled」。
  */
 const videoTimelineRenderResult = ref<boolean | null>(null)
+/** 帧截取能力共享探测结果（与 render 独立、同样 fail-closed 四态）。 */
+const videoFrameCaptureResult = ref<boolean | null>(null)
 
 let loaded = false
 
@@ -115,6 +117,12 @@ export function useCapabilities() {
         data.data.videoTimelineRenderEnabled === true
           ? true
           : data.data.videoTimelineRenderEnabled === false
+            ? false
+            : null
+      videoFrameCaptureResult.value =
+        data.data.videoFrameCaptureEnabled === true
+          ? true
+          : data.data.videoFrameCaptureEnabled === false
             ? false
             : null
       loaded = true
@@ -167,6 +175,31 @@ export function useCapabilities() {
     }
   })
 
+  /** 帧截取能力状态（实例级派生，与 render 同构四态）。 */
+  const videoFrameCaptureState = computed<VideoTimelineRenderState>(() => {
+    if (!probed.value) return 'loading'
+    if (videoFrameCaptureResult.value === true) return 'enabled'
+    if (videoFrameCaptureResult.value === false) return 'disabled'
+    return 'unknown'
+  })
+
+  const videoFrameCaptureEnabled = computed(() => videoFrameCaptureState.value === 'enabled')
+
+  const videoFrameCaptureDisabledReason = computed(() => {
+    switch (videoFrameCaptureState.value) {
+      case 'enabled':
+        return ''
+      case 'loading':
+        return '正在确认帧截取能力'
+      case 'disabled':
+        return '服务端帧截取未启用'
+      case 'unknown':
+        return '无法确认服务端帧截取能力，请刷新重试'
+      default:
+        return '无法确认服务端帧截取能力，请刷新重试'
+    }
+  })
+
   return {
     loading,
     modelsFor,
@@ -175,5 +208,8 @@ export function useCapabilities() {
     videoTimelineRenderState,
     videoTimelineRenderEnabled,
     videoTimelineRenderDisabledReason,
+    videoFrameCaptureState,
+    videoFrameCaptureEnabled,
+    videoFrameCaptureDisabledReason,
   }
 }
