@@ -14,6 +14,11 @@ const props = defineProps<{
   startSec: number
   index: number
   selected?: boolean
+  /**
+   * 缩略图条（派生预览物，非权威）。仅 video 片段且服务端返回后才传；
+   * 未传 / null ⇒ DOM 与现状完全一致（只有色块 + 标题），见 spec 图 3 降级路径。
+   */
+  thumb?: { url: string } | null
 }>()
 const emit = defineEmits<{
   select: [nodeId: string]
@@ -40,6 +45,12 @@ function mmss(sec: number) {
     :title="`${index + 1}. ${track.title} · ${mmss(clipDurationSec(track))}`"
     @click.stop="emit('select', track.nodeId)"
   >
+    <span
+      v-if="thumb?.url"
+      class="tl-clip-thumb"
+      data-tl-clip-thumb
+      :style="{ backgroundImage: `url(${thumb.url})` }"
+    />
     <span class="tl-clip-title">{{ index + 1 }} · {{ mmss(clipDurationSec(track)) }}</span>
     <span
       class="tl-clip-handle tl-clip-handle--in"
@@ -70,7 +81,15 @@ function mmss(sec: number) {
   overflow: hidden;
 }
 .tl-clip.is-selected { outline: 2px solid var(--lnk-accent-text); outline-offset: -2px; }
+.tl-clip-thumb {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
 .tl-clip-title {
+  z-index: 1;
   position: absolute;
   inset: 4px 8px;
   text-align: left;

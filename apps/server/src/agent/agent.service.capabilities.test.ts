@@ -11,7 +11,12 @@ const OBJECT_STORAGE_ENV_KEYS = [
   'OBJECT_STORAGE_SECRET_KEY',
 ] as const
 
-const CAPABILITY_ENV_KEYS = [...OBJECT_STORAGE_ENV_KEYS, 'VIDEO_TIMELINE_RENDER_ENABLED', 'VIDEO_FRAME_CAPTURE_ENABLED'] as const
+const CAPABILITY_ENV_KEYS = [
+  ...OBJECT_STORAGE_ENV_KEYS,
+  'VIDEO_TIMELINE_RENDER_ENABLED',
+  'VIDEO_FRAME_CAPTURE_ENABLED',
+  'VIDEO_THUMBNAIL_STRIP_ENABLED',
+] as const
 
 function createAgentService() {
   return new AgentService(
@@ -183,6 +188,29 @@ describe('AgentService getCapabilities', () => {
       for (const raw of ['1', 'TRUE', ' true']) {
         process.env.VIDEO_FRAME_CAPTURE_ENABLED = raw
         expect(svc.getCapabilities().videoFrameCaptureEnabled, `输入=${raw}`).toBe(false)
+      }
+    })
+  })
+
+  describe('videoThumbnailStripEnabled（独立缩略图条能力位）', () => {
+    it("只认字面量 'true'，且与 render / frameCapture 开关独立", () => {
+      process.env.VIDEO_THUMBNAIL_STRIP_ENABLED = 'true'
+      const svc = createAgentService()
+      expect(svc.getCapabilities()).toEqual(
+        expect.objectContaining({
+          videoThumbnailStripEnabled: true,
+          videoTimelineRenderEnabled: false,
+          videoFrameCaptureEnabled: false,
+        }),
+      )
+    })
+
+    it('缺省 / 非字面量 true ⇒ false（fail-closed）', () => {
+      const svc = createAgentService()
+      expect(svc.getCapabilities().videoThumbnailStripEnabled).toBe(false)
+      for (const raw of ['1', 'TRUE', ' true']) {
+        process.env.VIDEO_THUMBNAIL_STRIP_ENABLED = raw
+        expect(svc.getCapabilities().videoThumbnailStripEnabled, `输入=${raw}`).toBe(false)
       }
     })
   })

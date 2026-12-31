@@ -25,6 +25,11 @@ export interface CapabilitiesData {
    * 与 `videoTimelineRenderEnabled` **独立**：API 镜像自带 ffmpeg，轻量读操作不依赖渲染 worker。
    */
   videoFrameCaptureEnabled?: boolean
+  /**
+   * 时间线片段缩略图条能力（spec 2026-12-31-video-timeline-thumbnail-strip-design §7）。
+   * 独立开关：打开时间线就自动触发批量抽帧，负载画像与主动截帧不同，必须能单独关闸。
+   */
+  videoThumbnailStripEnabled?: boolean
 }
 
 export const capabilitiesApi = {

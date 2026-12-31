@@ -5,6 +5,7 @@ import { AgentInternalGuard } from './agent-internal.guard'
 import { AuthGuard } from '../auth/auth.guard'
 import { VideoTimelineService, type TimelineResult } from './video-timeline.service'
 import { VideoFrameCaptureService, type FrameCaptureResult } from './video-frame-capture.service'
+import { VideoThumbnailService, type ThumbnailResult } from './video-thumbnail.service'
 import type { TimelineOp } from '@lnkpi/shared'
 
 type AuthedRequest = Request & { user: { sub: string; phone: string } }
@@ -142,6 +143,7 @@ export class VideoTimelineBrowserController {
   constructor(
     private readonly service: VideoTimelineService,
     private readonly frameCapture: VideoFrameCaptureService,
+    private readonly thumbnails: VideoThumbnailService,
   ) {}
 
   /** P1.2：手工浮层编辑写回，与 agent 通道共用 service.edit()/共享 reducer/事务写治理。 */
@@ -179,4 +181,29 @@ export class VideoTimelineBrowserController {
   captureFrame(@Req() req: AuthedRequest, @Body() dto: VideoFrameCaptureDto) {
     return this.frameCapture.capture({ ...dto, userId: req.user.sub })
   }
+
+  /**
+   * 浏览器通道：片段缩略图条雪碧图（派生预览物，非权威资产）。
+   * 不写画布 / 不建 Material ⇒ 不进治理白名单；URL 只从画布节点取。
+   */
+  @Post('thumbnails')
+  @UseGuards(AuthGuard)
+  getThumbnails(@Req() req: AuthedRequest, @Body() dto: ThumbnailRequestDto): Promise<ThumbnailResult> {
+    return this.thumbnails.thumbnails({
+      sessionId: dto?.sessionId,
+      userId: req.user.sub,
+      nodeId: dto?.nodeId,
+      sourceInSec: Number(dto?.sourceInSec),
+      sourceOutSec: Number(dto?.sourceOutSec),
+      count: Number(dto?.count),
+    })
+  }
+}
+
+interface ThumbnailRequestDto {
+  sessionId: string
+  nodeId: string
+  sourceInSec: number
+  sourceOutSec: number
+  count: number
 }

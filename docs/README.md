@@ -123,6 +123,7 @@
 | 文件 | 内容 | 性质 |
 |---|---|---|
 | [`superpowers/specs/2026-12-31-video-editing-frame-capture-design.md`](./superpowers/specs/2026-12-31-video-editing-frame-capture-design.md) | **视频剪辑能力规划与帧截取规格**——在 P0/P1/P2 时间线编辑器之上补齐「首帧 / 尾帧 / 当前帧 / 指定时刻」服务端 FFmpeg 确定性抽帧（落 `image` 节点 + `frameCapture` 溯源，零付费、独立能力位、双通道同构）与帧级精修（逐帧步进、精确时间码、裁到播放头、设为入点/出点）；含 14 条现状事实、近似物辨析（`lastFrameUrl` / `captureBaseImage` / `coverUrl` 均非帧截取）、等价物检索表、3 张结构图、AC1–AC13 判据与实施期 F0 spike 证据及 D-1/D-2/D-3 裁决 | 活资产 —— 实施依据 |
+| [`superpowers/specs/2026-12-31-video-timeline-thumbnail-strip-design.md`](./superpowers/specs/2026-12-31-video-timeline-thumbnail-strip-design.md) | **时间线片段缩略图条（filmstrip）规格**——P2-1：V1 片段的雪碧图缩略图带（单进程 ffmpeg tile，1.5s/片段、~18KB、1 文件），1s 网格量化的文件级缓存（命中 0 成本）、并发槽 2、独立能力位 `VIDEO_THUMBNAIL_STRIP_ENABLED`、三层降级回退色块；含生产实测成本表、3 张结构图、AC1–AC10 判据与 4 组变异结果 | 活资产 —— 实施依据 |
 
 ## 短剧分镜脚本结构化表单（2026-12-31 起）
 
