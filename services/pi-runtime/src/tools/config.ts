@@ -2,7 +2,7 @@
 import { mkdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { NestClient, loadNestConfig } from "./nest-client.js";
-import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildAudioPostTools, buildVideoTimelineTools, buildWebTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildCharacterCardTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
+import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildAudioPostTools, buildVideoTimelineTools, buildWebTools, buildWebContentTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildCharacterCardTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
 import type { LnkpiTool } from "./types.js";
 import { buildTodoTools, isTodoToolEnabled } from "./todo.js";
 import { createNestAssetContractOracle, createNestCanvasOracle, createNestGenerationOracle } from "./acceptance.js";
@@ -26,6 +26,9 @@ let warned = false;
 /** 超时覆盖表（对齐老链路档位）：10s 默认 / 120s grid / 210s image 系 / 330s audio / 690s video 系（B-5）。 */
 export const TOOL_TIMEOUT_OVERRIDES: Record<string, number> = {
 	"/agent/internal/grid-slice-image": 120_000,
+	// 网页内容抓取（规格 2027-01-01 §8.7）：媒体下载/转存 ≤300s；热度发现 20s。
+	"/agent/internal/fetch-web-content": 300_000,
+	"/agent/internal/web-trending": 20_000,
 	"/agent/internal/run-image-generation": 210_000,
 	"/agent/internal/wait-image-generation": 210_000,
 	"/agent/internal/run-text-generation": 210_000,
@@ -134,6 +137,8 @@ export function resolveToolsWithClient(
 		// 进延迟集（不动 ALWAYS_ON——A2 幽灵项禁令），skill 指引走 tool_search 通道。
 		...createVoiceStudioMcpTools(client),
 		...(hasTavily ? buildWebTools() : []),
+		// 网页内容抓取 / 热度发现（规格 2027-01-01）：常驻；不受 TAVILY 开关影响（web_trending 缺 key 自行 degraded）。
+		...buildWebContentTools(client),
 		...buildDeleteNodesTools(client),
 		...buildReadDocumentTools(),
 		...buildMemoryTools(client),

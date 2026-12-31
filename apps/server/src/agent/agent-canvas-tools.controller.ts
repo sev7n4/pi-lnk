@@ -1,5 +1,5 @@
 import { Body, Controller, Inject, Optional, Post, UseGuards } from '@nestjs/common'
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Length, Min, ValidateNested } from 'class-validator'
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Length, Max, Min, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
 import { TEXT_NODE_FORMATS, type VideoPromptPresetData } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
@@ -1037,6 +1037,75 @@ class UploadMediaToCanvasDto {
   position?: { x: number; y: number }
 }
 
+/** 网页内容抓取（`fetch_web_content`，规格 2027-01-01 §3.1）。 */
+class FetchWebContentDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  userId!: string
+
+  @IsString()
+  @Length(1, 4096)
+  url!: string
+
+  @IsOptional()
+  @IsIn(['auto', 'video', 'audio', 'image', 'text'])
+  kind?: 'auto' | 'video' | 'audio' | 'image' | 'text'
+
+  @IsOptional()
+  @IsIn(['best', '<=1080p', '<=720p'])
+  quality?: 'best' | '<=1080p' | '<=720p'
+
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  chapters?: number
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  episode?: number
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 200)
+  title?: string
+
+  @IsOptional()
+  @IsBoolean()
+  addToCanvas?: boolean
+}
+
+/** 热度发现（`web_trending`，规格 2027-01-01 §3.2）。 */
+class WebTrendingDto {
+  @IsString()
+  userId!: string
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 300)
+  query?: string
+
+  @IsOptional()
+  @IsIn(['today', 'week'])
+  window?: 'today' | 'week'
+
+  @IsOptional()
+  @IsIn(['all', 'bilibili', 'douyin', 'fanqie', 'weibo'])
+  platform?: 'all' | 'bilibili' | 'douyin' | 'fanqie' | 'weibo'
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  limit?: number
+}
+
 class ExportMediaPackageDto {
   @IsString()
   sessionId!: string
@@ -1880,6 +1949,18 @@ export class AgentCanvasToolsController {
   @Post('upload-media-to-canvas')
   async uploadMediaToCanvas(@Body() dto: UploadMediaToCanvasDto) {
     const data = await this.tools.uploadMediaToCanvas(dto)
+    return { code: 0, message: 'ok', data }
+  }
+
+  @Post('fetch-web-content')
+  async fetchWebContent(@Body() dto: FetchWebContentDto) {
+    const data = await this.tools.fetchWebContent(dto)
+    return { code: 0, message: 'ok', data }
+  }
+
+  @Post('web-trending')
+  async webTrending(@Body() dto: WebTrendingDto) {
+    const data = await this.tools.webTrending(dto)
     return { code: 0, message: 'ok', data }
   }
 

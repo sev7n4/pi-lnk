@@ -43,6 +43,9 @@ importers:
       '@lnkpi/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@mozilla/readability':
+        specifier: ^0.6.0
+        version: 0.6.0
       '@nestjs/common':
         specifier: ^10.4.15
         version: 10.4.22(class-transformer@0.5.1)(class-validator@0.14.4)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -67,6 +70,9 @@ importers:
       express:
         specifier: ^4.22.1
         version: 4.22.1
+      jsdom:
+        specifier: ^29.1.1
+        version: 29.1.1(canvas@3.2.1)
       multer:
         specifier: ^2.2.0
         version: 2.2.0
@@ -82,6 +88,9 @@ importers:
       sharp:
         specifier: ^0.33.5
         version: 0.33.5
+      turndown:
+        specifier: ^7.2.4
+        version: 7.2.4
       undici:
         specifier: 7.28.0
         version: 7.28.0
@@ -101,12 +110,18 @@ importers:
       '@types/express':
         specifier: ^5.0.0
         version: 5.0.6
+      '@types/jsdom':
+        specifier: ^21.1.7
+        version: 21.1.7
       '@types/multer':
         specifier: ^2.2.0
         version: 2.2.0
       '@types/node':
         specifier: ^22.10.5
         version: 22.20.1
+      '@types/turndown':
+        specifier: ^5.0.5
+        version: 5.0.6
       tsx:
         specifier: ^4.19.2
         version: 4.23.0
@@ -2191,6 +2206,7 @@ packages:
 
   '@vue-flow/core@1.48.2':
     resolution: {integrity: sha512-raxhgKWE+G/mcEvXJjGFUDYW9rAI3GOtiHR3ZkNpwBWuIaCC1EYiBmKGwJOoNzVFgwO7COgErnK7i08i287AFA==}
+    deprecated: This package moved to a new home. Please use @xyflow/vue from now on https://vueflow.dev/learn/troubleshooting/migrate-to-v2
     peerDependencies:
       vue: ^3.3.0
 

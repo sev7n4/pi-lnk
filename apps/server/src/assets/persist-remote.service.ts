@@ -8,6 +8,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common'
 import { randomUUID } from 'crypto'
+import { createReadStream } from 'fs'
+import { stat } from 'fs/promises'
 import { extname } from 'path'
 import { parseUploadRefPath } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
@@ -24,12 +26,13 @@ import {
   mergeUserAssetMetadata,
   parseUserAssetMetadata,
   serializeUserAssetMetadata,
+  type WebContentAssetMetadata,
 } from './build-user-asset-metadata'
 
 export type PersistRemoteInput = {
   userId: string
   url: string
-  kind: 'image' | 'video' | 'audio'
+  kind: UserAssetKind
   label?: string
   sessionId?: string
   sourceNodeId?: string
@@ -41,6 +44,21 @@ export type PersistRemoteResult = {
   persistedUrl: string
   assetId: string
   storageTier: 'persisted' | 'upload'
+}
+
+/** UserAsset.kind 允许集（2027-01-01 扩 `text`：网页/小说抓取产物，规格 §8.4）。 */
+export type UserAssetKind = 'image' | 'video' | 'audio' | 'text'
+
+export type PersistLocalFileInput = {
+  userId: string
+  kind: UserAssetKind
+  filePath: string
+  /** 扩展名（带点，如 `.mp4` / `.md`）；对象键后缀。 */
+  ext: string
+  contentType: string
+  label?: string
+  /** 写入 UserAsset.metadata.webContent 的来源与校验元数据。 */
+  metadata?: WebContentAssetMetadata
 }
 
 type UserAssetRow = {
@@ -359,6 +377,50 @@ export class PersistRemoteService {
     return serializeUserAssetMetadata(buildUserAssetMetadataFromGeneration(record))
   }
 
+
+  /**
+   * 本地文件转存（网页内容抓取产物落平台存储，规格 §8.4）：
+   * 复用既有 `storage.putStream` + `userAsset.upsert`，不新建存储通道。
+   */
+  async persistLocalFile(input: PersistLocalFileInput): Promise<PersistRemoteResult> {
+    this.assertStorageConfigured()
+    const fileStat = await stat(input.filePath)
+    const ext = input.ext.startsWith('.') ? input.ext : `.${input.ext}`
+    const year = String(new Date().getFullYear())
+    const objectKey = `users/${input.userId}/assets/${year}/${randomUUID().replace(/-/g, '')}${ext}`
+    const metadata = serializeUserAssetMetadata({
+      storageTier: 'persisted',
+      objectKey,
+      ...(input.metadata ? { webContent: input.metadata } : {}),
+    })
+    const { publicUrl } = await this.storage.putStream({
+      key: objectKey,
+      body: createReadStream(input.filePath),
+      contentType: input.contentType,
+      contentLength: fileStat.size,
+    })
+    const asset = await this.prisma.userAsset.upsert({
+      where: { userId_url: { userId: input.userId, url: publicUrl } },
+      create: {
+        userId: input.userId,
+        kind: input.kind,
+        url: publicUrl,
+        label: input.label ?? '',
+        metadata,
+      },
+      update: {
+        kind: input.kind,
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        metadata,
+      },
+    })
+    return {
+      persistedUrl: publicUrl,
+      assetId: asset.id,
+      storageTier: 'persisted',
+    }
+  }
+
   private async rewriteNodeUrl(args: {
     userId: string
     sessionId?: string
@@ -421,23 +483,27 @@ export function looksLikeObjectStoragePublicUrl(url: string, userId: string): bo
   }
 }
 
-function defaultExtForKind(kind: PersistRemoteInput['kind']): string {
+function defaultExtForKind(kind: UserAssetKind): string {
   switch (kind) {
     case 'video':
       return '.mp4'
     case 'audio':
       return '.mp3'
+    case 'text':
+      return '.md'
     default:
       return '.bin'
   }
 }
 
-function defaultMimeForKind(kind: PersistRemoteInput['kind']): string {
+function defaultMimeForKind(kind: UserAssetKind): string {
   switch (kind) {
     case 'video':
       return 'video/mp4'
     case 'audio':
       return 'audio/mpeg'
+    case 'text':
+      return 'text/markdown'
     default:
       return 'application/octet-stream'
   }

@@ -7,12 +7,16 @@ import { resetAudioPlaybackForTest } from '@/utils/audioPlayback'
 import AgentDeliveryLongCard from './AgentDeliveryLongCard.vue'
 import type { DeliveryItem } from './deliverySummary'
 
-const textItem = (over: Partial<DeliveryItem> = {}): DeliveryItem => ({
-  nodeId: 't1',
-  nodeType: 'text',
-  title: '分镜表 v1',
-  ...over,
-})
+const textItem = (over: Partial<DeliveryItem> = {}): DeliveryItem => {
+  const nodeId = over.nodeId ?? 't1'
+  return {
+    key: nodeId,
+    nodeId,
+    nodeType: 'text',
+    title: '分镜表 v1',
+    ...over,
+  }
+}
 
 function mountCard(
   item: DeliveryItem = textItem(),
