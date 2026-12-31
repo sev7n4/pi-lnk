@@ -506,4 +506,58 @@ pnpm verify-spec-figures --file docs/superpowers/specs/2026-12-31-video-editing-
   - 变体 D（去掉 `withDefaults` 包装，退回 `defineProps`）⇒ web 2 条 RED（能力位失效路径）。
   - 变体 E（`withDefaults` 默认值改 `undefined`）⇒ **仍全绿** ⇒ 说明解除布尔转换的关键是「**有 default**」而非具体值；保留 `null` 以表达「未注入」。
 - 类型检查：`packages/shared` / `apps/server` / `services/pi-runtime` `tsc --noEmit` 0 错；`apps/web` `vue-tsc --noEmit` 0 错（裸 `tsc` 不解析 `.vue` 的报错为既有噪声）。
-- 后续 CI / 部署 / 生产取证结论见 PR 与生产取证报告。
+
+### 15.4 生产上线取证与复测（2026-12-31）
+
+**上线口径**：帧截取是**独立能力位** `VIDEO_FRAME_CAPTURE_ENABLED`（不依赖 `VIDEO_TIMELINE_RENDER_ENABLED`，因为轻量读操作不需要渲染 worker）。能力位默认关闭 ⇒ 上线须显式开闸，否则「代码已上线但按钮恒灰」。
+
+**开闸方式**：生产 `/opt/lnkpi/.env` 幂等 upsert `VIDEO_FRAME_CAPTURE_ENABLED=true`。
+⚠️ `env_file` **只在容器创建时读取** ⇒ 改 `.env` 后必须 `docker compose up -d --force-recreate api`（`restart` 不重读）。
+⛔ 重建时**不加 `--remove-orphans`**（会波及带 `video-timeline` profile 的 `vt-worker`）。
+✅ `.env` 手工键可跨部署存活（deploy.yml 的 Sync 步骤「备份并还原」既有 `.env`）。
+
+**取证一：API 层端到端（真实 ffmpeg + 真实落库）**
+探针 `scripts/prod-frame-capture-probe.mjs`（生产隔离 session，不污染用户画布）：
+
+| 判据 | 结果 |
+|---|---|
+| 能力位下发 `videoFrameCaptureEnabled` | 开关前 `false` ⇒ 开闸 + 重建容器后 `true` |
+| 双通道端点存在性 | `POST /api/video-timeline/capture-frame` 与 `POST /api/agent/internal/video-timeline/capture-frame` 均存在（未带凭据时 401 = 路由已上线） |
+| 首帧 | `atSec=0` / `frameIndex=0` / 320×240 / `deduped=false` |
+| 尾帧 | `atSec=2.96` / `frameIndex=74`（**末帧，非 EOF**） |
+| 指定时刻 | 请求 `atSec=1.5` ⇒ 量化到 `atSec=1.48` / `frameIndex=37`（量化到帧边界 = 设计行为） |
+| 产物真实性 | 三个 URL 均 200 + PNG 魔数 `89504e470d0a1a0a` 合法；字节 14322 / 18262 / 16685 ⇒ md5 互异（证明真抽了不同帧） |
+| 幂等 | 同参重复请求 ⇒ `deduped=true`，不新增节点 |
+| 画布落库 | 3 个 `type='image'` 节点，各带 `data.frameCapture`（`mode`/`scope`/`atSec`/`frameIndex`/`sourceNodeId`/`sourceUrl`/`capturedAt`） |
+
+**取证二：用户视角 UI（真实浏览器 CDP）**
+探针 `scripts/prod-frame-capture-ui-probe.mjs`（PC 1440×900，真实登录态 + 真实点击）：8/8 PASS。
+
+| 判据 | 结果 |
+|---|---|
+| 截帧菜单按钮渲染且可点 | `disabled=false`，标题「从当前预览视频截取首帧 / 尾帧 / 指定时刻」 |
+| 三个截帧入口齐全且可点 | 首帧 / 尾帧 / 指定时刻 + 时间码输入框全部 `enabled`（**判别式**：不能只断言「按钮存在」，全坏也会过） |
+| 点「截取首帧」→ 回执 | 「已截取 · probe-golden · 首帧」+「查看帧」入口 |
+| 服务端取证 | 画布新增 `frameCapture` 节点，`sourceNodeId` 指向真实源节点，`atSec=0` |
+| 产物可下载 | 200 + 合法 PNG（14322 B） |
+
+⚠️ **UI 复测的三个真实坑（均已踩过并修）**：
+1. **token 注入必须用 `Page.addScriptToEvaluateOnNewDocument`**：在 `about:blank` 上 `Runtime.evaluate` 写 `localStorage` 会写进**空白页自己的 origin**（localStorage 按 origin 隔离）⇒ 站点上仍是未登录态（页面显示「登录」）⇒ 后续所有 DOM 判据全灭。
+2. **`timeline` / `status` 是服务端专属 `node.data` 键**（`SERVER_OWNED_NODE_DATA_KEYS`）⇒ 客户端 `PATCH /canvas` 会被**剥掉** ⇒ 造时间线 fixture 必须走服务端单一写者通道 `POST /api/agent/internal/video-timeline/create`（`x-lnkpi-service-token`）。
+3. **成功语义是 2xx**：创建会话 / 创建时间线 / 抽帧新建节点都返 **201** ⇒ 只认 200 的判据会把真成功判成 FAIL（假红）。
+
+**判据自身的三处修正（探针 bug，非产品缺陷）**：
+- 产物 URL 拼接：`persistedUrl` 已是 `/api/uploads/...` 全路径 ⇒ 必须拼 `BASE`（不是 `BASE + '/api'`）⇒ 否则拼成 `/api/api/...` 假 404。
+- md5 必须在 `push` **之前**算：浅拷贝拿不到后赋值的 `__md5` ⇒ 会误报「三帧同图」。
+- 「帧图可下载」用 `fetch` 而非 `curl`：容器内直连 `3001` 与经 nginx `:8888` 两条链路都实测 200。
+
+### 15.5 上线遗留与后续
+
+| 项 | 状态 |
+|---|---|
+| `VIDEO_FRAME_CAPTURE_ENABLED` 生产开闸 | ✅ 已开（`.env` 幂等 upsert + `--force-recreate` 生效） |
+| api/web 部署 | ✅ 见 PR #1199（`f4bac134`）与 hotfix #1201（`bc6dc017`）；部署护栏 hotfix #1204（`a71d1c49`）同步上线 |
+| pi-runtime（agent 工具 `video_frame_capture`） | ✅ 手动 `runtime-deploy.yml` 部署（tag = master 短 sha），带 `feature_grep=video_frame_capture` 校验证明新代码真实进镜像 |
+| 探针脚本入库 | ✅ `scripts/prod-frame-capture-probe.mjs`（API 层）+ `scripts/prod-frame-capture-ui-probe.mjs`（用户视角） |
+| 遗留 | 生产留有若干**探针隔离 session**（标题 `frame-capture-probe-*` / `frame-capture-ui-*`）与 golden 素材 `uploads/<uid>/probe-golden.mp4` ⇒ 属可回收的测试数据，不影响业务 |
+
