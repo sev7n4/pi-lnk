@@ -42,6 +42,7 @@ function parseCanvasData(raw: string | null | undefined): CanvasData {
 import {
   describeTurnInterruption,
   isVideoTimelineRenderEnabled,
+  isVideoFrameCaptureEnabled,
   type AgentMessageMetadata,
   type CanvasAction,
   type CanvasActionApplier,
@@ -913,6 +914,8 @@ export class AgentService implements OnModuleInit {
        * 该字段是布尔元信息，不泄露模型内容/用户数据/内部 URL。
        */
       videoTimelineRenderEnabled: isVideoTimelineRenderEnabled(),
+      /** 帧截取能力位：与 render 独立（API 镜像自带 ffmpeg，轻量读操作）。 */
+      videoFrameCaptureEnabled: isVideoFrameCaptureEnabled(),
     }
   }
 

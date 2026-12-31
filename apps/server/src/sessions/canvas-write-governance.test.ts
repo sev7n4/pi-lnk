@@ -33,6 +33,14 @@ const ALLOWLIST: Record<string, { expected: number; reason: string }> = {
     expected: 1,
     reason: '合规通道本体：transactGovernedCanvasOps（事务内读→op 语义→事务内写回+staged 守卫）',
   },
+  'agent/video-frame-capture.service.ts': {
+    expected: 0,
+    reason:
+      '帧截取旁路资产写者（spec 2026-12-31-video-editing-frame-capture-design §6.3）：登记 0 个直接 canvasData 写点——' +
+      'add_node(image)+add_edge(source→frame) 全部经 sessions/canvas-op-write.ts 的 transactGovernedCanvasOps ' +
+      '（事务内读最新 → op 语义 → 事务内写回 + stagedActions 冲突守卫），与 VideoTimelineService 同构；' +
+      '不改草稿 data.timeline、不建 GenerationRecord',
+  },
   'agent/creation-chain.service.ts': {
     expected: 0,
     reason:

@@ -23,12 +23,31 @@ const client = {
 const tools = createVideoTimelineTools(client)
 const byName = (name: string) => tools.find((t) => t.name === name)!
 
-test('three timeline tools are registered with expected tiers', () => {
+test('timeline and frame capture tools are registered with expected tiers', () => {
   assert.deepEqual(tools.map((t) => [t.name, t.tier]), [
     ['video_timeline_create', 'write_light'],
     ['video_timeline_edit', 'write_light'],
     ['video_timeline_render', 'gen'],
+    ['video_frame_capture', 'write_light'],
   ])
+})
+
+test('video_frame_capture forwards mode/playhead and never accepts a raw url', async () => {
+  calls.length = 0
+  nextPostResult = { ok: true, nodeId: 'vfnode_1', title: '镜头一 · 尾帧', atSec: 2.96, frameIndex: 74, deduped: false }
+  const tool = byName('video_frame_capture')
+  const res = await tool.execute('id', {
+    source_node_id: 'v1', mode: 'last', scope: 'timeline', playhead_sec: 0.6, timeline_node_id: 'vt_1',
+  } as never, undefined as never, { sessionId: 's1', userId: 'u1' } as never, undefined as never, undefined as never)
+  assert.equal(calls[0]?.path, '/agent/internal/video-timeline/capture-frame')
+  assert.deepEqual(calls[0]?.body, {
+    sessionId: 's1', userId: 'u1', nodeId: 'v1', mode: 'last', scope: 'timeline',
+    atSec: undefined, playheadSec: 0.6, timelineNodeId: 'vt_1', clipNodeId: undefined,
+  })
+  const payload = JSON.parse((res.content[0] as { text: string }).text) as Record<string, unknown>
+  assert.equal(payload.ok, true)
+  assert.equal(payload.nodeId, 'vfnode_1')
+  assert.equal(payload.frameIndex, 74)
 })
 
 test('create forwards node ids and never accepts urls', async () => {

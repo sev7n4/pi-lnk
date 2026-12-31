@@ -9,6 +9,8 @@ import { renderReviewBaseImage } from '@/components/mobile/annotate/renderReview
 import { useInkOverlay } from '@/components/mobile/annotate/useInkOverlay'
 import { useTextToSpeech } from '@/composables/useTextToSpeech'
 import { useNodeWaveform } from '@/composables/useNodeWaveform'
+import { useCapabilities } from '@/composables/useCapabilities'
+import { captureVideoFrame } from '@/composables/useVideoFrameCapture'
 import { formatMediaDuration } from '@/utils/mediaInfoFormat'
 import { claimAudioPlayback, releaseAudioPlayback } from '@/utils/audioPlayback'
 import MobileNodeWaveform from '@/components/mobile/MobileNodeWaveform.vue'
@@ -74,6 +76,9 @@ const props = withDefaults(
     menuOpen?: boolean
     /** SSE 文本产物「编辑」入口：打开阅读器时直接进入文本就地编辑态 */
     initialEdit?: boolean
+    /** 帧截取上下文（由画布页/移动薄壳透传）；缺省时三帧入口禁用而非静默失效。 */
+    nodeId?: string
+    sessionId?: string
   }>(),
   { bottomActions: () => [], menuOpen: false, initialEdit: false },
 )
@@ -580,6 +585,36 @@ async function captureBaseImage(): Promise<{ image: CanvasImageSource; width: nu
 /** 视频元素引用（退出即停用） */
 const videoRef = ref<HTMLVideoElement | null>(null)
 
+/* ── 三帧截取入口（spec 2026-12-31 §6.4：与工作台共用服务端 service，零客户端 toBlob 产物） ── */
+const frameCaptureCapabilities = useCapabilities()
+const frameCaptureBusy = ref(false)
+const frameCaptureNotice = ref('')
+const viewerCaptureBlockReason = computed(() => {
+  if (!frameCaptureCapabilities.videoFrameCaptureEnabled?.value) {
+    return frameCaptureCapabilities.videoFrameCaptureDisabledReason?.value || '服务端帧截取未启用'
+  }
+  if (!props.nodeId || !props.sessionId) return '缺少画布上下文'
+  return ''
+})
+async function onViewerCapture(mode: 'first' | 'last' | 'current') {
+  if (viewerCaptureBlockReason.value || frameCaptureBusy.value || !props.nodeId || !props.sessionId) return
+  // F12 教训：先 pause 再取 currentTime，避免播放中取值漂移。
+  videoRef.value?.pause()
+  const atSec = mode === 'current' && Number.isFinite(videoRef.value?.currentTime)
+    ? videoRef.value!.currentTime
+    : undefined
+  frameCaptureBusy.value = true
+  frameCaptureNotice.value = ''
+  try {
+    const res = await captureVideoFrame({ sessionId: props.sessionId, nodeId: props.nodeId, mode, scope: 'source', atSec })
+    frameCaptureNotice.value = res.ok
+      ? `${res.result?.deduped ? '已复用帧' : '已截取'} · ${res.result?.title ?? ''}`
+      : `截帧失败：${res.error ?? '未知错误'}`
+  } finally {
+    frameCaptureBusy.value = false
+  }
+}
+
 /* ── 图片双指缩放（W-5 · 拍板 I1 隐含底线，2026-10-27 S2 批次）──────────────
  * 双指捏合 ⇒ scale 1..4；放大后单指 = 平移（不再参与关闭判定）；
  * 缩回 1 ⇒ 位移复位。⭐ 仲裁纪律：发生捏合/平移的本次触控一律**不触发关闭**
@@ -1046,6 +1081,12 @@ defineExpose({ videoRef })
       controls
       class="viewer-media"
     />
+    <div v-if="type === 'video' && data?.url" class="viewer-frame-capture" data-nv-frame-capture>
+      <button type="button" data-nv-capture-first :disabled="Boolean(viewerCaptureBlockReason) || frameCaptureBusy" :title="viewerCaptureBlockReason || '截取视频首帧 · 本地抽帧不消耗积分'" @click.stop="onViewerCapture('first')">首帧</button>
+      <button type="button" data-nv-capture-current :disabled="Boolean(viewerCaptureBlockReason) || frameCaptureBusy" :title="viewerCaptureBlockReason || '截取当前播放时刻的画面'" @click.stop="onViewerCapture('current')">当前帧</button>
+      <button type="button" data-nv-capture-last :disabled="Boolean(viewerCaptureBlockReason) || frameCaptureBusy" :title="viewerCaptureBlockReason || '截取视频尾帧（出点减一帧）'" @click.stop="onViewerCapture('last')">尾帧</button>
+      <span v-if="frameCaptureNotice" class="viewer-frame-capture__notice" data-nv-capture-notice>{{ frameCaptureNotice }}</span>
+    </div>
     <!-- 音频波形查看器（D2 修订 2026-10-27，走查④）：全屏波形 + 播放控制 + 可拖进度 -->
     <div v-else-if="type === 'audio'" class="viewer-audio" data-testid="mobile-viewer-audio">
       <audio
@@ -1256,6 +1297,31 @@ defineExpose({ videoRef })
   min-height: 0;
   width: 100%;
   object-fit: contain;
+}
+
+.viewer-frame-capture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--lnk-space-2);
+  padding: var(--lnk-space-2);
+}
+.viewer-frame-capture > button {
+  min-height: var(--lnk-touch-target);
+  padding: 0 var(--lnk-space-3);
+  border: 0.5px solid var(--lnk-glass-topline);
+  border-radius: var(--lnk-radius-full);
+  background: var(--lnk-surface-glass);
+  color: var(--lnk-text-primary);
+  cursor: pointer;
+}
+.viewer-frame-capture > button:disabled { opacity: 0.45; cursor: not-allowed; }
+.viewer-frame-capture__notice {
+  width: 100%;
+  text-align: center;
+  color: var(--lnk-text-primary);
+  font-size: var(--lnk-text-xs);
 }
 
 /* 短文阅读器：可滚动 + 底部安全区留白 */

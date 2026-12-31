@@ -111,5 +111,58 @@ export function createVideoTimelineTools(client: NestClient): LnkpiTool[] {
         }
       },
     },
+    {
+      tier: 'write_light',
+      name: "video_frame_capture",
+      label: '截取视频帧',
+      description:
+        'Deterministically extract one frame (first / last / current / at) from an existing canvas video node using server-side FFmpeg, and persist it as a new image node with frameCapture provenance. Zero paid generation, no credits consumed.',
+      summary: '从视频节点截取首帧/尾帧/当前帧/指定时刻，落 image 节点',
+      parameters: Type.Object({
+        source_node_id: Type.String({ description: 'Canvas video node id (never a raw URL)' }),
+        mode: Type.Union([
+          Type.Literal('first'),
+          Type.Literal('last'),
+          Type.Literal('current'),
+          Type.Literal('at'),
+        ]),
+        scope: Type.Optional(Type.Union([Type.Literal('source'), Type.Literal('timeline')])),
+        at_sec: Type.Optional(Type.Number()),
+        playhead_sec: Type.Optional(Type.Number()),
+        timeline_node_id: Type.Optional(Type.String()),
+        clip_node_id: Type.Optional(Type.String()),
+      }),
+      execute: async (
+        _id,
+        p: {
+          source_node_id: string
+          mode: 'first' | 'last' | 'current' | 'at'
+          scope?: 'source' | 'timeline'
+          at_sec?: number
+          playhead_sec?: number
+          timeline_node_id?: string
+          clip_node_id?: string
+        },
+        _u,
+        tc: LnkpiToolContext,
+      ): Promise<Result> => {
+        try {
+          const data = await client.post('/agent/internal/video-timeline/capture-frame', {
+            sessionId: tc.sessionId,
+            userId: tc.userId,
+            nodeId: p.source_node_id,
+            mode: p.mode,
+            scope: p.scope,
+            atSec: p.at_sec,
+            playheadSec: p.playhead_sec,
+            timelineNodeId: p.timeline_node_id,
+            clipNodeId: p.clip_node_id,
+          })
+          return result({ ok: true, ...(data as object) })
+        } catch (err) {
+          return result({ ok: false, error: message(err) })
+        }
+      },
+    },
   ]
 }

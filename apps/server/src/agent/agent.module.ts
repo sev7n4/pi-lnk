@@ -17,6 +17,7 @@ import { CreationChainService } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 import { VideoTimelineBrowserController, VideoTimelineController } from './video-timeline.controller'
 import { VideoTimelineService } from './video-timeline.service'
+import { VideoFrameCaptureService } from './video-frame-capture.service'
 import { CanvasDigestService } from './canvas-digest.service'
 import { PrismaService } from '../prisma/prisma.service'
 import { CANVAS_ACTION_APPLIER, defaultCanvasActionApplier } from './canvas-action-applier'
@@ -106,6 +107,7 @@ import { CharacterCardLockService, defaultMaxImageRefsForModel } from './charact
     ScriptFreezeProjectionService,
     PinVersionProjectionService,
     VideoTimelineService,
+    VideoFrameCaptureService,
     AgentInternalGuard,
     WorkflowRecipeService,
     CompositionService,

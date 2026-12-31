@@ -20,6 +20,11 @@ export interface CapabilitiesData {
    * 作业失败仍由 GenerationRecord 状态呈现（spec 2026-12-09-video-export-runtime-capability-design §9.1）。
    */
   videoTimelineRenderEnabled?: boolean
+  /**
+   * 帧截取能力是否启用（spec 2026-12-31-video-editing-frame-capture-design §6.3）。
+   * 与 `videoTimelineRenderEnabled` **独立**：API 镜像自带 ffmpeg，轻量读操作不依赖渲染 worker。
+   */
+  videoFrameCaptureEnabled?: boolean
 }
 
 export const capabilitiesApi = {

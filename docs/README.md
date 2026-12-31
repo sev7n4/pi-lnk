@@ -118,6 +118,12 @@
 | [`ops/2026-12-29-creation-chain-p3-runner-gate-verify.md`](./ops/2026-12-29-creation-chain-p3-runner-gate-verify.md) | **七步链路 P3-M3 生产开闸取证报告**——`CREATION_CHAIN_RUNNER_ENABLED` 开闸全过程（`.env` 单键 upsert + `--force-recreate` 零波及 vt-worker）、开闸取证 **11/11 PASS**（V2 runner 活性 = 旧链开闸后第 1 tick 翻 `needs_repair`；V3c D16 建链即完成；V4 D15 零状态改动；V5d 放产物 ⇒ 下一 tick 自动推进；V6 D15b 等待上界 **1800.283 s** 毫秒级对账）+ web DOM 门控 **7/7**；含 §8 M4 可达性边界与 §9 未取证项 | 活资产 —— 生产取证 |
 | [`ops/2026-12-29-creation-chain-m4-ui-verify.md`](./ops/2026-12-29-creation-chain-m4-ui-verify.md) | **七步链路 M4 生产真实 UI 取证报告（第一轮）**——⛔ 抓出 P0 生产致命缺陷：「启动剧情七步链路」入口在真实 UI 上 **100% 不可见**（五环根因链：NestJS `return null` ⇒ 200 + 空 body ⇒ axios `''` ⇒ `hasChain` 误判 ⇒ `stageRows` TypeError ⇒ 渲染中断）；含 web 单点收口修复 + 判据改打在**真实传输形态**上（既有假绿判据一并转真）+ 变异自检（8 failed，且报错与生产 console 逐字一致）+ D15 等待语义实时取证 + `canvas_snapshot_unavailable` 在线监测 + S6/S7 缺口登记 | 活资产 —— 生产取证 |
 
+## 视频剪辑与帧资产能力（2026-12-31 起）
+
+| 文件 | 内容 | 性质 |
+|---|---|---|
+| [`superpowers/specs/2026-12-31-video-editing-frame-capture-design.md`](./superpowers/specs/2026-12-31-video-editing-frame-capture-design.md) | **视频剪辑能力规划与帧截取规格**——在 P0/P1/P2 时间线编辑器之上补齐「首帧 / 尾帧 / 当前帧 / 指定时刻」服务端 FFmpeg 确定性抽帧（落 `image` 节点 + `frameCapture` 溯源，零付费、独立能力位、双通道同构）与帧级精修（逐帧步进、精确时间码、裁到播放头、设为入点/出点）；含 14 条现状事实、近似物辨析（`lastFrameUrl` / `captureBaseImage` / `coverUrl` 均非帧截取）、等价物检索表、3 张结构图、AC1–AC13 判据与实施期 F0 spike 证据及 D-1/D-2/D-3 裁决 | 活资产 —— 实施依据 |
+
 ## Coding agent 编码能力基础设施决策（2026-11-23 起）
 
 | 文件 | 内容 | 性质 |

@@ -93,6 +93,8 @@ export const TOOL_PRESENTATION: Record<string, ToolPresentation> = {
   video_timeline_create: { icon: '🎬', verb: '编排时间线' },
   video_timeline_edit: { icon: '✂️', verb: '剪辑时间线' },
   video_timeline_render: { icon: '📤', verb: '渲染成片' },
+  // 2026-12-31 帧截取（零付费本地抽帧，write_light 常驻 + A5 展示登记）
+  video_frame_capture: { icon: '', verb: '截取视频帧' },
   // 角色卡 P0（2026-12-29）：六个延迟 CRUD 工具（1 张三视图图 + 1 个音色）
   character_card_list: { icon: '🗂️', verb: '查看角色卡库' },
   character_card_get: { icon: '🔍', verb: '查看角色卡详情' },
