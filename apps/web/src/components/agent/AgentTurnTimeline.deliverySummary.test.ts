@@ -271,7 +271,7 @@ describe('AgentTurnTimeline — 交付条文本系产物可区分', () => {
     const w = mountTimeline([{ kind: 'text', id: 't-1', text: '好的', status: 'done' }], {
       viewer,
       nodes: [canvasNode('d1', 'text', { digest: true, format: 'html', source: 'system-digest' })],
-      digestEntry: { nodeId: 'd1', nodeType: 'text', title: '画布总览', digest: true, format: 'html' },
+      digestEntry: { key: 'd1', nodeId: 'd1', nodeType: 'text', title: '画布总览', digest: true, format: 'html' },
     })
     // 零产物回合 ⇒ 交付条整行隐藏，但会话级总览入口仍可用
     expect(w.find('[data-test="delivery-toggle"]').exists()).toBe(false)

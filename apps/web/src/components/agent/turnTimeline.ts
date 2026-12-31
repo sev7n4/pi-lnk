@@ -165,6 +165,32 @@ export type TimelinePart =
       /** 生成中占位对应的 toolCallId，用于成功/失败时原地收敛 */
       pendingToolCallId?: string
     }
+  /**
+   * 方案 B（2027-01-01，spec 2027-01-01-web-content-fetch-trending-design.md §5.1）：
+   * 网页抓取产物卡（`fetch_web_content` 回执派生，不是画布节点）。
+   *
+   * 与角色卡同理：由 `tool_result` 派生、单帧自包含、不新增 SSE 事件、不写库 ⇒
+   * live 与历史重放同源；稳定 id `fetched-media:<assetId>` 保证同资产不叠加。
+   * `probe:true`（dry_run）/ `isError` / 缺 assetId 或 url 一律不建 part。
+   */
+  | {
+      kind: 'fetched_media'
+      id: string
+      assetId: string
+      mediaKind: 'image' | 'video' | 'audio' | 'text'
+      title: string
+      /** 平台托管 URL（缩略/预览/下载同源） */
+      url: string
+      platform?: string
+      sourceUrl?: string
+      durationSec?: number
+      charCount?: number
+      chapterCount?: number
+      /** add_to_canvas=true 且建节点成功时出现 */
+      nodeId?: string
+      status: 'done' | 'failed'
+      errorText?: string
+    }
   | {
       kind: 'notice'
       id: string
@@ -493,18 +519,15 @@ function summarizeToolResult(result: unknown): string | undefined {
 }
 
 const CHARACTER_CARD_TOOLS = new Set(['character_card_create', 'character_card_update'])
+/** 方案 B（2027-01-01）：网页抓取产物 part 的派生工具集合（spec §5.1）。 */
+const FETCHED_CONTENT_TOOLS = new Set(['fetch_web_content'])
 const MAX_TOOL_JSON_PARSE = 64 * 1024
+const FETCHED_MEDIA_KINDS = new Set(['image', 'video', 'audio', 'text'])
 
 export type CharacterCardPartData = Omit<Extract<TimelinePart, { kind: 'character_card' }>, 'kind' | 'id'>
 
-/**
- * 从 `tool_result.result` 解析 B′ 展示快照。
- *
- * pi-runtime 的 AgentToolResult 形态是 `{ content: [{ type: 'text', text: JSON.stringify(envelope) }] }`，
- * envelope 为 `{ code: 0, message: 'ok', data: { cardId, versionId, versionNo, name, turnaroundUrl, ... } }`；
- * 同时兼容 direct 字符串 / direct 对象 / 只有 cardId 的老形态（B′ 组件对缺字段做不造数降级）。
- */
-export function parseCharacterCardToolResult(result: unknown): CharacterCardPartData | null {
+/** 把 pi-runtime 的 AgentToolResult（`{ content: [{ type:'text', text }] }`）解包成对象；畸形/超长一律 null。 */
+function parseToolResultObject(result: unknown): Record<string, unknown> | null {
   if (result == null) return null
   let payload: unknown = result
   if (typeof payload === 'object' && !Array.isArray(payload)) {
@@ -528,11 +551,27 @@ export function parseCharacterCardToolResult(result: unknown): CharacterCardPart
     }
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
-  const envelope = payload as Record<string, unknown>
-  const d =
-    envelope.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)
-      ? (envelope.data as Record<string, unknown>)
-      : envelope
+  return payload as Record<string, unknown>
+}
+
+/** 取 `{ code, message, data }` 包络里的 data（无包络时退回对象本身）。 */
+function toolResultData(envelope: Record<string, unknown>): Record<string, unknown> {
+  return envelope.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)
+    ? (envelope.data as Record<string, unknown>)
+    : envelope
+}
+
+/**
+ * 从 `tool_result.result` 解析 B′ 展示快照。
+ *
+ * pi-runtime 的 AgentToolResult 形态是 `{ content: [{ type: 'text', text: JSON.stringify(envelope) }] }`，
+ * envelope 为 `{ code: 0, message: 'ok', data: { cardId, versionId, versionNo, name, turnaroundUrl, ... } }`；
+ * 同时兼容 direct 字符串 / direct 对象 / 只有 cardId 的老形态（B′ 组件对缺字段做不造数降级）。
+ */
+export function parseCharacterCardToolResult(result: unknown): CharacterCardPartData | null {
+  const envelope = parseToolResultObject(result)
+  if (!envelope) return null
+  const d = toolResultData(envelope)
   const cardId = typeof d.cardId === 'string' ? d.cardId.trim() : ''
   if (!cardId) return null
   const versionNo =
@@ -615,6 +654,54 @@ function collapseCharacterCardPending(
     pending.errorText = errorText || '角色卡生成失败'
   }
   return true
+}
+
+export type FetchedMediaPartData = Omit<Extract<TimelinePart, { kind: 'fetched_media' }>, 'kind' | 'id'>
+
+/**
+ * 从 `fetch_web_content` 的 `tool_result.result` 解析抓取产物快照（spec §5.1）。
+ *
+ * 不建 part 的四类判据：`probe === true`（dry_run 探测）/ 缺 assetId / 缺 url /
+ * mediaKind 不在合法集合内（防伪造类型）。失败只在 tool 行上体现，不伪造产物卡。
+ */
+export function parseFetchedMediaToolResult(result: unknown): FetchedMediaPartData | null {
+  const envelope = parseToolResultObject(result)
+  if (!envelope) return null
+  const d = toolResultData(envelope)
+  if (d.probe === true) return null
+  const str = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim() : undefined
+  const num = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined
+  const assetId = str(d.assetId)
+  const url = str(d.url)
+  if (!assetId || !url) return null
+  const mediaKind = str(d.mediaKind) ?? str(d.kind)
+  if (!mediaKind || !FETCHED_MEDIA_KINDS.has(mediaKind)) return null
+  const durationSec = num(d.durationSec)
+  const charCount = num(d.charCount)
+  const chapterCount = num(d.chapterCount)
+  const nodeId = str(d.nodeId)
+  return {
+    assetId,
+    mediaKind: mediaKind as FetchedMediaPartData['mediaKind'],
+    title: str(d.title) ?? '网页内容',
+    url,
+    ...(str(d.platform) ? { platform: str(d.platform) } : {}),
+    ...(str(d.sourceUrl) ? { sourceUrl: str(d.sourceUrl) } : {}),
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(charCount !== undefined ? { charCount } : {}),
+    ...(chapterCount !== undefined ? { chapterCount } : {}),
+    ...(nodeId ? { nodeId } : {}),
+    status: 'done',
+  }
+}
+
+/** 抓取产物 part 按 assetId upsert：稳定 id 保证同资产不叠加、历史重放幂等。 */
+function upsertFetchedMediaPart(timeline: TurnTimeline, data: FetchedMediaPartData): void {
+  const id = `fetched-media:${data.assetId}`
+  if (timeline.parts.some((p) => p.kind === 'fetched_media' && p.id === id)) return
+  timeline.parts.push({ kind: 'fetched_media', id, ...data })
 }
 
 /** 把 node_status 的 vendor 状态映射到 artifact 状态机。 */
@@ -996,6 +1083,12 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
             (d.isError ? summary : undefined) || '角色卡生成失败',
           )
         }
+      }
+      // 方案 B（2027-01-01）：网页抓取产物卡，仅成功回执且 `probe !== true` 派生；
+      // 同一 assetId 稳定 id upsert 幂等，live 与历史重放同源。
+      if (FETCHED_CONTENT_TOOLS.has(name)) {
+        const fetched = d.isError ? null : parseFetchedMediaToolResult(d.result)
+        if (fetched) upsertFetchedMediaPart(timeline, fetched)
       }
       const resultSummary = summarizeToolResult(d.result)
       if (existing) {

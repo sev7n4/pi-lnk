@@ -41,6 +41,9 @@ export const TOOL_PRESENTATION: Record<string, ToolPresentation> = {
   // 感知 / 记忆 / 文档（B-N 批次）
   web_search: { icon: '🌐', verb: '联网搜索' },
   web_fetch: { icon: '🧾', verb: '抓取网页' },
+  // 2027-01-01：网页内容抓取 / 热度发现（规格 2027-01-01-web-content-fetch-trending §9）
+  fetch_web_content: { icon: '📥', verb: '抓取网页内容' },
+  web_trending: { icon: '🔥', verb: '查看热门内容' },
   read_document: { icon: '📄', verb: '读取文档' },
   save_memory: { icon: '🧷', verb: '记入记忆' },
   recall_memory: { icon: '🔎', verb: '回忆记忆' },

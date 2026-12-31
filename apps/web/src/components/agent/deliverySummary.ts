@@ -10,7 +10,23 @@ import { resolveTextNodeFormat, type TextNodeFormat } from '@lnkpi/shared'
 import type { TimelinePart } from '@/components/agent/turnTimeline'
 
 export interface DeliveryItem {
-  nodeId: string
+  /**
+   * 渲染 key 与去重身份（spec 2027-01-01-web-content-fetch-trending-design.md §5.2）：
+   * 画布产物 / 总览 = nodeId；无画布节点的抓取产物 = `asset:<assetId>`。
+   */
+  key: string
+  /** 画布节点 id；抓取产物未加入画布（或节点已删）时缺省。 */
+  nodeId?: string
+  /** 抓取产物（fetched_media part）来源字段：无 nodeId 时用于虚拟节点只读预览。 */
+  assetId?: string
+  mediaKind?: string
+  /** 平台托管 URL（缩略图/正文拉取同源）。 */
+  url?: string
+  platform?: string
+  sourceUrl?: string
+  durationSec?: number
+  charCount?: number
+  chapterCount?: number
   nodeType: string
   title: string
   /** D5/D10（spec 2026-11-05-canvas-digest-design）：画布总览 tile 标记（tap 时追加 digest_open 打点）。 */
@@ -38,24 +54,55 @@ export function turnDeliveryItems(
   canvasNodes?: readonly { id: string; data?: Record<string, unknown> | null }[] | null,
 ): DeliveryItem[] {
   const items: DeliveryItem[] = []
+  const artifactNodeIds = new Set<string>()
   for (const p of parts) {
     if (p.kind !== 'artifact' || p.status !== 'done') continue
-    items.push({ nodeId: p.nodeId, nodeType: p.nodeType, title: p.title })
+    items.push({ key: p.nodeId, nodeId: p.nodeId, nodeType: p.nodeType, title: p.title })
+    artifactNodeIds.add(p.nodeId)
+  }
+  // 方案 B（spec 2027-01-01-web-content-fetch-trending-design.md §5.2）：抓取产物
+  // （fetched_media part）纳入本轮清单——无画布节点也可交付。
+  // 同 nodeId 已存在 artifact ⇒ 跳过（artifact 优先，既有画布生成物口径零变化）。
+  const seenAssetIds = new Set<string>()
+  for (const p of parts) {
+    if (p.kind !== 'fetched_media' || p.status !== 'done' || !p.url || !p.assetId) continue
+    if (seenAssetIds.has(p.assetId)) continue
+    if (p.nodeId && artifactNodeIds.has(p.nodeId)) continue
+    seenAssetIds.add(p.assetId)
+    items.push({
+      key: p.nodeId ?? `asset:${p.assetId}`,
+      ...(p.nodeId ? { nodeId: p.nodeId } : {}),
+      assetId: p.assetId,
+      mediaKind: p.mediaKind,
+      url: p.url,
+      ...(p.platform ? { platform: p.platform } : {}),
+      ...(p.sourceUrl ? { sourceUrl: p.sourceUrl } : {}),
+      ...(p.durationSec !== undefined ? { durationSec: p.durationSec } : {}),
+      ...(p.charCount !== undefined ? { charCount: p.charCount } : {}),
+      ...(p.chapterCount !== undefined ? { chapterCount: p.chapterCount } : {}),
+      nodeType: p.mediaKind,
+      title: p.title,
+    })
   }
   if (!canvasNodes) return items
   const byId = new Map(canvasNodes.map((n) => [n.id, n]))
   const alive = new Set(byId.keys())
   // 纯派生：文本系节点按 data.format 补出格式标签，供 tile 图标/小字区分
   // 「点开是阅读器还是沙箱预览」。未知/缺省 ⇒ resolve 为 plain ⇒ 不写字段。
-  const filtered = items.map((it) => {
-    // format 只属于文本系产物：图片/音视频节点的 data.format 是文件容器格式
-    // （png/mp3/mp4 …），绝不能被当成 HTML 产物标签派生。
-    if (it.nodeType !== 'text') return it
-    const node = byId.get(it.nodeId)
-    const format = resolveTextNodeFormat(node?.data?.format)
-    return format === 'html' ? { ...it, format } : it
-  }).filter((it) => alive.has(it.nodeId))
-  return filtered
+  return items
+    .filter((it) =>
+      // 抓取产物资产仍在平台存储 ⇒ 节点删除不裁掉（降级虚拟节点只读预览，§5.2）；
+      // 画布 artifact 仍按画布现况裁剪（既有行为零变化）。
+      it.assetId !== undefined || (it.nodeId !== undefined && alive.has(it.nodeId)),
+    )
+    .map((it) => {
+      // format 只属于文本系产物：图片/音视频节点的 data.format 是文件容器格式
+      // （png/mp3/mp4 …），绝不能被当成 HTML 产物标签派生。
+      if (it.nodeType !== 'text' || !it.nodeId) return it
+      const node = byId.get(it.nodeId)
+      const format = resolveTextNodeFormat(node?.data?.format)
+      return format === 'html' ? { ...it, format } : it
+    })
 }
 
 /** 系统「画布总览」节点（当前画布态投影）的会话级入口；节点已删则 null（S4）。 */
@@ -64,7 +111,14 @@ export function canvasDigestEntry(
 ): DeliveryItem | null {
   const digestNode = canvasNodes?.find((n) => n.data?.digest === true)
   if (!digestNode) return null
-  return { nodeId: digestNode.id, nodeType: 'text', title: '画布总览', digest: true, format: 'html' }
+  return {
+    key: digestNode.id,
+    nodeId: digestNode.id,
+    nodeType: 'text',
+    title: '画布总览',
+    digest: true,
+    format: 'html',
+  }
 }
 
 /**

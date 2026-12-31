@@ -45,8 +45,8 @@ describe('turnDeliveryItems — D-a 派生纯函数', () => {
     ])
     const items = turnDeliveryItems(tl.parts)
     expect(items.map((i) => i.nodeId)).toEqual(['n2', 'n4'])
-    expect(items[0]).toEqual({ nodeId: 'n2', nodeType: 'image', title: '概念图 A' })
-    expect(items[1]).toEqual({ nodeId: 'n4', nodeType: 'text', title: '文案' })
+    expect(items[0]).toEqual({ key: 'n2', nodeId: 'n2', nodeType: 'image', title: '概念图 A' })
+    expect(items[1]).toEqual({ key: 'n4', nodeId: 'n4', nodeType: 'text', title: '文案' })
   })
 
   it('pending（尚未有 node_status 拍）不计入', () => {
@@ -145,7 +145,7 @@ describe('P1a（2026-11-07）总览与「本轮产物」清单解耦', () => {
 
   it('canvasDigestEntry：有 digest 节点则返回带 digest/format 的 tile；已删/未知态 ⇒ null（S4）', () => {
     expect(canvasDigestEntry([digestNode])).toEqual({
-      nodeId: 'd1', nodeType: 'text', title: '画布总览', digest: true, format: 'html',
+      key: 'd1', nodeId: 'd1', nodeType: 'text', title: '画布总览', digest: true, format: 'html',
     })
     expect(canvasDigestEntry([{ id: 'n1', data: {} }])).toBeNull()
     expect(canvasDigestEntry([])).toBeNull()
@@ -173,16 +173,16 @@ describe('turnDeliveryItems — 文本系 format 纯派生', () => {
       { id: 't1', data: { content: '<!DOCTYPE html><title>落地页</title>', format: 'html' } },
     ])
     expect(items).toEqual([
-      { nodeId: 't1', nodeType: 'text', title: '落地页', format: 'html' },
+      { key: 't1', nodeId: 't1', nodeType: 'text', title: '落地页', format: 'html' },
     ])
   })
 
   it('纯文本 / 非法 format ⇒ 不写字段（fail-soft 降级 plain，历史派生结果不变）', () => {
     const tl = feed([addNode('t1', 'text', '文案'), status('t1', 'done')])
     const plain = turnDeliveryItems(tl.parts, [{ id: 't1', data: { content: '一段文案' } }])
-    expect(plain).toEqual([{ nodeId: 't1', nodeType: 'text', title: '文案' }])
+    expect(plain).toEqual([{ key: 't1', nodeId: 't1', nodeType: 'text', title: '文案' }])
     const bogus = turnDeliveryItems(tl.parts, [{ id: 't1', data: { format: 'jsx' } }])
-    expect(bogus).toEqual([{ nodeId: 't1', nodeType: 'text', title: '文案' }])
+    expect(bogus).toEqual([{ key: 't1', nodeId: 't1', nodeType: 'text', title: '文案' }])
   })
 
   it('⛔ 不做内容嗅探：content 长得像 HTML 但未标 format ⇒ 仍按纯文本', () => {
@@ -196,7 +196,7 @@ describe('turnDeliveryItems — 文本系 format 纯派生', () => {
   it('⛔ 非文本节点即便 data.format 恰好是 html 也不写字段（容器格式不是产物格式）', () => {
     const tl = feed([addNode('i1', 'image', '配图'), status('i1', 'done', 'https://x/a.png')])
     const items = turnDeliveryItems(tl.parts, [{ id: 'i1', data: { format: 'html' } }])
-    expect(items[0]).toEqual({ nodeId: 'i1', nodeType: 'image', title: '配图' })
+    expect(items[0]).toEqual({ key: 'i1', nodeId: 'i1', nodeType: 'image', title: '配图' })
   })
 
   it('canvasNodes null（未知态）⇒ 不派生 format，保守显示', () => {

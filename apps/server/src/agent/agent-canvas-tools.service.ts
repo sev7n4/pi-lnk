@@ -100,6 +100,15 @@ import { assertLockApplied, CharacterCardLockService, type CharacterCardLockPatc
 // 授权自动生成（2026-11-22 规格 §3.2）：审批分级纯函数——判定权在服务端 SSOT。
 import { resolveAutoApproveTier, type AutoApproveReason } from './generation-approval'
 import { PLATFORM_CHANNEL_ID, ProviderService } from '../provider/provider.service'
+import { buildFetchedTextCanvasSummary, WebContentService } from '../media/web-content/web-content.service'
+import { WebTrendingService, type WebTrendingPlatform, type WebTrendingResult } from '../media/web-content/trending/web-trending.service'
+import {
+  errorPayload,
+  isErrorPayload,
+  type FetchWebContentResult,
+  type WebContentKindInput,
+  type WebContentQuality,
+} from '../media/web-content/web-content.types'
 // B2 S2-1e：模型能力判定/audioKind 派生切 DB 目录缓存（DB 是唯一真源）——
 // admin 后台新增的模型不在常量目录，旧实现会误判（如 music 模型判 voice、
 // 音色清单查不到而拒绝合法设置）。缓存初值 = 种子常量 ⇒ 存量行为逐字节不变。
@@ -1023,6 +1032,14 @@ export class AgentCanvasToolsService {
     @Optional()
     @Inject(CharacterCardLockService)
     private readonly characterCardLock?: CharacterCardLockService,
+    // 网页内容抓取 / 热度发现（规格 2027-01-01）：AgentModule 用 useFactory 装配。
+    // @Optional ⇒ 既有单测不传也零破坏；缺失时端点 fail-closed 返回 not_configured。
+    @Optional()
+    @Inject(WebContentService)
+    private readonly webContent?: WebContentService,
+    @Optional()
+    @Inject(WebTrendingService)
+    private readonly webTrendingService?: WebTrendingService,
   ) {}
 
   private lockDataPatchOf(patch: CharacterCardLockPatch | undefined): Record<string, unknown> {
@@ -4817,6 +4834,98 @@ export class AgentCanvasToolsService {
       }
     }
     return { nodeId, actions, url: finalUrl, persisted }
+  }
+
+  /**
+   * 网页内容抓取（`fetch_web_content` 端点，规格 §3.1 / §8.5）。
+   * - 错误码以 `{ errorCode, message, hint }` 返回（不抛裸异常，模型可据此自愈）；
+   * - `dry_run:true` 返回 `probe:true` 快照（不含 assetId/url ⇒ 前端不建产物卡），**不建节点**；
+   * - `addToCanvas:true` 且成功时落节点：媒体复用 `uploadMediaToCanvas`（URL 已是平台地址 ⇒
+   *   `parseUploadRefPath` 命中，零重复下载）；文本只落摘要文本节点（正文不进 canvasData，§6.3）。
+   * - 建节点失败 fail-open：抓取产物已落库，返回成功快照 + note 说明，不把已成功的抓取判成失败。
+   */
+  async fetchWebContent(input: {
+    sessionId: string
+    userId: string
+    url: string
+    kind?: WebContentKindInput
+    quality?: WebContentQuality
+    dryRun?: boolean
+    chapters?: number
+    episode?: number
+    title?: string
+    addToCanvas?: boolean
+  }): Promise<FetchWebContentResult> {
+    await this.loadOwnedSession(input.sessionId, input.userId)
+    if (!this.webContent) {
+      return errorPayload('not_configured', '网页内容抓取服务未装配（WebContentService 未注入）')
+    }
+    const result = await this.webContent.fetchWebContent({
+      userId: input.userId,
+      url: input.url,
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.quality ? { quality: input.quality } : {}),
+      ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
+      ...(input.chapters !== undefined ? { chapters: input.chapters } : {}),
+      ...(input.episode !== undefined ? { episode: input.episode } : {}),
+      ...(input.title ? { title: input.title } : {}),
+    })
+    if (isErrorPayload(result)) return result
+    if (result.probe !== false) return result
+    if (input.addToCanvas !== true) return result
+    try {
+      if (result.kind === 'text') {
+        const created = await this.upsertMediaNode({
+          sessionId: input.sessionId,
+          userId: input.userId,
+          targetType: 'text',
+          prompt: result.title,
+          title: result.title,
+          content: buildFetchedTextCanvasSummary(result),
+          format: 'markdown',
+        })
+        return { ...result, nodeId: created.nodeId }
+      }
+      const uploaded = await this.uploadMediaToCanvas({
+        sessionId: input.sessionId,
+        userId: input.userId,
+        url: result.url,
+        mediaType: result.kind,
+        title: result.title,
+      })
+      return { ...result, nodeId: uploaded.nodeId }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      this.logger.warn(`[fetch-web-content] 加入画布失败（保留产物）: ${reason}`)
+      const note = [result.note, `加入画布失败：${reason}`].filter(Boolean).join('；')
+      return { ...result, note }
+    }
+  }
+
+  /** 热度发现（`web_trending` 端点，规格 §3.2 / §7）：只返回平台原值与原序（shared 纯函数排序）。 */
+  async webTrending(input: {
+    userId: string
+    query?: string
+    window?: 'today' | 'week'
+    platform?: WebTrendingPlatform
+    limit?: number
+  }): Promise<WebTrendingResult> {
+    if (!this.webTrendingService) {
+      return {
+        window: input.window === 'today' ? 'today' : 'week',
+        items: [],
+        sourcesUsed: [],
+        degraded: [],
+        errorCode: 'not_configured',
+        message: '热度发现服务未装配（WebTrendingService 未注入）',
+      }
+    }
+    return this.webTrendingService.trending({
+      ...(input.query !== undefined ? { query: input.query } : {}),
+      ...(input.window !== undefined ? { window: input.window } : {}),
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    })
   }
 
   async exportMediaPackage(input: {

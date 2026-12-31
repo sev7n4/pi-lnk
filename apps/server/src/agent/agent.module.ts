@@ -50,6 +50,9 @@ import { CharacterCardsController } from './character-card/character-cards.contr
 import { VoiceProfilesController } from './voice-profiles.controller'
 import { CharacterCardService } from './character-card/character-card.service'
 import { CharacterCardLockService, defaultMaxImageRefsForModel } from './character-card/character-card-lock.service'
+import { WebContentService } from '../media/web-content/web-content.service'
+import { WebTrendingService } from '../media/web-content/trending/web-trending.service'
+import { PersistRemoteService } from '../assets/persist-remote.service'
 
 @Module({
   imports: [
@@ -75,6 +78,17 @@ import { CharacterCardLockService, defaultMaxImageRefsForModel } from './charact
     // D2：子代理一等任务单据 + 1min 租约扫描 handler（onModuleInit 注册到 AutomationScheduler）
     SubagentTaskService,
     AgentCanvasToolsService,
+    // 网页内容抓取 / 热度发现（规格 2027-01-01）：useFactory 绑定 PersistRemoteService（AssetsModule 导出）。
+    // AgentCanvasToolsService 侧 @Optional 注入；缺失时端点 fail-closed 返回 not_configured。
+    {
+      provide: WebContentService,
+      useFactory: (persist: PersistRemoteService) => new WebContentService({ persist }),
+      inject: [PersistRemoteService],
+    },
+    {
+      provide: WebTrendingService,
+      useFactory: () => new WebTrendingService(),
+    },
     // 角色卡领域服务（用户级资产库 + 不可变版本快照；P0 仅 CRUD，生成注入在 P1）
     {
       provide: CharacterCardService,

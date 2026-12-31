@@ -93,6 +93,10 @@ export const ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"validate_canvas_layout",
 	"web_search",
 	"web_fetch",
+	// 网页内容抓取 / 热度发现（规格 2027-01-01）：描述与 promptGuidelines 承担发现能力；
+	// 两者互相配合（trending → fetch），必须同时常驻（本文件铁律：常驻不得给延迟领域凑部分答案）。
+	"fetch_web_content",
+	"web_trending",
 	"recall_memory",
 	// 记忆写（2026-10-03 生产取证）：save_memory 是 prompt-registry 规则
 	// memory_scope.tail.md 直接约束行为的工具（「默认仅本画布，只有偏好/品牌/暗号才用

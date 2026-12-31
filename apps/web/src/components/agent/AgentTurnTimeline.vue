@@ -315,53 +315,94 @@ function onDeliveryShowMore(): void {
 /** D-c：viewer 打开经 CanvasPage provide（同 NodeRenderer 契约）；null 兜底=独立渲染场景降级定位。 */
 const deliveryViewer = inject(MOBILE_NODE_OPEN_VIEWER_KEY, null)
 
+type DeliveryViewerNode = {
+  id: string
+  type: 'image' | 'video' | 'audio' | 'text'
+  data?: Record<string, unknown>
+}
+
 /** 按 nodeId 从 canvasNodes 解析节点本体（data 与画布同源 ⇒ viewer 版本正确性同源）。 */
-function deliveryViewerNodeOf(
-  nodeId: string,
-): { id: string; type: 'image' | 'video' | 'audio' | 'text'; data?: Record<string, unknown> } | undefined {
+function deliveryCanvasNodeOf(nodeId: string): DeliveryViewerNode | undefined {
   const node = props.canvasNodes?.find((c) => c.id === nodeId)
   if (!node || !node.type || !isViewableNodeType(node.type)) return undefined
   return { id: node.id, type: node.type, data: node.data ?? undefined }
 }
 
-/** D-c 路由：viewer 解析+inject 命中 ⇒ 直开；否则（桌面/预览页/节点已删）定位兜底。
- *  D10（spec 2026-11-05-canvas-digest-design）：digest tile 命中 viewer ⇒ 追加 digest_open
- *  打点（总览价值准入判据；桌面降级 locate 不打——价值判据=viewer 消费）。 */
-function onDeliveryTileOpen(item: { nodeId: string; digest?: true }): void {
-  const node = deliveryViewerNodeOf(item.nodeId)
-  if (node && deliveryViewer) {
-    deliveryViewer(node)
-    observeDeliveryCard('viewer_open', { nodeId: item.nodeId })
-    if (item.digest) observeDeliveryCard('digest_open', { nodeId: item.nodeId })
-  } else {
-    onDeliveryLocate(item.nodeId)
+/**
+ * 方案 B（spec 2027-01-01-web-content-fetch-trending-design.md §5.3）：解析条目的可打开节点。
+ * - nodeId 命中在册画布节点 ⇒ 既有节点；
+ * - 否则（无 nodeId / 节点已删）且是抓取产物 ⇒ **虚拟节点** `asset:<assetId>`，
+ *   走同一个注入查看器（只读预览，无画布写路径）。
+ */
+function deliveryViewerNodeOf(item: DeliveryItem): DeliveryViewerNode | undefined {
+  const canvasNode = item.nodeId ? deliveryCanvasNodeOf(item.nodeId) : undefined
+  if (canvasNode) return canvasNode
+  if (item.assetId && item.mediaKind && item.url && isViewableNodeType(item.mediaKind)) {
+    return {
+      id: `asset:${item.assetId}`,
+      type: item.mediaKind,
+      data: { url: item.url, title: item.title },
+    }
+  }
+  return undefined
+}
+
+/** 新标签打开平台托管 URL（无 viewer / 无画布节点时的只读兜底；fail-soft）。 */
+function openDeliveryExternalUrl(url: string): void {
+  try {
+    window.open(url, '_blank', 'noopener')
+  } catch {
+    /* 预览环境/弹窗被拦截：忽略 */
   }
 }
 
-/** §6 打点：locate（tile 降级路径与定位角标共用）。 */
-function onDeliveryLocate(nodeId: string): void {
+/** D-c 路由：viewer 解析+inject 命中 ⇒ 直开；否则（桌面/预览页/节点已删）定位兜底。
+ *  D10（spec 2026-11-05-canvas-digest-design）：digest tile 命中 viewer ⇒ 追加 digest_open
+ *  打点（总览价值准入判据；桌面降级 locate 不打——价值判据=viewer 消费）。 */
+function onDeliveryTileOpen(item: DeliveryItem): void {
+  const node = deliveryViewerNodeOf(item)
+  if (node && deliveryViewer) {
+    deliveryViewer(node)
+    if (item.nodeId) observeDeliveryCard('viewer_open', { nodeId: item.nodeId })
+    if (item.digest && item.nodeId) observeDeliveryCard('digest_open', { nodeId: item.nodeId })
+    return
+  }
+  if (item.nodeId) {
+    onDeliveryLocate(item.nodeId)
+    return
+  }
+  // 无画布节点可定位且无 viewer ⇒ 新标签打开平台托管 URL（只读，不写画布）。
+  if (item.url) openDeliveryExternalUrl(item.url)
+}
+
+/** §6 打点：locate（tile 降级路径与定位角标共用）；无 nodeId 条目无画布可定位 ⇒ no-op。 */
+function onDeliveryLocate(nodeId?: string): void {
+  if (!nodeId) return
   onLocate(nodeId)
   observeDeliveryCard('locate', { nodeId })
 }
 
-/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；媒体 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）；未知类型 ⇒ 定位兜底。 */
+/** 长条卡「编辑」：文本 ⇒ 既有阅读器就地编辑态；媒体 ⇒ 既有节点编辑浮层（PC 选中 + 移动 sheet）；未知类型 ⇒ 定位兜底。
+ *  方案 B（§5.3）：无 nodeId 的抓取产物没有治理写目标 ⇒ fail-closed no-op（卡片同时隐藏按钮）。 */
 const deliveryEditor = inject(MOBILE_NODE_OPEN_EDITOR_KEY, null)
 function onDeliveryLongCardEdit(item: DeliveryItem): void {
-  const node = deliveryViewerNodeOf(item.nodeId)
+  const nodeId = item.nodeId
+  if (!nodeId) return
+  const node = deliveryCanvasNodeOf(nodeId)
   if (!node || !isViewableNodeType(item.nodeType)) {
-    onDeliveryLocate(item.nodeId)
+    onDeliveryLocate(nodeId)
     return
   }
   if (item.nodeType !== 'text') {
     if (deliveryEditor) deliveryEditor(node)
-    else onDeliveryLocate(item.nodeId)
+    else onDeliveryLocate(nodeId)
     return
   }
   if (deliveryViewer) {
     deliveryViewer({ ...node, initialEdit: true })
-    observeDeliveryCard('viewer_open', { nodeId: item.nodeId })
+    observeDeliveryCard('viewer_open', { nodeId })
   } else {
-    onDeliveryLocate(item.nodeId)
+    onDeliveryLocate(nodeId)
   }
 }
 
@@ -370,22 +411,29 @@ function onDeliveryLongCardEdit(item: DeliveryItem): void {
  * 复用画布节点右上同一条注入通路 CANVAS_NODE_ADD_AGENT_KEY（CanvasPage 侧
  * handleAddToAgentRefs([nodeId]) → nodeToSidebarAttachment → addNodesToRefs），
  * 共享去重 / 容量上限 / 移动端 toast 反馈，零新增通路。
+ * 方案 B（§5.3）：无 nodeId 的抓取产物没有画布节点 ⇒ fail-closed no-op。
  */
 const addToAgentRef = inject(CANVAS_NODE_ADD_AGENT_KEY, null)
 function onDeliveryLongCardAdd(item: DeliveryItem): void {
+  const nodeId = item.nodeId
+  if (!nodeId) return
   if (!isViewableNodeType(item.nodeType) || !addToAgentRef) {
-    onDeliveryLocate(item.nodeId)
+    onDeliveryLocate(nodeId)
     return
   }
-  addToAgentRef(item.nodeId)
+  addToAgentRef(nodeId)
 }
 
-/** 长条卡缩略图地址：复用 artifactUrl（part.url 优先、resolveNodeUrl 兜底）。 */
-function deliveryThumbOf(nodeId: string): string | undefined {
-  const part = (props.parts ?? []).find(
-    (p): p is Extract<TimelinePart, { kind: 'artifact' }> => p.kind === 'artifact' && p.nodeId === nodeId,
-  )
-  return part ? artifactUrl(part) : undefined
+/** 长条卡缩略图地址：复用 artifactUrl（part.url 优先、resolveNodeUrl 兜底）；
+ *  抓取产物无 artifact part ⇒ 取 item.url（平台托管 URL）。 */
+function deliveryThumbOf(item: DeliveryItem): string | undefined {
+  if (item.nodeId) {
+    const part = (props.parts ?? []).find(
+      (p): p is Extract<TimelinePart, { kind: 'artifact' }> => p.kind === 'artifact' && p.nodeId === item.nodeId,
+    )
+    if (part) return artifactUrl(part)
+  }
+  return typeof item.url === 'string' && item.url.trim() ? item.url.trim() : undefined
 }
 
 /**
@@ -1108,10 +1156,10 @@ const rootClass = computed(() =>
         <!-- 所有产物（含未知类型）：复刻截图的圆角长条卡（左缩略图/类型图标 + 标题，右中定位，hover/长按出编辑与「加入 Agent 引用」） -->
         <AgentDeliveryLongCard
           v-for="item in deliveryVisibleItems"
-          :key="item.nodeId"
+          :key="item.key"
           :item="item"
-          :node="deliveryViewerNodeOf(item.nodeId) ?? null"
-          :thumb-url="deliveryThumbOf(item.nodeId)"
+          :node="deliveryViewerNodeOf(item) ?? null"
+          :thumb-url="deliveryThumbOf(item)"
           @open="onDeliveryTileOpen(item)"
           @locate="onDeliveryLocate(item.nodeId)"
           @edit="onDeliveryLongCardEdit(item)"
