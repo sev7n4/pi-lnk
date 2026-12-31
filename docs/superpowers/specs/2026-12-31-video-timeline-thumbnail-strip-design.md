@@ -259,3 +259,55 @@ flowchart TD
 ```bash
 pnpm verify-spec-figures --file docs/superpowers/specs/2026-12-31-video-timeline-thumbnail-strip-design.md
 ```
+
+## 14. 生产取证（2026-12-31，上线后）
+
+### 14.1 交付与部署事实
+
+| 项 | 值 |
+|---|---|
+| 合并 | PR #1211 squash → `79b2cbc69` |
+| 部署 run | `52952149239` success（`lnkpi-api` / `lnkpi-vt-worker` 均重建 healthy，`/api/health` ok） |
+| 能力位 | 生产 `.env` 注入 `VIDEO_THUMBNAIL_STRIP_ENABLED=true` 后 `docker compose up -d --force-recreate api`（⛔ 不加 `--remove-orphans`；`env_file` 只在容器创建时读，`restart` 不重读） |
+| 能力位下发 | `GET /api/agent/capabilities/list` → `videoThumbnailStripEnabled = true` |
+| 前端产物 | 生产 web bundle 含 `data-tl-clip-thumb` / `videoThumbnailStripEnabled` / `video-timeline/thumbnails`（chunk `CanvasNodeText.vue_vue_type_script_setup_true_lang-CRnqQNvs.js`，被 `CanvasPage` / `WorkflowPage` 引用） |
+
+### 14.2 API 层探测（12/12 PASS）
+
+fixture：`POST /api/sessions` 建隔离会话 → `PATCH /api/sessions/:id/canvas` 写 video 节点（`/api/uploads/<sub>/probe-golden.mp4`）→ `POST /api/agent/internal/video-timeline/create`（内部通道，`timeline` 属服务端专属 node.data 键）建时间线。
+
+| # | 判据 | 实测 |
+|---|---|---|
+| A1 | 能力位下发 | `true` |
+| A2 | 建隔离 session | 2xx |
+| A3 | 画布写 video 节点 | 200 |
+| A4 | 首次生成雪碧图 | 201（`tileCount=4, tileWidthPx=160, tileHeightPx=120, fromSec=0, toSec=3`） |
+| A5 | `tileCount` / `tileWidthPx` 正确 | 4 / 160 |
+| A6 | 产物可下载且为 JPEG | 200，13185 B，JPEG 魔数通过 |
+| A7 | 雪碧图宽 == `count × 160` | 640 |
+| A8 | 二次请求返回同一 URL | 相同 |
+| A9 | 缓存命中显著更快 | 17 ms（首次 ~1.5 s 量级） |
+| A10 | 逐帧微调（`0.02/2.98`）落回同一缓存 | 相同 URL |
+| A11 | 非法区间（`in == out`） | 400 |
+| A12 | 未带鉴权 | 401 |
+
+### 14.3 用户视角探测（CDP 真实浏览器，9/9 PASS）
+
+入口：`scripts/prod-thumbnail-strip-ui-probe.mjs`（复用 `prod-cdp-smoke.mjs` 的 `Cdp/mintJwt/dedupeTabs` 与 `lib/chrome-lifecycle.mjs`）。
+流程：`mintJwt` → 隔离会话 fixture（同上）→ headless Chrome 打开 `/workflow/<sessionId>`（token 走 `Page.addScriptToEvaluateOnNewDocument` 注入）→ 等前端按能力位**自己**发请求并渲染缩略图层。
+
+> 判据纪律：不能只断言「缩略图元素存在」。探针同时断言（a）背景图命中雪碧图 URL 契约、（b）图层铺满片段且 `pointer-events:none`、（c）标题仍在且 `z-index` 高于图层、（d）网络事件里是**浏览器**发出的 `POST /api/video-timeline/thumbnails` 且 2xx、（e）页面内 `new Image()` 真的 decode 出像素、（f）服务端直取产物为合法 JPEG 且宽度与页面解码一致。缺任一条都可能被「整块替换 / 样式有 url 但图 404 / 探针自己调 API 造图」骗过。
+
+| # | 判据 | 实测 |
+|---|---|---|
+| U0 | 登录态注入成功 | `token=true, login=false` |
+| U1 | 时间线片段渲染且可见 | `126×55`，`clips=1` |
+| U2 | 缩略图层出现（`[data-tl-clip-thumb]`） | `thumbCount=1` |
+| U3 | 背景图命中雪碧图 URL 契约 | `…/api/uploads/<sub>/thumbnails/c5e82315dbe072e52e6aa6181da153d8.jpg` |
+| U4 | 图层铺满片段且不拦截交互 | `125×55` vs 片段 `126×55`，`pointer-events: none` |
+| U5 | 色块与标题仍保留（叠层非替换） | 标题 `1 · 00:05`，宽 108，`z-index: 1` |
+| U6 | 浏览器真实发出缩略图请求且 2xx | `201 POST /api/video-timeline/thumbnails` |
+| U7 | 页面内真实解码成功且宽度为 160 整数倍 | `320×120`（2 联） |
+| U8 | 产物可下载为合法 JPEG 且宽度=联数×160 | 200，7457 B，SOF `320×120`，与页面解码一致 |
+
+截图存于 `/tmp/lnkpi-thumbnail-strip-ui/`（`01-clip-before-thumb.png` / `02-clip-with-thumb.png` / `03-final.png`）。探针默认视口 `2600×1300`（可用 `LNKPI_VIEWPORT_WIDTH/HEIGHT` 覆盖）：时间线卡挂在画布节点右侧、默认约 840px 宽，1440/1920 视口下会被右缘裁掉一半，截图看不全。
