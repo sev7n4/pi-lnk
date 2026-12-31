@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
 	CHAIN_STAGE_IDS,
+	STORYBOARD_SCRIPT_VERSION,
 	decideChainStep,
 	deliveryPlanDigest,
+	serializeStoryboardScriptToTable,
 	validateChainPlan,
 	validateDeliveryPlan,
 	type ChainPlan,
 	type ChainStageId,
+	type StoryboardScript,
 } from '@lnkpi/shared'
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { CreationChainService } from './creation-chain.service'
@@ -127,7 +130,13 @@ function makePrisma(s: FakeState) {
 
 function injectS5(
 	svc: CreationChainService,
-	overrides: Partial<{ table: string; content: string; assetNodeIds: string[]; nodeBindings: Record<string, string> }> = {},
+	overrides: Partial<{
+		table: string
+		content: string
+		assetNodeIds: string[]
+		nodeBindings: Record<string, string>
+		script: StoryboardScript
+	}> = {},
 ) {
 	const table = overrides.table ?? TABLE
 	svc.setStageDirective('chain-1', 'S5', {
@@ -138,6 +147,7 @@ function injectS5(
 			modelKey: 'seedance-2.0',
 			assetNodeIds: overrides.assetNodeIds ?? ['asset-v01', 'asset-s03'],
 			nodeBindings: overrides.nodeBindings ?? { V01: 'asset-v01', S03: 'asset-s03' },
+			...(overrides.script ? { script: overrides.script } : {}),
 		},
 	})
 }
@@ -350,5 +360,115 @@ describe('CreationChainService P1 (S5 机检 + S6 确定性编译)', () => {
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'autoRerun', stageId: 'S5' })
 		expect(runSpy).not.toHaveBeenCalled()
 		expect(s.stages.find((x) => x.stageId === 'S5')!.autoRerunCount).toBe(1)
+	})
+})
+
+describe('CreationChainService S5 机检 · 结构化分镜脚本（AC-5）', () => {
+	function scriptFixture(): StoryboardScript {
+		const beat = (startSec: number, endSec: number, action: string) => ({
+			startSec,
+			endSec,
+			action,
+			lighting: '冷蓝荧光',
+			camera: '固定机位中景',
+			dialogue: [],
+			sound: [],
+		})
+		return {
+			version: STORYBOARD_SCRIPT_VERSION,
+			episode: 1,
+			durationSec: 12,
+			aspectRatio: '16:9',
+			units: [
+				{ unitId: '01', durationSec: 7, beats: [beat(0, 3, '车厢全景推近'), beat(3, 7, '手机滑落')] },
+				{ unitId: '02', durationSec: 5, beats: [beat(0, 5, '苏晚抬头')] },
+			],
+		}
+	}
+
+	function withScriptAssets(s: FakeState) {
+		s.canvas.nodes.push(
+			{ id: 'asset-v01', type: 'image', position: { x: 0, y: 0 }, data: { role: '基准卡' } },
+			{ id: 'asset-v02', type: 'image', position: { x: 0, y: 0 }, data: { role: '基准卡' } },
+		)
+	}
+
+	it('script 合法且与 table/content 逐字一致 ⇒ 通过机检并 dispatch', async () => {
+		const script = scriptFixture()
+		const table = serializeStoryboardScriptToTable(script)
+		const s = makeState('S5')
+		withScriptAssets(s)
+		const svc = new CreationChainService(makePrisma(s) as never)
+		injectS5(svc, {
+			script,
+			table,
+			content: table,
+			assetNodeIds: ['asset-v01', 'asset-v02'],
+			nodeBindings: { V01: 'asset-v01', V02: 'asset-v02' },
+		})
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
+	})
+
+	it('script 违反规则（时间线缺口）⇒ repair「storyboard_script_invalid」且零画布写入', async () => {
+		const script = scriptFixture()
+		script.units[0]!.beats[1]!.startSec = 4
+		const table = serializeStoryboardScriptToTable(scriptFixture())
+		const s = makeState('S5')
+		withScriptAssets(s)
+		const svc = new CreationChainService(makePrisma(s) as never)
+		injectS5(svc, {
+			script,
+			table,
+			content: table,
+			assetNodeIds: ['asset-v01', 'asset-v02'],
+			nodeBindings: { V01: 'asset-v01', V02: 'asset-v02' },
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_script_invalid' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('script 与 table 漂移（改 script 不改 table）⇒ repair「storyboard_form_table_drift」', async () => {
+		const script = scriptFixture()
+		const table = serializeStoryboardScriptToTable(script)
+		script.units[0]!.beats[0]!.action = '改过的动作描述'
+		const s = makeState('S5')
+		withScriptAssets(s)
+		const svc = new CreationChainService(makePrisma(s) as never)
+		injectS5(svc, {
+			script,
+			table,
+			content: table,
+			assetNodeIds: ['asset-v01', 'asset-v02'],
+			nodeBindings: { V01: 'asset-v01', V02: 'asset-v02' },
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_form_table_drift' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('script 与 table 一致但 content 被改 ⇒ repair「storyboard_form_table_drift」', async () => {
+		const script = scriptFixture()
+		const table = serializeStoryboardScriptToTable(script)
+		const s = makeState('S5')
+		withScriptAssets(s)
+		const svc = new CreationChainService(makePrisma(s) as never)
+		injectS5(svc, {
+			script,
+			table,
+			content: `${table}\n\n手改补注`,
+			assetNodeIds: ['asset-v01', 'asset-v02'],
+			nodeBindings: { V01: 'asset-v01', V02: 'asset-v02' },
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_form_table_drift' })
+	})
+
+	it('只有 table 无 script ⇒ 旧路径行为不变（dispatch）', async () => {
+		const s = makeState('S5')
+		withAssets(s)
+		const svc = new CreationChainService(makePrisma(s) as never)
+		injectS5(svc)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
 	})
 })
