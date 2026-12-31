@@ -16,6 +16,11 @@ import { downloadMediaFile, isUpstreamMediaUrl, mediaDownloadName, UPSTREAM_MEDI
 import { saveAssetToLibrary } from '@/composables/useAssetLibrary'
 import { nodePlaceholderText } from '@/utils/incompleteNode'
 import { resolveNodeDisplayLabel } from '@/components/canvas/neoNodeMeta'
+import {
+  parseSeedAudioTransformReceipt,
+  seedAudioTrackBadge,
+  seedAudioTransformSummary,
+} from '@/constants/seedAudio'
 
 const props = defineProps<{
   id: string
@@ -34,6 +39,16 @@ const props = defineProps<{
     generationRecordId?: string
     materialId?: string
     mediaInfo?: NodeMediaInfoSummary
+    /** Seed-Audio 变换回执（仅锚点节点）：worker 写入，节点卡摘要 + 检查器读它 */
+    seedAudioTransform?: unknown
+    /** 变换发起时写入锚点：`{ taskType, sourceNodeId, targetLanguage? }` */
+    audioTransform?: { taskType?: string; sourceNodeId?: string; targetLanguage?: string }
+    /** 派生音轨节点角标字段（worker 写） */
+    trackIndex?: number
+    trackType?: string
+    transformRecordId?: string
+    transformSourceNodeId?: string
+    transformAnchorNodeId?: string
   }
 }>()
 
@@ -58,9 +73,26 @@ const taskKind = computed(() =>
       ? ('material' as const)
       : undefined,
 )
-const { openInspector } = useMediaInspector()
+const { openInspector, locateCanvasNodes } = useMediaInspector()
 const displayUrl = computed(() => resolveMediaUrl(String(props.data.url ?? '')))
 const showInspectorBtn = computed(() => Boolean(props.data.generationRecordId))
+/** Seed-Audio 变换回执（锚点节点）；无回执 ⇒ 节点卡零 Seed 变换元素。 */
+const seedReceipt = computed(() =>
+  parseSeedAudioTransformReceipt(props.data.seedAudioTransform),
+)
+const seedReceiptSummary = computed(() =>
+  seedAudioTransformSummary(props.data as Record<string, unknown>),
+)
+const seedDerivedNodeIds = computed(() =>
+  (seedReceipt.value?.derivedNodeIds ?? []).filter((id) => typeof id === 'string' && id),
+)
+/** 派生音轨节点角标「轨 1 · 人声」。 */
+const trackBadge = computed(() => seedAudioTrackBadge(props.data as Record<string, unknown>))
+
+function locateSeedDerived() {
+  if (!seedDerivedNodeIds.value.length) return
+  void locateCanvasNodes(seedDerivedNodeIds.value)
+}
 const isCompleted = computed(() => props.data.status === NODE_GENERATION_STATUS.completed)
 /** ADR-0011：待确认态（dock 已门控）⇒ 节点本体改渲染提示词摘要，不给上传入口 */
 const isPendingConfirm = computed(() => props.data.status === NODE_PENDING_CONFIRM_STATUS)
@@ -120,12 +152,20 @@ function openMediaInspector(e?: Event) {
   e?.preventDefault()
   const recordId = props.data.generationRecordId
   if (!recordId) return
+  const assetMeta: Record<string, unknown> = {}
+  if (props.data.seedAudioTransform !== undefined) {
+    assetMeta.seedAudioTransform = props.data.seedAudioTransform
+  }
+  if (props.data.audioTransform !== undefined) {
+    assetMeta.audioTransform = props.data.audioTransform
+  }
   void openInspector({
     generationRecordId: recordId,
     nodeId: props.id,
     nodeLabel: nodeDisplayLabel.value,
     url: props.data.url,
     kind: 'audio',
+    ...(Object.keys(assetMeta).length ? { assetMeta } : {}),
   })
 }
 </script>
@@ -261,6 +301,27 @@ function openMediaInspector(e?: Event) {
           </div>
         </div>
       </div>
+      <div v-if="trackBadge" class="neo-audio-track-badge" data-testid="seed-audio-track-badge">
+        {{ trackBadge }}
+      </div>
+      <div
+        v-if="seedReceiptSummary"
+        class="neo-audio-seed-receipt"
+        data-testid="seed-audio-receipt"
+      >
+        <span class="neo-audio-seed-receipt__text">{{ seedReceiptSummary }}</span>
+        <button
+          v-if="seedDerivedNodeIds.length"
+          type="button"
+          class="neo-audio-seed-receipt__locate nodrag"
+          data-testid="seed-audio-locate-derived"
+          @pointerdown.stop
+          @mousedown.stop
+          @click.stop="locateSeedDerived"
+        >
+          定位派生
+        </button>
+      </div>
       <!-- prompt 文本卡（2026-10-12 删）：音频是唯一有媒体后仍显示 prompt 的节点，
            与图片/视频不对齐且挤占卡片；prompt 统一在详情抽屉查看 -->
       <input
@@ -286,3 +347,45 @@ function openMediaInspector(e?: Event) {
     </div>
   </NeoBaseNode>
 </template>
+
+<style scoped>
+.neo-audio-track-badge {
+  padding: 2px 8px 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--neo-text-secondary);
+}
+
+.neo-audio-seed-receipt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  font-size: 10px;
+  color: var(--neo-text-secondary);
+}
+
+.neo-audio-seed-receipt__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-audio-seed-receipt__locate {
+  flex-shrink: 0;
+  border: 1px solid var(--neo-border);
+  border-radius: var(--lnk-radius-sm);
+  padding: 2px 6px;
+  font-size: 10px;
+  background: transparent;
+  color: var(--neo-text-secondary);
+  cursor: pointer;
+}
+
+.neo-audio-seed-receipt__locate:hover {
+  background: var(--neo-hover-bg);
+  color: var(--neo-text-primary);
+}
+</style>

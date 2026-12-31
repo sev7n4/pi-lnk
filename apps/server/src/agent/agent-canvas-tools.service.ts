@@ -66,6 +66,7 @@ import {
 	wouldCreateCycle,
 	compareWriteIntent,
 	type WriteVerifiedEvidence,
+	seedAudioDubbingLanguageLabel,
 } from '@lnkpi/shared'
 // D-1：node:crypto 版失效传播纯函数走 subpath（web-safe barrel 不含它）
 import { changedNodeIdsFromOps, computeNodeContentHash as sharedComputeNodeContentHash, propagateStale } from '@lnkpi/shared/canvas/lineage.server'
@@ -93,6 +94,7 @@ import { ScriptFreezeProjectionService } from './script-freeze-projection.servic
 import { PinVersionProjectionService } from './pin-version-projection.service'
 import { loadReadMediaImage } from './read-media'
 import { loadReadAudio } from './read-audio'
+import { buildAudioTransformLaunch } from './audio-transform.launch'
 import { registerVoiceProfile } from './voice-profile-registry'
 import { assertLockApplied, CharacterCardLockService, type CharacterCardLockPatch } from './character-card/character-card-lock.service.js'
 // 授权自动生成（2026-11-22 规格 §3.2）：审批分级纯函数——判定权在服务端 SSOT。
@@ -3457,13 +3459,33 @@ export class AgentCanvasToolsService {
             (typeof node.data?.audioTaskType === 'string' && node.data.audioTaskType
               ? node.data.audioTaskType
               : undefined),
-          include: input.include,
-          watermark: input.watermark,
-          outputFormat: input.outputFormat,
-          sampleRate: input.sampleRate,
-          speechRate: input.speechRate,
-          loudnessRate: input.loudnessRate,
-          pitchRate: input.pitchRate,
+          include:
+            input.include ??
+            (Array.isArray(node.data?.audioInclude)
+              ? (node.data.audioInclude as string[])
+              : undefined),
+          watermark:
+            input.watermark ??
+            (typeof node.data?.audioWatermark === 'boolean' ? node.data.audioWatermark : undefined),
+          outputFormat:
+            input.outputFormat ??
+            (typeof node.data?.audioOutputFormat === 'string' && node.data.audioOutputFormat
+              ? node.data.audioOutputFormat
+              : undefined),
+          sampleRate:
+            input.sampleRate ??
+            (typeof node.data?.audioSampleRate === 'number' ? node.data.audioSampleRate : undefined),
+          speechRate:
+            input.speechRate ??
+            (typeof node.data?.audioSpeechRate === 'number' ? node.data.audioSpeechRate : undefined),
+          loudnessRate:
+            input.loudnessRate ??
+            (typeof node.data?.audioLoudnessRate === 'number'
+              ? node.data.audioLoudnessRate
+              : undefined),
+          pitchRate:
+            input.pitchRate ??
+            (typeof node.data?.audioPitchRate === 'number' ? node.data.audioPitchRate : undefined),
         },
         refs,
         undefined,
@@ -3618,40 +3640,23 @@ export class AgentCanvasToolsService {
     if (taskType === 'dubbing_video' && String(source.type) !== 'video') {
       throw new BadRequestException('视频翻配的源节点必须是 video 节点')
     }
-    const prompt =
-      taskType === 'separate_audio'
-        ? (input.prompt ?? (typeof anchor.data?.prompt === 'string' ? anchor.data.prompt : '')).trim()
-        : undefined
-    if (taskType === 'separate_audio' && !prompt) {
-      throw new BadRequestException('音频分轨必须提供拆分策略 prompt')
-    }
-    const targetLanguage =
-      taskType === 'dubbing_video' ? (input.targetLanguage ?? '').trim() : undefined
-    if (taskType === 'dubbing_video' && !targetLanguage) {
-      throw new BadRequestException('视频翻配必须提供 target_language')
-    }
+    // 与用户态入口共用同一份校验/派生口径（audio-transform.launch.ts 纯函数）
+    const plan = buildAudioTransformLaunch({
+      taskType,
+      prompt: input.prompt,
+      anchorPrompt: typeof anchor.data?.prompt === 'string' ? anchor.data.prompt : undefined,
+      targetLanguage: input.targetLanguage,
+      glossary: input.glossary,
+      customSubtitleUrl: input.customSubtitleUrl,
+      dialogueEnhancement: input.dialogueEnhancement,
+      loudnessMode: input.loudnessMode,
+      includeVideo: input.includeVideo,
+      outputFormat: input.outputFormat,
+      sampleRate: input.sampleRate,
+    })
     const audioModel =
       typeof anchor.data?.audioModel === 'string' && anchor.data.audioModel.trim()
         ? anchor.data.audioModel.trim()
-        : undefined
-    const includeVideo = input.includeVideo !== false
-    const include =
-      taskType === 'dubbing_video'
-        ? ['subtitles.srt', 'subtitles_source.srt', ...(includeVideo ? ['video_url'] : [])]
-        : undefined
-    const dubbingConfig: SeedAudioDubbingConfig | undefined =
-      taskType === 'dubbing_video'
-        ? {
-            targetLanguage: targetLanguage!,
-            ...(input.customSubtitleUrl ? { customSubtitleUrl: input.customSubtitleUrl } : {}),
-            ...(input.glossary?.length ? { glossaries: input.glossary } : {}),
-            ...(input.dialogueEnhancement
-              ? { dialogueEnhancement: input.dialogueEnhancement as SeedAudioDubbingConfig['dialogueEnhancement'] }
-              : {}),
-            ...(input.loudnessMode
-              ? { loudnessMode: input.loudnessMode as SeedAudioDubbingConfig['loudnessMode'] }
-              : {}),
-          }
         : undefined
     await this.persist(input.sessionId, [
       {
@@ -3663,13 +3668,15 @@ export class AgentCanvasToolsService {
             generationStartedAt: new Date().toISOString(),
             errorMessage: null,
             audioTransform: {
-              taskType,
+              taskType: plan.taskType,
               sourceNodeId: input.sourceNodeId,
-              ...(targetLanguage ? { targetLanguage } : {}),
+              ...(plan.targetLanguage ? { targetLanguage: plan.targetLanguage } : {}),
             },
           },
         },
       },
+      // 源 → 锚点连线（与用户态入口同图结构；缺 id 按 e-source-target 幂等）
+      { type: 'add_edge', payload: { source: input.sourceNodeId, target: anchor.id } },
     ])
     const workerInput = {
       sessionId: input.sessionId,
@@ -3678,13 +3685,14 @@ export class AgentCanvasToolsService {
       sourceNodeId: input.sourceNodeId,
       sourceUrl,
       sourceTitle: typeof source.data?.title === 'string' ? source.data.title : input.sourceNodeId,
-      taskType: taskType as 'separate_audio' | 'dubbing_video',
+      taskType: plan.taskType,
       ...(audioModel ? { model: audioModel } : {}),
-      ...(prompt ? { prompt } : {}),
-      ...(dubbingConfig ? { dubbingConfig } : {}),
-      ...(include ? { include } : {}),
-      ...(input.outputFormat ? { outputFormat: input.outputFormat } : {}),
-      ...(input.sampleRate !== undefined ? { sampleRate: input.sampleRate } : {}),
+      ...(plan.prompt ? { prompt: plan.prompt } : {}),
+      ...(plan.dubbingConfig ? { dubbingConfig: plan.dubbingConfig } : {}),
+      ...(plan.include ? { include: plan.include } : {}),
+      includeVideo: plan.includeVideo,
+      ...(plan.outputFormat ? { outputFormat: plan.outputFormat } : {}),
+      ...(plan.sampleRate !== undefined ? { sampleRate: plan.sampleRate } : {}),
     }
     void this.runAudioTransform(workerInput).catch((err) => {
       console.error(
@@ -3693,6 +3701,121 @@ export class AgentCanvasToolsService {
       )
     })
     return { status: 'generating', async: true }
+  }
+
+  /**
+   * Seed-Audio 1.5 资产变换**用户态**入口（dock 点击即执行；不经 propose / pending_confirm）。
+   *
+   * 与 agent 路径 `startAudioTransform` 的差异：
+   * - 不要求 `pending_confirm` 锚点：人类点击即确认，服务端在此新建任务锚点 audio 节点；
+   * - 自动建边 源 → 锚点；worker 完成后继续建边 锚点 → 各派生节点（音轨 / 翻配成片 video）；
+   * - 返回 `{ anchorNodeId, status: 'generating' }`（上游最长 10 分钟级，终态由 worker 写回）。
+   *
+   * 校验口径与 `startAudioTransform` 同源（`buildAudioTransformLaunch` 纯函数），不各写一份。
+   */
+  async startUserAudioTransform(input: {
+    sessionId: string
+    userId: string
+    sourceNodeId: string
+    taskType: string
+    model?: string
+    prompt?: string
+    targetLanguage?: string
+    glossary?: Array<{ source: string; target?: string }>
+    customSubtitleUrl?: string
+    dialogueEnhancement?: string
+    loudnessMode?: string
+    includeVideo?: boolean
+    outputFormat?: string
+    sampleRate?: number
+  }): Promise<{ anchorNodeId: string; status: 'generating' }> {
+    const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
+    const source = canvas.nodes.find((n) => n.id === input.sourceNodeId)
+    if (!source) throw new NotFoundException('源资产节点不存在')
+    const sourceUrl = typeof source.data?.url === 'string' ? source.data.url.trim() : ''
+    if (!sourceUrl) {
+      throw new BadRequestException('源资产节点没有可用 URL（请先生成或选用已有素材节点）')
+    }
+    if (input.taskType === 'separate_audio' && String(source.type) !== 'audio') {
+      throw new BadRequestException('音频分轨的源节点必须是 audio 节点')
+    }
+    if (input.taskType === 'dubbing_video' && String(source.type) !== 'video') {
+      throw new BadRequestException('视频翻配的源节点必须是 video 节点')
+    }
+    const plan = buildAudioTransformLaunch({
+      taskType: input.taskType,
+      prompt: input.prompt,
+      targetLanguage: input.targetLanguage,
+      glossary: input.glossary,
+      customSubtitleUrl: input.customSubtitleUrl,
+      dialogueEnhancement: input.dialogueEnhancement,
+      loudnessMode: input.loudnessMode,
+      includeVideo: input.includeVideo,
+      outputFormat: input.outputFormat,
+      sampleRate: input.sampleRate,
+    })
+    const sourcePos =
+      source.position && typeof source.position === 'object'
+        ? { x: Number(source.position.x) || 80, y: Number(source.position.y) || 80 }
+        : { x: 80, y: 80 }
+    const sourceTitle =
+      (typeof source.data?.title === 'string' && source.data.title.trim()) ||
+      (typeof source.data?.label === 'string' && source.data.label.trim()) ||
+      input.sourceNodeId
+    const title =
+      plan.taskType === 'separate_audio'
+        ? `音频分轨 · ${sourceTitle}`
+        : `视频翻配 · ${sourceTitle} → ${seedAudioDubbingLanguageLabel(plan.targetLanguage ?? '')}`
+    const audioModel = (input.model ?? '').trim() || 'doubao-seed-audio-1-5'
+    const anchorNodeId = nextNodeId('audio')
+    await this.persist(input.sessionId, [
+      {
+        type: 'add_node',
+        payload: {
+          id: anchorNodeId,
+          nodeType: 'audio' as NodeType,
+          position: { x: sourcePos.x + 360, y: sourcePos.y },
+          data: {
+            title: title.slice(0, 64),
+            status: 'generating',
+            audioKind: 'design',
+            audioModel,
+            audioTaskType: plan.taskType,
+            audioTransform: {
+              taskType: plan.taskType,
+              sourceNodeId: input.sourceNodeId,
+              ...(plan.targetLanguage ? { targetLanguage: plan.targetLanguage } : {}),
+            },
+            ...(plan.prompt ? { prompt: plan.prompt } : {}),
+            generationStartedAt: new Date().toISOString(),
+          },
+        },
+      },
+      { type: 'add_edge', payload: { source: input.sourceNodeId, target: anchorNodeId } },
+    ])
+    const workerInput = {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      anchorNodeId,
+      sourceNodeId: input.sourceNodeId,
+      sourceUrl,
+      sourceTitle,
+      taskType: plan.taskType,
+      model: audioModel,
+      ...(plan.prompt ? { prompt: plan.prompt } : {}),
+      ...(plan.dubbingConfig ? { dubbingConfig: plan.dubbingConfig } : {}),
+      ...(plan.include ? { include: plan.include } : {}),
+      includeVideo: plan.includeVideo,
+      ...(plan.outputFormat ? { outputFormat: plan.outputFormat } : {}),
+      ...(plan.sampleRate !== undefined ? { sampleRate: plan.sampleRate } : {}),
+    }
+    void this.runAudioTransform(workerInput).catch((err) => {
+      console.error(
+        `[start-audio-transform][detached][user] 管线异常 sessionId=${input.sessionId} nodeId=${anchorNodeId}:`,
+        err instanceof Error ? err.stack ?? err.message : err,
+      )
+    })
+    return { anchorNodeId, status: 'generating' }
   }
 
   /**
@@ -3712,6 +3835,8 @@ export class AgentCanvasToolsService {
     prompt?: string
     dubbingConfig?: SeedAudioDubbingConfig
     include?: string[]
+    /** 翻配是否派生 成片 video 节点；缺省 true（与 include 里的 video_url 同源）。 */
+    includeVideo?: boolean
     outputFormat?: string
     sampleRate?: number
   }): Promise<void> {
@@ -3767,7 +3892,7 @@ export class AgentCanvasToolsService {
         })
       }
       let videoNodeId: string | undefined
-      if (input.taskType === 'dubbing_video' && result.videoUrl) {
+      if (input.taskType === 'dubbing_video' && input.includeVideo !== false && result.videoUrl) {
         videoNodeId = nextNodeId('video')
         derivedNodeIds.push(videoNodeId)
         actions.push({
@@ -3790,7 +3915,15 @@ export class AgentCanvasToolsService {
           },
         })
       }
-      const mainUrl = result.videoUrl ?? result.tracks[0]?.url
+      // 锚点 → 每个派生节点连线（翻配成片 / 各音轨），与源→锚点边构成 source→anchor→derived
+      for (const derivedId of derivedNodeIds) {
+        actions.push({
+          type: 'add_edge',
+          payload: { source: input.anchorNodeId, target: derivedId },
+        })
+      }
+      const mainUrl =
+        (input.includeVideo !== false ? result.videoUrl : undefined) ?? result.tracks[0]?.url
       actions.push({
         type: 'update_node',
         payload: {

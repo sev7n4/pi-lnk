@@ -45,6 +45,14 @@ const props = defineProps<{
     videoSettings?: { aspectRatio?: string }
     timeline?: unknown
     proposalKind?: string
+    /** Seed-Audio 翻配成片：worker 派生时写 `seedAudioTaskType: 'dubbing_video'` */
+    seedAudioTaskType?: string
+    /** 翻配成片字幕（成片字幕 / 源字幕）下载入口 */
+    subtitlesUrl?: string
+    subtitlesSourceUrl?: string
+    transformRecordId?: string
+    transformSourceNodeId?: string
+    transformAnchorNodeId?: string
   }
 }>()
 
@@ -80,6 +88,27 @@ const downloadTitle = computed(() =>
 const showMediaSummary = computed(() => Boolean(props.data.url && props.data.mediaInfo))
 const showInspectorBtn = computed(() => Boolean(props.data.generationRecordId))
 const isCompleted = computed(() => props.data.status === NODE_GENERATION_STATUS.completed)
+/** Seed-Audio 翻配成片角标（字段缺失 ⇒ 不显示，不影响播放）。 */
+const isSeedDubbingOutput = computed(() => props.data.seedAudioTaskType === 'dubbing_video')
+const subtitleLinks = computed(() => {
+  const links: Array<{ key: string; label: string; url: string }> = []
+  const main = typeof props.data.subtitlesUrl === 'string' ? props.data.subtitlesUrl.trim() : ''
+  const source =
+    typeof props.data.subtitlesSourceUrl === 'string' ? props.data.subtitlesSourceUrl.trim() : ''
+  if (main) links.push({ key: 'subtitles', label: '字幕', url: main })
+  if (source) links.push({ key: 'subtitles-source', label: '源字幕', url: source })
+  return links
+})
+
+function downloadSubtitle(url: string, label: string) {
+  const resolved = resolveMediaUrl(url)
+  if (!resolved) return
+  void downloadMediaFile(
+    resolved,
+    mediaDownloadName(resolved, 'subtitle', `翻配${label}`),
+    { sessionId: sessionId.value },
+  )
+}
 /** ADR-0011：待确认态（dock 已门控）⇒ 节点本体改渲染提示词摘要，不给上传入口 */
 const isPendingConfirm = computed(() => props.data.status === NODE_PENDING_CONFIRM_STATUS)
 
@@ -291,9 +320,34 @@ function openMediaInspector(e?: Event) {
         >
           ⓘ
         </button>
+        <span
+          v-if="isSeedDubbingOutput"
+          class="neo-video-seed-dub-badge nodrag"
+          data-testid="seed-audio-dubbing-badge"
+        >
+          翻配成片
+        </span>
       </div>
       <div
-        v-else
+        v-if="subtitleLinks.length"
+        class="neo-video-seed-subtitles"
+        data-testid="seed-audio-subtitle-links"
+      >
+        <button
+          v-for="link in subtitleLinks"
+          :key="link.key"
+          type="button"
+          class="neo-video-seed-subtitle-btn nodrag"
+          :data-testid="`seed-audio-subtitle-${link.key}`"
+          @pointerdown.stop
+          @mousedown.stop
+          @click.stop="downloadSubtitle(link.url, link.label)"
+        >
+          下载{{ link.label }}
+        </button>
+      </div>
+      <div
+        v-if="!data.url"
         class="neo-node-placeholder"
         :class="{
           'is-generating': data.status === 'generating',
@@ -365,3 +419,40 @@ function openMediaInspector(e?: Event) {
     </div>
   </NeoBaseNode>
 </template>
+
+<style scoped>
+.neo-video-seed-dub-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
+  border-radius: var(--lnk-radius-sm);
+  padding: 1px 5px;
+  font-size: 9px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--neo-text-primary) 72%, transparent);
+  color: var(--neo-bg, var(--neo-text-primary));
+}
+
+.neo-video-seed-subtitles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.neo-video-seed-subtitle-btn {
+  border: 1px solid var(--neo-border);
+  border-radius: var(--lnk-radius-sm);
+  padding: 2px 6px;
+  font-size: 10px;
+  background: transparent;
+  color: var(--neo-text-secondary);
+  cursor: pointer;
+}
+
+.neo-video-seed-subtitle-btn:hover {
+  background: var(--neo-hover-bg);
+  color: var(--neo-text-primary);
+}
+</style>

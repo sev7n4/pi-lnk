@@ -298,6 +298,70 @@ describe('useNodeGeneration', () => {
     )
   })
 
+  // Seed-Audio 1.5：目录条目声明 audioTasks 的 design 模型走 buildSeedAudioGenerateOptions，
+  // 只发 taskType 与任务参数，不再发旧 design 的 roles/scripts/instruction。
+  it('passes Seed-Audio task options instead of roles/scripts/instruction', async () => {
+    const seedModel = encodeChannelModel('ch_byok', 'doubao-seed-audio-1-5')
+    const node = createNode('audio', {
+      prompt: '雨夜钢琴',
+      audioKind: 'design',
+      audioModel: seedModel,
+      audioTaskType: 'reference_audio',
+      audioVoice: 'zh_female_vv_uranus_bigtts',
+      audioOutputFormat: 'wav',
+      audioSampleRate: 24000,
+      audioSpeechRate: 8,
+      audioWatermark: false,
+      // 旧 design 字段残留：不得混进 Seed 请求
+      audioRoles: [{ role: '旁白', voice: 'wenrounvsheng' }],
+      audioScripts: [{ role: '旁白', text: '（轻声）下雨了' }],
+      audioInstruction: '克制一点',
+    })
+    const { api } = createDeps([node])
+
+    await api.generateForNode(node)
+
+    expect(studioApi.generateAudio).toHaveBeenCalledWith(
+      '雨夜钢琴',
+      {
+        model: seedModel,
+        kind: 'design',
+        taskType: 'reference_audio',
+        voice: 'zh_female_vv_uranus_bigtts',
+        outputFormat: 'wav',
+        sampleRate: 24000,
+        speechRate: 8,
+      },
+      [],
+      [],
+      expect.any(AbortSignal),
+      canvasScope('audio-1'),
+    )
+  })
+
+  it('Seed-Audio 模型未选任务时不回落到旧 design 字段（仅 model+kind，由服务端显式 400 兜底）', async () => {
+    const seedModel = encodeChannelModel('ch_byok', 'doubao-seed-audio-1-5')
+    const node = createNode('audio', {
+      prompt: '雨夜钢琴',
+      audioKind: 'design',
+      audioModel: seedModel,
+      audioRoles: [{ role: '旁白', voice: 'wenrounvsheng' }],
+      audioScripts: [{ role: '旁白', text: '（轻声）下雨了' }],
+    })
+    const { api } = createDeps([node])
+
+    await api.generateForNode(node)
+
+    expect(studioApi.generateAudio).toHaveBeenCalledWith(
+      '雨夜钢琴',
+      { model: seedModel, kind: 'design' },
+      [],
+      [],
+      expect.any(AbortSignal),
+      canvasScope('audio-1'),
+    )
+  })
+
   it('passes kind=music with caption/lyrics/instrumental instead of voice params', async () => {
     const node = createNode('audio', {
       prompt: '轻快的电子乐',

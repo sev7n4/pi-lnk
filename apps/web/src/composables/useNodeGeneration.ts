@@ -31,9 +31,12 @@ import { buildNodeMediaInfoSummary } from '@/composables/useMediaInspector'
 import { canvasApi } from '@/services/canvas-api'
 import { studioApi, type CanvasGenerationScope, type GenerationRecord, type StudioRefPayload } from '@/services/studio-api'
 import {
+  catalogModelKeyFromValue,
+  getModelEntry,
   resolveGenerationModel,
   type StudioModality,
 } from '@/constants/studioModels'
+import { buildSeedAudioGenerateOptions } from '@/constants/seedAudio'
 import {
   extractRefundedPointsFromError,
   formatCancelledMessage,
@@ -814,16 +817,26 @@ async function cancelRemoteGeneration(
           modality: 'audio',
           audioKind: data.audioKind as AudioKind | undefined,
         })
+        const audioModelKey = resolveGenerationModel('audio', data.audioModel as string | undefined)
+        // Seed-Audio 1.5（声明 audioTasks 的 design 模型）：按任务互斥字段组装，不再发
+        // 旧 design 的 roles/scripts/instruction（`buildSeedAudioGenerateOptions` 单一出口）。
+        // 残缺/未选任务返回 null ⇒ 仅带 model+kind，由服务端 `assertSeedAudioTaskDeclared` 显式 400。
+        const seedDesign =
+          kind === 'design' &&
+          (getModelEntry(catalogModelKeyFromValue(audioModelKey))?.audioTasks?.length ?? 0) > 0
+        const seedOptions = seedDesign ? buildSeedAudioGenerateOptions(data) : null
         const { data: res } = await studioApi.generateAudio(local, {
-          model: resolveGenerationModel('audio', data.audioModel as string | undefined),
+          model: audioModelKey,
           kind,
-          ...(kind === 'design'
-            ? {
-                roles: data.audioRoles as Array<{ role: string; voice: string }>,
-                scripts: data.audioScripts as Array<{ role?: string; text: string }>,
-                instruction: data.audioInstruction as string | undefined,
-              }
-            : {}),
+          ...(seedDesign
+            ? (seedOptions ?? {})
+            : kind === 'design'
+              ? {
+                  roles: data.audioRoles as Array<{ role: string; voice: string }>,
+                  scripts: data.audioScripts as Array<{ role?: string; text: string }>,
+                  instruction: data.audioInstruction as string | undefined,
+                }
+              : {}),
           ...(kind === 'music'
             ? {
                 caption: local,

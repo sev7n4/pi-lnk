@@ -16,6 +16,7 @@ import { DeliveryRunnerDriver } from './delivery-runner.driver'
 import { CreationChainService } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 import { VideoTimelineBrowserController, VideoTimelineController } from './video-timeline.controller'
+import { AudioTransformController } from './audio-transform.controller'
 import { VideoTimelineService } from './video-timeline.service'
 import { VideoFrameCaptureService } from './video-frame-capture.service'
 import { VideoThumbnailService } from './video-thumbnail.service'
@@ -69,7 +70,7 @@ import { PersistRemoteService } from '../assets/persist-remote.service'
     // M1-3：用户技能发起方接线（SkillsModule 仅依赖 @Global PrismaModule，无环）。
     SkillsModule,
   ],
-  controllers: [AgentController, AgentCanvasToolsController, VideoTimelineController, VideoTimelineBrowserController, DeliveryMetricsController, CharacterCardController, CharacterCardsController, VoiceProfilesController],
+  controllers: [AgentController, AgentCanvasToolsController, VideoTimelineController, VideoTimelineBrowserController, AudioTransformController, DeliveryMetricsController, CharacterCardController, CharacterCardsController, VoiceProfilesController],
   providers: [
     AgentService,
     // P2：gate 表权威层 + 1min 过期扫描 handler（onModuleInit 注册到 AutomationScheduler）

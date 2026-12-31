@@ -64,6 +64,8 @@ const record = ref<GenerationRecord | null>(null)
 export interface LocateCanvasNodePayload {
   recordId: string
   nodeId?: string | null
+  /** 多节点定位（如 Seed-Audio 变换回执「定位派生」）：非空时优先于 nodeId / recordId 反查。 */
+  nodeIds?: string[]
 }
 
 type LocateCanvasNodeHandler = (payload: LocateCanvasNodePayload) => void | Promise<void>
@@ -271,6 +273,13 @@ export function useMediaInspector() {
     closeInspector()
   }
 
+  /** 多节点定位（Seed-Audio 回执「定位派生」）：只聚焦，不关闭检查器由调用方决定。 */
+  async function locateCanvasNodes(nodeIds: string[]) {
+    const valid = nodeIds.filter((id) => typeof id === 'string' && id)
+    if (!valid.length || !locateNodeHandler.value) return
+    await locateNodeHandler.value({ recordId: '', nodeIds: valid })
+  }
+
   return {
     open,
     loading,
@@ -284,5 +293,6 @@ export function useMediaInspector() {
     invalidateRecordCache,
     registerLocateNodeHandler,
     locateCanvasNode,
+    locateCanvasNodes,
   }
 }

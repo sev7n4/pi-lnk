@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { modelOptionName } from '@lnkpi/shared'
+import { modelOptionName, seedAudioDubbingLanguageLabel } from '@lnkpi/shared'
 import type { GenerationDiagnostic, MediaInfo, ProbedMediaFile } from '@lnkpi/shared'
 import MediaRefList from '@/components/media/MediaRefList.vue'
 import CanvasLocatePinIcon from '@/components/shared/CanvasLocatePinIcon.vue'
@@ -36,6 +36,7 @@ import {
   formatMediaDimensions,
   truncateUrl,
 } from '@/utils/mediaInfoFormat'
+import { parseSeedAudioTransformReceipt } from '@/constants/seedAudio'
 
 const route = useRoute()
 const sessionId = computed(() => route.params.sessionId as string | undefined)
@@ -57,6 +58,7 @@ const {
   closeInspector,
   probeMedia,
   locateCanvasNode,
+  locateCanvasNodes,
   invalidateRecordCache,
 } = useMediaInspector()
 
@@ -136,6 +138,55 @@ const parsedMeta = computed(() => {
   }
   return { ...(target.value?.assetMeta ?? {}) }
 })
+
+/**
+ * Seed-Audio 变换回执（锚点节点）：`target.assetMeta.seedAudioTransform` 优先
+ * （锚点已有生成记录时 `parsedMeta` 走 record.metadata，不含回执）；无回执 ⇒ null。
+ */
+const seedTransformReceipt = computed(() => {
+  const assetMeta = target.value?.assetMeta as Record<string, unknown> | undefined
+  const fromAsset = parseSeedAudioTransformReceipt(assetMeta?.seedAudioTransform)
+  if (fromAsset) return fromAsset
+  return parseSeedAudioTransformReceipt(
+    (parsedMeta.value as Record<string, unknown>).seedAudioTransform,
+  )
+})
+const seedTransformTaskLabel = computed(() => {
+  const r = seedTransformReceipt.value
+  if (!r) return ''
+  return r.taskType === 'separate_audio' ? '音频分轨' : '视频翻配'
+})
+const seedTransformLanguage = computed(() => {
+  const assetMeta = target.value?.assetMeta as Record<string, unknown> | undefined
+  const raw =
+    assetMeta?.audioTransform ??
+    (parsedMeta.value as Record<string, unknown>).audioTransform
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ''
+  const code = (raw as Record<string, unknown>).targetLanguage
+  return typeof code === 'string' && code.trim() ? seedAudioDubbingLanguageLabel(code.trim()) : ''
+})
+const seedUsageText = computed(() => {
+  const u = seedTransformReceipt.value?.usage
+  if (!u) return ''
+  const ms = typeof u.finalDurationMs === 'number' ? u.finalDurationMs : u.durationMs
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return ''
+  return `${(ms / 1000).toFixed(1)} 秒`
+})
+
+async function locateSeedDerived() {
+  const ids = seedTransformReceipt.value?.derivedNodeIds ?? []
+  if (!ids.length) return
+  await locateCanvasNodes(ids)
+  closeInspector()
+}
+
+async function downloadReceiptFile(url: string, name: string) {
+  const resolved = resolveMediaUrl(url)
+  if (!resolved) return
+  await downloadMediaFile(resolved, mediaDownloadName(url, 'subtitle', name), {
+    sessionId: sessionId.value,
+  })
+}
 
 const mediaInfo = computed<MediaInfo | undefined>(() => {
   const fromRecord = record.value?.mediaInfo
@@ -846,6 +897,93 @@ async function copyValue(text: string) {
           </details>
         </section>
 
+        <section
+          v-if="seedTransformReceipt"
+          class="media-inspector-section"
+          data-testid="seed-audio-inspector-section"
+        >
+          <h4 class="media-inspector-section-title">Seed-Audio 变换</h4>
+          <dl class="media-inspector-dl">
+            <dt>任务类型</dt>
+            <dd>{{ seedTransformTaskLabel }}</dd>
+            <template v-if="seedTransformLanguage">
+              <dt>目标语种</dt>
+              <dd>{{ seedTransformLanguage }}</dd>
+            </template>
+            <template v-if="seedTransformReceipt.recordId">
+              <dt>记录 ID</dt>
+              <dd>
+                <span>{{ seedTransformReceipt.recordId }}</span>
+                <button
+                  type="button"
+                  class="media-inspector-copy-inline"
+                  @click="copyValue(seedTransformReceipt.recordId)"
+                >
+                  复制
+                </button>
+              </dd>
+            </template>
+            <template v-if="seedUsageText">
+              <dt>用量时长</dt>
+              <dd>{{ seedUsageText }}</dd>
+            </template>
+          </dl>
+          <div
+            v-if="seedTransformReceipt.tracks.length"
+            class="media-inspector-seed-list"
+          >
+            <div
+              v-for="track in seedTransformReceipt.tracks"
+              :key="track.index"
+              class="media-inspector-seed-row"
+            >
+              <span>
+                轨 {{ track.index }}<template v-if="track.type"> · {{ track.type }}</template><template v-if="track.description"> · {{ track.description }}</template>
+              </span>
+              <button
+                type="button"
+                class="media-inspector-copy-inline"
+                @click="downloadReceiptFile(track.url, `音轨${track.index}`)"
+              >
+                下载
+              </button>
+            </div>
+          </div>
+          <div
+            v-if="seedTransformReceipt.subtitles.length || seedTransformReceipt.subtitlesSource.length"
+            class="media-inspector-seed-list"
+          >
+            <button
+              v-for="(sub, i) in seedTransformReceipt.subtitles"
+              :key="`sub-${i}`"
+              type="button"
+              class="media-inspector-copy-inline"
+              @click="downloadReceiptFile(sub.url, '成片字幕')"
+            >
+              下载成片字幕
+            </button>
+            <button
+              v-for="(sub, i) in seedTransformReceipt.subtitlesSource"
+              :key="`src-${i}`"
+              type="button"
+              class="media-inspector-copy-inline"
+              @click="downloadReceiptFile(sub.url, '源字幕')"
+            >
+              下载源字幕
+            </button>
+          </div>
+          <button
+            v-if="seedTransformReceipt.derivedNodeIds.length"
+            type="button"
+            class="media-inspector-action media-inspector-action-locate"
+            data-testid="seed-audio-inspector-locate"
+            @click="locateSeedDerived"
+          >
+            <CanvasLocatePinIcon :size="14" />
+            定位派生节点
+          </button>
+        </section>
+
         <section class="media-inspector-section media-inspector-actions">
           <button
             v-if="canLocate"
@@ -1253,4 +1391,21 @@ async function copyValue(text: string) {
   padding: 0;
   background: var(--neo-popover-bg, #14141a);
 }
+
+.media-inspector-seed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.media-inspector-seed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--neo-text-secondary);
+}
 </style>
+

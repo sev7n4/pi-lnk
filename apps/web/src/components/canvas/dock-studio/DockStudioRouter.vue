@@ -8,8 +8,14 @@ import PromptDockPanel from '@/components/canvas/dock-studio/panels/PromptDockPa
 import ImageDockPanel from '@/components/canvas/dock-studio/panels/ImageDockPanel.vue'
 import VideoDockPanel from '@/components/canvas/dock-studio/panels/VideoDockPanel.vue'
 import AudioDockPanel from '@/components/canvas/dock-studio/panels/AudioDockPanel.vue'
+import SeedAudioDockPanel from '@/components/canvas/dock-studio/panels/SeedAudioDockPanel.vue'
 import LegacyDockPanel from '@/components/canvas/dock-studio/panels/LegacyDockPanel.vue'
 import { isNodeGenerating } from '@/constants/dockStudio'
+import {
+  catalogModelKeyFromValue,
+  getModelEntry,
+  resolveGenerationModel,
+} from '@/constants/studioModels'
 import { isVideoTimeline } from '@lnkpi/shared'
 import type { CompositionTrack } from '@/utils/compositionUpstream'
 import type { NodeRef } from '@/composables/useNodeRefs'
@@ -30,6 +36,7 @@ const emit = defineEmits<{
   close: []
   continueShot: []
   refine: []
+  transformStarted: [anchorNodeId: string]
 }>()
 
 const nodeType = computed(() => String(props.node?.type ?? ''))
@@ -40,6 +47,18 @@ const dockReadonly = computed(() => {
   if (props.generating) return true
   const status = props.node?.data?.status
   return isNodeGenerating(status) || status === 'uploading'
+})
+
+/**
+ * AC-1：audio 面板按**目录能力声明**二选一（不按 modelKey 字符串判断）——
+ * 当前模型条目声明了 `audioTasks`（Seed-Audio 1.5 六类任务）⇒ 专用面板；否则既有 AudioDockPanel。
+ */
+const isSeedAudioNode = computed(() => {
+  if (!props.node || String(props.node.type) !== 'audio') return false
+  const data = props.node.data ?? {}
+  const model = resolveGenerationModel('audio', data.audioModel as string | undefined)
+  const entry = getModelEntry(catalogModelKeyFromValue(model))
+  return (entry?.audioTasks?.length ?? 0) > 0
 })
 
 const panelBindings = {
@@ -102,6 +121,19 @@ const panelBindings = {
     @generate="panelBindings.generate"
     @close="panelBindings.close"
     @continue-shot="emit('continueShot')"
+  />
+  <SeedAudioDockPanel
+    v-else-if="node && nodeType === 'audio' && isSeedAudioNode"
+    :node="node"
+    :upstream="upstream"
+    :refs="refs"
+    :mentions="mentions"
+    :generating="generating"
+    @patch="panelBindings.patch"
+    @remove-ref="panelBindings.removeRef"
+    @generate="panelBindings.generate"
+    @close="panelBindings.close"
+    @transform-started="emit('transformStarted', $event)"
   />
   <AudioDockPanel
     v-else-if="node && nodeType === 'audio'"
