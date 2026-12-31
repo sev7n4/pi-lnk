@@ -9,6 +9,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ProviderConfigDialog from '@/components/canvas/ProviderConfigDialog.vue'
+import { AppCard } from '@/components/ui'
 import FontSizeSettingsPanel from '@/components/settings/FontSizeSettingsPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCanvasTheme } from '@/composables/useCanvasTheme'
@@ -53,7 +54,7 @@ onMounted(() => {
       <h1 class="font-display text-2xl font-semibold text-fg">设置</h1>
     </div>
 
-    <section class="rounded-2xl border border-overlay/8 bg-surface-elevated p-6">
+    <AppCard padding="lg">
       <h2 class="mb-1 text-base font-medium text-fg">外观</h2>
       <p class="mb-4 text-xs text-fg-3">选择界面主题，立即生效</p>
       <div class="grid grid-cols-2 gap-3">
@@ -107,13 +108,13 @@ onMounted(() => {
           </span>
         </button>
       </div>
-    </section>
+    </AppCard>
 
-    <section class="mt-4 rounded-2xl border border-overlay/8 bg-surface-elevated px-6 py-1">
+    <AppCard padding="none" class="mt-4">
       <button
         type="button"
         data-testid="open-font-size-settings"
-        class="flex w-full items-center justify-between gap-4 py-4 text-left text-sm text-fg-2 transition-colors hover:text-fg"
+        class="flex w-full items-center justify-between gap-4 px-6 py-4 text-left text-sm text-fg-2 transition-colors hover:text-fg"
         @click="showFontSize = true"
       >
         <span class="flex flex-col gap-0.5">
@@ -127,13 +128,13 @@ onMounted(() => {
           </svg>
         </span>
       </button>
-    </section>
+    </AppCard>
 
-    <section class="mt-4 rounded-2xl border border-overlay/8 bg-surface-elevated px-6 py-1">
+    <AppCard padding="none" class="mt-4">
       <button
         type="button"
         data-testid="open-model-settings"
-        class="flex w-full items-center justify-between gap-4 py-4 text-left text-sm text-fg-2 transition-colors hover:text-fg"
+        class="flex w-full items-center justify-between gap-4 px-6 py-4 text-left text-sm text-fg-2 transition-colors hover:text-fg"
         @click="showModelSettings = true"
       >
         <span class="flex flex-col gap-0.5">
@@ -144,7 +145,7 @@ onMounted(() => {
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m9 5 7 7-7 7" />
         </svg>
       </button>
-    </section>
+    </AppCard>
 
     <ProviderConfigDialog v-model="showModelSettings" />
 
@@ -162,7 +163,7 @@ onMounted(() => {
           @click="showFontSize = false"
         />
         <div
-          class="relative max-h-[86vh] w-full max-w-[440px] overflow-y-auto rounded-3xl border border-line shadow-[var(--lnk-shadow-lg)]"
+          class="relative max-h-[86vh] w-full max-w-[440px] overflow-y-auto rounded-[var(--lnk-radius-card)] border border-line shadow-[var(--lnk-shadow-lg)]"
           role="dialog"
           aria-modal="true"
           aria-label="字体大小"

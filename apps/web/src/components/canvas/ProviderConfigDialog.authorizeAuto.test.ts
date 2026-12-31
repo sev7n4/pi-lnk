@@ -26,10 +26,13 @@ describe('ProviderConfigDialog — 授权自动生成开关（2026-11-22 规格 
     expect(SRC).toMatch(/autoApproveGenerations:\s*prefsDraft\.autoApproveGenerations/)
   })
 
-  it('开关出口存在：role=switch + aria-checked + 可读文案', () => {
+  it('开关出口存在：复用 AppSwitch 原语（role=switch + aria-checked 由原语统一承载，2026-12-31 参考表面）', () => {
+    const SWITCH = readFileSync(join(HERE, '..', 'ui', 'AppSwitch.vue'), 'utf8')
+    expect(SWITCH).toContain('role="switch"')
+    expect(SWITCH).toContain(':aria-checked="modelValue"')
+    expect(SRC).toContain('<AppSwitch')
+    expect(SRC).toContain('tone="warning"')
     expect(SRC).toContain('data-testid="auto-approve-switch"')
-    expect(SRC).toMatch(/role="switch"/)
-    expect(SRC).toContain('aria-checked')
     expect(SRC).toContain('授权自动生成')
     // 作用域必须写清（否则用户误以为所有写操作都免确认）
     expect(SRC).toContain('视频始终需要确认')
