@@ -564,7 +564,7 @@ export function createCanvasWriteTools(
 			name: "attach_refs",
 			label: "挂引用",
 			description:
-				"Attach ordered canvas node ids (image-* / video-*) as refs. Never pass sidebar chip keys (I1/I2/@I*). Use apply_sidebar_attachments for chips.",
+				"Attach ordered canvas node ids (image-* / video-* / audio-*) as refs. Never pass sidebar chip keys (I1/I2/@I*). Use apply_sidebar_attachments for chips. Audio refs are first-class: audio generation reads them as reference audio (Seed-Audio reference_audio: 1-6 audio refs, each 2-30s, in ref order = @音频1, @音频2; a voice id shares the same 6-slot quota).",
 			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
 			// 原 `canvas_daily_ops` 规则 21 前半句逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
 			promptGuidelines: ["引用已有媒体节点用 attach_refs。"],

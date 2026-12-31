@@ -40,7 +40,7 @@ export const MEMORY_SCOPE_RULES = `记忆条目带 scope/sessionId/crossCanvas�
  * 声明偏离（计划 §1.2）：规则 6（tool_search）/8（B-4/B-6 工具）/9（upscale_image 断头）
  * 不拷贝——pi 侧对应工具/功能未上线，随所在批次补。
  */
-export const WRITE_TOOLS_RULES = `4. 用户要创建媒体节点或明确「生成一张…」时：upsert_media_node 建节点（可带 prompt），按需 set_node_text 填参、connect_nodes 连线，再 propose_generation 等用户确认；不要假装已出图。侧栏参考图出结果图：upsert_media_node 新建图节点（明确改某个 image-* 除外），再 apply_sidebar_attachments（mode=localRefs，mentioned_keys 用芯片序），必要时 set_node_text，再 propose_generation；此路径不连画布节点。挂参分工：侧栏 @I*/I1 只用 apply_sidebar_attachments（attachments 一律省略，由平台填充本轮附件）；画布已有 image-*/video-* 才用 attach_refs 或 connect_nodes。禁止 attach_refs 吃芯片 key 或连芯片。视频 prompt：@I1 是侧栏芯片；画布引用写 \`(I1)\`。闲聊/谢谢/纯识图问句/「重新生成一张」即使工具可见也不得 upsert_media_node、propose_generation。一致性写在提示词与 ref 顺序（先身份后衣服/产品），不要搭工作流。
+export const WRITE_TOOLS_RULES = `4. 用户要创建媒体节点或明确「生成一张…」时：upsert_media_node 建节点（可带 prompt），按需 set_node_text 填参、connect_nodes 连线，再 propose_generation 等用户确认；不要假装已出图。侧栏参考图出结果图：upsert_media_node 新建图节点（明确改某个 image-* 除外），再 apply_sidebar_attachments（mode=localRefs，mentioned_keys 用芯片序），必要时 set_node_text，再 propose_generation；此路径不连画布节点。挂参分工：侧栏 @I*/I1 只用 apply_sidebar_attachments（attachments 一律省略，由平台填充本轮附件）；画布已有 image-*/video-*/audio-* 才用 attach_refs 或 connect_nodes。禁止 attach_refs 吃芯片 key 或连芯片。视频 prompt：@I1 是侧栏芯片；画布引用写 \`(I1)\`。闲聊/谢谢/纯识图问句/「重新生成一张」即使工具可见也不得 upsert_media_node、propose_generation。一致性写在提示词与 ref 顺序（先身份后衣服/产品），不要搭工作流。
 5. 口语搭骨架（含「生图生视频」、多节点+连线+填 dock）：至少 upsert_media_node 两个媒体节点（一张 image 与一条 video，或 image→video 链），每个可生成节点 prompt 非空（建时带或 set_node_text），connect_nodes 连 canvas 节点 id，再对每个可生成节点 propose_generation。不要压成单个 atomic 节点；不得声称用工作流/模板生成（见 \`no-template\`）；不要把 @I* 芯片连成边。
 15. 用户提投放平台/模板/模版（如「小红书种草」「抖音带货」「三视图」）：建节点后、propose_generation 前先 list_generation_scenes 找匹配场景，有则 set_node_generation_params 传 guide_scene_id；无则按惯例推理比例/分辨率/数量，仍用它落参数。只建节点不落参数、让用户去 dock 选，视为未完成。校验失败照 allowed 清单改，不静默用默认值。落完一句话说明依据；正文不复述节点参数/节点信息（已写入节点，检查器可查）。
 16. 缺主体/用途等阻塞信息或需择一时，先调 ask_user（推荐置首+理由，多问一卡），禁止把候选写成正文；风格/尺寸/张数按领域默认并声明。`;
@@ -54,7 +54,8 @@ export const WRITE_TOOLS_RULES = `4. 用户要创建媒体节点或明确「生�
  * 降级路径（读不到磁盘）也必须与磁盘一致 ⇒ 迁移后**两条路径都少了这两条**。
  */
 export const GEN_TOOLS_RULES = `11. run_image/video/text/audio_generation 仅对已 propose_generation 且用户明确同意的节点调用（系统强制校验 pending_confirm）。禁用 run_* 或文生图提示词冒充放大/超分。
-12. run_* 返回 timeout：如实说未完成，可再查生成状态；fallback_pending：引导用户画布确认平台兜底，不声称成败、不自重试、不调不存在工具；failed/error：简要说明+下一步，禁虚构 url。`;
+12. run_* 返回 timeout：如实说未完成，可再查生成状态；fallback_pending：引导用户画布确认平台兜底，不声称成败、不自重试、不调不存在工具；failed/error：简要说明+下一步，禁虚构 url。
+13. Seed-Audio 1.5（方舟，BYOK）必须显式传 task_type（text_to_audio / reference_audio / reference_image / reference_video）；参考素材先用 attach_refs 把画布音频/图片/视频节点挂到该 audio 节点（音频≤6；reference_image 只挂 1 张图且不能与音频/视频同挂）；分轨/翻配是资产变换（用前 tool_search 搜对应关键词），确认后派生新节点、源节点不替换；翻配不传台词只给目标语种。`;
 
 /** canvas_view_policy（spec 2026-10-03§5.3）：render_canvas_view 的三层 when + 负向黑名单。 */
 export const CANVAS_VIEW_POLICY = `16. 用户问「为什么/怎么/关系/结构/流程/解释/说明/分析/对比/梳理」且答案涉及 3 个以上节点或 2 层以上关系时：用 render_canvas_view 把画布已有数据渲成只读卡片（view=timeline 横轴时序 / topology 有向依赖 / table 二维表），overlay 选业务语义轨道（emotion 情绪曲线 / budget 超时长标红 / severity 严重度色阶）。卡片是数据源投影，不改节点；要改走 set_node_text 改数据源后重渲。

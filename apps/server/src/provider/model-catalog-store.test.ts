@@ -128,6 +128,35 @@ describe('modelCatalogRowToEntry（行 → 条目校验）', () => {
     // 未登记的模型不带 audioTasks（缺省 = 不支持，禁推断）
     expect(modelCatalogRowToEntry(makeRow({ modelKey: 'minimax-speech-2.8-hd', audioKind: 'voice' }))?.audioTasks).toBeUndefined()
   })
+
+  it('voices 由 modelKey 从代码声明表回填（存量行 voices=null 仍可读到预置音色；行值优先）', () => {
+    // 播种是 insert-only：PR 上线时已插入的 doubao-seed-audio-1-5 行 voices=null，
+    // 若装载不回填 ⇒ set_node_generation_params audioVoice 校验返回「无音色清单」拒识。
+    const backfilled = modelCatalogRowToEntry(
+      makeRow({
+        modelKey: 'doubao-seed-audio-1-5',
+        modality: 'audio',
+        audioKind: 'design',
+        providerBinding: 'ark-http',
+        voices: null,
+      }),
+    )
+    expect(backfilled?.voices?.length).toBeGreaterThanOrEqual(20)
+    expect(backfilled?.voices?.every((v) => v.id.endsWith('_uranus_bigtts'))).toBe(true)
+    // 运营显式写过 voices 的行以行值为准（不覆盖后台配置）
+    const rowOwned = modelCatalogRowToEntry(
+      makeRow({
+        modelKey: 'doubao-seed-audio-1-5',
+        modality: 'audio',
+        audioKind: 'design',
+        providerBinding: 'ark-http',
+        voices: JSON.stringify([{ id: 'custom-only', label: '仅自定义' }]),
+      }),
+    )
+    expect(rowOwned?.voices).toEqual([{ id: 'custom-only', label: '仅自定义' }])
+    // 未登记模型且无行值 ⇒ 仍不带 voices（禁推断）
+    expect(modelCatalogRowToEntry(makeRow({ modelKey: 'minimax-speech-2.8-hd', audioKind: 'voice' }))?.voices).toBeUndefined()
+  })
 })
 
 describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
