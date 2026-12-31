@@ -428,6 +428,7 @@ export function buildApp(manager: SessionManager, deps: AppDeps): FastifyInstanc
 			status?: string;
 			url?: string;
 			error?: string;
+			providerSnippet?: string;
 			refundedPoints?: number;
 		};
 	}>("/sessions/:sessionId/notify-generation", async (request, reply) => {
@@ -457,6 +458,10 @@ export function buildApp(manager: SessionManager, deps: AppDeps): FastifyInstanc
 				...(typeof request.body?.kind === "string" && request.body.kind ? { kind: request.body.kind } : {}),
 				...(typeof request.body?.url === "string" && request.body.url ? { url: request.body.url } : {}),
 				...(typeof request.body?.error === "string" && request.body.error ? { error: request.body.error } : {}),
+				// P0（2026-12-31）：失败时透传脱敏后的上游原文片段（Nest 已脱敏，此处只做长度上限兜底）。
+				...(typeof request.body?.providerSnippet === "string" && request.body.providerSnippet.trim()
+					? { providerSnippet: request.body.providerSnippet.trim().slice(0, 2048) }
+					: {}),
 				...(typeof request.body?.refundedPoints === "number" && request.body.refundedPoints > 0
 					? { refundedPoints: request.body.refundedPoints }
 					: {}),

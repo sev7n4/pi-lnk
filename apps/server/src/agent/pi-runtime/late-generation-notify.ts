@@ -46,6 +46,14 @@
  */
 import type { Logger } from '@nestjs/common'
 import type { Prisma } from '@prisma/client'
+import { redactProviderSnippet } from '@lnkpi/shared'
+
+/**
+ * 终态通报里携带的上游原文上限（P0，2026-12-31）。
+ * 通报文案会进 agent 上下文（合并投递时按条累加），取 512 字符：常见上游 JSON 报错全貌够用，
+ * 又不会把一次突发多条的通报撑成数 KB；完整 2048 字符片段仍在诊断抽屉里可查。
+ */
+const NOTIFY_PROVIDER_SNIPPET_MAX_LEN = 512
 
 /** 与 pi-runtime GenerationTerminalNotice 通知载荷对齐（结构对齐，独立声明）。 */
 export interface LateGenerationNotifyPayload {
@@ -60,6 +68,13 @@ export interface LateGenerationNotifyPayload {
 	kind?: string
 	url?: string
 	error?: string
+	/**
+	 * 失败时脱敏后的上游原始错误片段（P0，2026-12-31）。
+	 * 此前通报只带 `meta.userMessage`（产品译文），模型看不到 `errorRaw` ⇒ 可被误译文案
+	 * 锚定在错误方向（生产取证：2026-12-31 会话 ccb2e2e1798655581998，图生图被误译成
+	 * 「一次只能生成 1 张」，agent 转向调画幅/分辨率）。
+	 */
+	providerSnippet?: string
 	/** cancelled 时的退分事实（积分文案由 pi-runtime 侧拼装，Nest 只传事实字段）。 */
 	refundedPoints?: number
 }
@@ -252,6 +267,16 @@ export function buildNotifyPayload(
 			? meta.userMessage
 			: undefined
 	const isCancelled = meta.errorCode === 'cancelled'
+	// P0（2026-12-31）：失败（非取消）记录附带脱敏后的上游原文。
+	// 数据源 = applyFailureDiagnosticMeta 已落库的 `metadata.errorRaw`（截断 8000 前缀）；
+	// 脱敏复用 generationDiagnostics 的 redactProviderSnippet（Bearer / sk- / 邮箱 / 手机号 / 查询参数）。
+	const errorRaw =
+		rec.status !== 'completed' && !isCancelled && typeof meta.errorRaw === 'string'
+			? meta.errorRaw.trim()
+			: ''
+	const providerSnippet = errorRaw
+		? redactProviderSnippet(errorRaw, NOTIFY_PROVIDER_SNIPPET_MAX_LEN)
+		: ''
 	const refundedPoints =
 		typeof meta.refundedPoints === 'number' && meta.refundedPoints > 0 ? meta.refundedPoints : undefined
 	return {
@@ -261,6 +286,7 @@ export function buildNotifyPayload(
 		kind: kindLabel(rec.type),
 		...(rec.url ? { url: rec.url } : {}),
 		...(rec.status !== 'completed' && errorMessage ? { error: errorMessage } : {}),
+		...(providerSnippet ? { providerSnippet } : {}),
 		...(isCancelled && refundedPoints ? { refundedPoints } : {}),
 	}
 }

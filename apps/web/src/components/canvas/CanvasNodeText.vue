@@ -10,6 +10,7 @@ import HtmlNodePreview from '@/components/canvas/HtmlNodePreview.vue'
 import { CANVAS_NODE_PATCH_KEY, CANVAS_NODE_READONLY_KEY } from '@/composables/canvasNodeActions'
 import { htmlNodeSummary, resolveTextNodeFormat } from '@lnkpi/shared'
 import { NODE_GENERATION_STATUS } from '@/constants/dockStudio'
+import { resolveNodeDisplayLabel } from '@/components/canvas/neoNodeMeta'
 
 const props = defineProps<{
   selected?: boolean
@@ -47,6 +48,10 @@ const { updateNodeData } = useVueFlow()
 const patchCanvasNode = inject(CANVAS_NODE_PATCH_KEY, null)
 const route = useRoute()
 const sessionId = computed(() => route.params.sessionId as string | undefined)
+// P2（2026-12-31）：诊断入口统一读 label ?? title（agent 建节点只写 title），不再回退「未命名节点」。
+const nodeDisplayLabel = computed(() =>
+  resolveNodeDisplayLabel(props.data as Record<string, unknown>),
+)
 const taskId = computed(
   () =>
     (typeof props.data.generationRecordId === 'string' && props.data.generationRecordId) ||
@@ -143,7 +148,7 @@ function onHtmlSave(payload: { content: string; format: 'html' }) {
         :status="data.status"
         :task-kind="taskKind"
         :task-id="taskId"
-        :node-label="typeof data.label === 'string' ? data.label : undefined"
+        :node-label="nodeDisplayLabel"
       />
       <NodeTaskCornerActions
         :status="data.status"
@@ -153,7 +158,7 @@ function onHtmlSave(payload: { content: string; format: 'html' }) {
         :failure-scope="data.failureScope"
         :task-kind="taskKind"
         :task-id="taskId"
-        :node-label="typeof data.label === 'string' ? data.label : undefined"
+        :node-label="nodeDisplayLabel"
         :session-id="sessionId"
         error-detail="status-icon"
       />
@@ -166,7 +171,7 @@ function onHtmlSave(payload: { content: string; format: 'html' }) {
         :status="data.status"
         :task-kind="taskKind"
         :task-id="taskId"
-        :node-label="typeof data.label === 'string' ? data.label : undefined"
+        :node-label="nodeDisplayLabel"
       />
       <NodeTaskCornerActions
         :status="data.status"
@@ -176,7 +181,7 @@ function onHtmlSave(payload: { content: string; format: 'html' }) {
         :failure-scope="data.failureScope"
         :task-kind="taskKind"
         :task-id="taskId"
-        :node-label="typeof data.label === 'string' ? data.label : undefined"
+        :node-label="nodeDisplayLabel"
         :session-id="sessionId"
         error-detail="status-icon"
       />

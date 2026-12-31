@@ -209,6 +209,20 @@ export function translateUpstreamFailure(message: string): string | undefined {
     return `关键帧模式不支持设置 ${keyframeParam}，请移除该参数后重试`
   }
 
+  // 2026-12-31 生产取证：会话 ccb2e2e1798655581998 图生图，参考图是外域外链（hima.auto），
+  // 上游 Agnes 侧下载不到该 URL，返回 400 invalid_request: `media URL could not be downloaded`。
+  // 旧路径归 invalid_input 后套用了为 `n must be 1` 写的「一次只能生成 1 张」通用文案，
+  // 把用户与 agent 一起锚定在错误的调参方向。分类（errorCode=invalid_input）不动，
+  // 只给这条字面量族一个可操作的专属文案——与 2026-12-22 prompt 超长修复同构。
+  // ⚠️ 必须排在通用 invalid_input 文案之前。
+  if (
+    /media url could not be downloaded|could not download (?:the )?media|failed to download (?:the )?(?:media|image|url)/i.test(
+      text,
+    )
+  ) {
+    return '参考图/素材的外链在上游无法下载，请把该图片上传或转存到平台后再重试；与画幅、张数无关'
+  }
+
   // 参数类 4xx（与 mapMessageToErrorCode 的 invalid_input 规则同字面量族）：
   // 主要是 agnes-image 的 `n must be 1` —— 用户可见文案要说明是模型张数限制，
   // 而不是把上游技术原文直接抛给用户。

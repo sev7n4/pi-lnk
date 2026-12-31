@@ -52,6 +52,38 @@ test("空数组 ⇒ 空串（不产生空 prompt）", () => {
 	assert.equal(renderNoticeText([]), "");
 });
 
+test("P0（2026-12-31）：failed 带 providerSnippet ⇒ 文案尾部附（上游原文：…）；空白/非 failed 不渲染", () => {
+	const withSnippet = renderNoticeText([
+		{
+			nodeId: "n1",
+			kind: "图片",
+			status: "failed",
+			error: "参考图/素材的外链在上游无法下载",
+			providerSnippet: 'Image API 400: {"error":{"message":"media URL could not be downloaded"}}',
+		},
+	]);
+	assert.ok(withSnippet.includes("（上游原文：Image API 400"));
+	assert.ok(withSnippet.includes("media URL could not be downloaded"));
+	// 多条合并时逐条带原文
+	const multi = renderNoticeText([
+		{ nodeId: "n1", kind: "图片", status: "failed", error: "失败", providerSnippet: "boom-1" },
+		{ nodeId: "n2", kind: "图片", status: "failed", error: "失败", providerSnippet: "boom-2" },
+	]);
+	assert.ok(multi.includes("boom-1") && multi.includes("boom-2"));
+	// 空白 snippet 不产生空括号
+	const blank = renderNoticeText([{ nodeId: "n3", status: "failed", error: "原因", providerSnippet: "  " }]);
+	assert.ok(!blank.includes("上游原文"));
+	// completed / cancelled 不渲染原文
+	const completed = renderNoticeText([
+		{ nodeId: "n4", status: "completed", url: "https://x/a.png", providerSnippet: "ignored" },
+	]);
+	assert.ok(!completed.includes("上游原文"));
+	const cancelled = renderNoticeText([
+		{ nodeId: "n5", status: "cancelled", refundedPoints: 3, providerSnippet: "ignored" },
+	]);
+	assert.ok(!cancelled.includes("上游原文"));
+});
+
 /** 可控假定时器：手动触发到期。 */
 function fakeTimer() {
 	const pending: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];

@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { Prisma } from "@prisma/client";
 import {
+	buildNotifyPayload,
 	notifyLateGenerationTerminals,
 	piLateNotifyEnabled,
 	type LateNotifyPrisma,
@@ -81,6 +82,43 @@ function makeStatefulPrisma(records: Array<Record<string, unknown>>, threads: Re
 }
 
 const silentLogger = { warn: () => undefined, log: () => undefined };
+
+// P0（2026-12-31）：回合外终态通报此前只带产品译文 userMessage，模型看不到 metadata.errorRaw，
+// 被误译的「一次只能生成 1 张」带偏（生产会话 ccb2e2e1798655581998）。判据打在 buildNotifyPayload。
+describe("buildNotifyPayload · providerSnippet（P0，2026-12-31）", () => {
+	const failedRec = { id: "rec-1", type: "image", status: "failed", url: null, nodeId: "node-1" };
+
+	it("failed + metadata.errorRaw → 携带脱敏后的 providerSnippet（sk-/Bearer 被遮蔽）", () => {
+		const payload = buildNotifyPayload(failedRec, {
+			userMessage: "参考图/素材的外链在上游无法下载，请把该图片上传或转存到平台后再重试；与画幅、张数无关",
+			errorRaw:
+				'Image API 400: {"error":{"message":"media URL could not be downloaded","type":"invalid_request"}} Authorization: Bearer sk-live-secret12345',
+		});
+		expect(payload.providerSnippet).toContain("media URL could not be downloaded");
+		expect(payload.providerSnippet).not.toContain("sk-live-secret12345");
+		expect(payload.providerSnippet).not.toMatch(/Bearer\s+sk-/);
+	});
+
+	it("errorRaw 超长 → 截断到 512 字符上限（标 truncated）", () => {
+		const payload = buildNotifyPayload(failedRec, { userMessage: "x", errorRaw: "e".repeat(4000) });
+		expect(payload.providerSnippet).toBeDefined();
+		expect((payload.providerSnippet ?? "").length).toBeLessThan(600);
+		expect(payload.providerSnippet).toContain("truncated");
+	});
+
+	it("completed / cancelled / 无 errorRaw → 不产出 providerSnippet", () => {
+		expect(
+			buildNotifyPayload(
+				{ ...failedRec, status: "completed", url: "https://x/a.png" },
+				{ errorRaw: "should-not-leak" },
+			),
+		).not.toHaveProperty("providerSnippet");
+		expect(
+			buildNotifyPayload(failedRec, { errorCode: "cancelled", userMessage: "已取消", errorRaw: "已取消" }),
+		).not.toHaveProperty("providerSnippet");
+		expect(buildNotifyPayload(failedRec, { userMessage: "生成失败" })).not.toHaveProperty("providerSnippet");
+	});
+});
 
 function rec(overrides: Record<string, unknown> = {}) {
 	return {

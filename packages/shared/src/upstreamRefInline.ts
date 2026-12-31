@@ -53,3 +53,26 @@ export function needsUpstreamRefInline(url: string): boolean {
 export function upstreamRefInlineIndexes(urls: string[]): number[] {
   return urls.map((url, index) => (needsUpstreamRefInline(url) ? index : -1)).filter((i) => i >= 0)
 }
+
+/**
+ * 平台自有产物域（生成结果直传地址）——上游本就能拉，服务端不重复下载内联。
+ * 与 apps/server/src/media/media.controller.ts 的 `DEFAULT_PROXY_HOSTS` 同源（允许子域后缀）。
+ * ⚠️ 只放「上游自己产出的公网地址」；外域 CDN / 用户链接一律不在此列（2026-12-31 生产实证：
+ *    hima.auto 我方 CVM 可下载 200，但上游侧 400 media URL could not be downloaded）。
+ */
+const UPSTREAM_PASSTHROUGH_HOSTS: readonly string[] = [
+  'platform-outputs.agnes-ai.space',
+  'cos-platform-outputs.agnes-ai.cn',
+]
+
+/** 该 URL 是否属于平台自有产物域（可安全透传给上游自拉，无需服务端内联）。 */
+export function isUpstreamPassthroughHost(url: string): boolean {
+  let host: string
+  try {
+    host = new URL(url.trim()).hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  if (!host) return false
+  return UPSTREAM_PASSTHROUGH_HOSTS.some((entry) => host === entry || host.endsWith(`.${entry}`))
+}

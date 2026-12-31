@@ -492,6 +492,8 @@ export class PiRuntimeClient {
 			kind?: string;
 			url?: string;
 			error?: string;
+			/** 失败时脱敏后的上游原文片段（P0，2026-12-31）；缺省不传 = 旧载荷。 */
+			providerSnippet?: string;
 			refundedPoints?: number;
 		},
 	): Promise<{ delivered: boolean; reason?: string }> {

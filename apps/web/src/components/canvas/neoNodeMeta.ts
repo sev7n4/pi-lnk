@@ -50,3 +50,20 @@ export function resolveNeoNodeTitle(type: string, data?: Record<string, unknown>
   if (custom) return custom.length > 20 ? `${custom.slice(0, 20)}...` : custom
   return meta.label
 }
+
+/**
+ * 诊断 / 检查器入口统一的节点显示名（P2，2026-12-31）。
+ *
+ * 与画布标题同源读 `label ?? title`（`resolveNeoNodeTitle` 的完整名版本，不做 20 字截断）：
+ * 历史缺陷——agent / 服务端建节点只写 `data.title` 不写 `data.label`，画布标题走
+ * `resolveNeoNodeTitle` 能显示正确名字，而诊断入口 `NodeStatusInfoButton` 等只传
+ * `data.label` ⇒ 抽屉回退成「未命名节点」。
+ * 无自定义名时返回 undefined（抽屉走「图片任务 · 16:14」短标签回退，绝不落 prompt 全文）。
+ */
+export function resolveNodeDisplayLabel(
+  data?: Record<string, unknown> | null,
+): string | undefined {
+  const label = String(data?.label ?? '').trim()
+  const title = String(data?.title ?? '').trim()
+  return label || title || undefined
+}

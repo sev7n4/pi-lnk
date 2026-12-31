@@ -24,14 +24,22 @@ export interface CoalescableNotice {
 	status: "completed" | "failed" | "cancelled";
 	url?: string;
 	error?: string;
+	/** 失败时脱敏后的上游原文片段（P0，2026-12-31）；缺省/空白时文案与旧实现逐字节相同。 */
+	providerSnippet?: string;
 	refundedPoints?: number;
 }
 
-/** 单条状态行（与旧实现逐字相同）。 */
+/** 失败行的上游原文后缀；仅在 failed 且 snippet 非空时追加，避免给 completed/cancelled 带噪音。 */
+function providerSnippetSuffix(data: CoalescableNotice): string {
+	const snippet = typeof data.providerSnippet === "string" ? data.providerSnippet.trim() : "";
+	return snippet ? `（上游原文：${snippet}）` : "";
+}
+
+/** 单条状态行（无 providerSnippet 时与旧实现逐字相同）。 */
 function stateLine(data: CoalescableNotice): string {
 	if (data.status === "completed") return `已完成${data.url ? `，产物 url：${data.url}` : ""}`;
 	if (data.status === "cancelled") return `已取消${data.refundedPoints ? `，${data.refundedPoints} 积分已返回` : ""}`;
-	return `失败${data.error ? `，原因：${data.error}` : ""}`;
+	return `失败${data.error ? `，原因：${data.error}` : ""}${providerSnippetSuffix(data)}`;
 }
 
 /**
