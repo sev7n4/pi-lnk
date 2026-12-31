@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   clipDurationSec,
   formatTimecode,
+  thumbnailTileCountForWidth,
   visualDurationSec,
   type FrameCaptureMode,
   type TimelineOp,
@@ -12,6 +13,7 @@ import {
 import { createEditSession, type VideoTimelineEditSession } from '@/composables/useVideoTimelineEditSession'
 import { fetchTimelineSources, submitTimelineOps, type TimelineSource } from '@/composables/useVideoTimelineEdit'
 import { captureVideoFrame, parseTimecodeInput } from '@/composables/useVideoFrameCapture'
+import { fetchVideoThumbnailStrip } from '@/services/video-timeline-thumbnails'
 import { useCapabilities } from '@/composables/useCapabilities'
 import { useCanvasEditorStore } from '@/stores/canvasEditor'
 import { useTimelineAxis } from '@/components/timeline/useTimelineAxis'
@@ -107,6 +109,11 @@ onMounted(() => {
   }
 })
 
+/** 缩略图条：每片段一条雪碧图（派生预览物，非权威；失败即退回色块）。 */
+const thumbStripEnabled = computed(() => capabilities.videoThumbnailStripEnabled?.value === true)
+const thumbByNode = reactive<Record<string, { url: string; key: string }>>({})
+const inflightThumbs = new Set<string>()
+
 const visualTracks = computed(() => {
   const t = previewTimeline.value
   const order = new Map(t.trackOrder.map((id, i) => [id, i]))
@@ -119,6 +126,37 @@ const totalSec = computed(() => visualDurationSec(previewTimeline.value))
 const axis = useTimelineAxis({
   totalSec: () => totalSec.value,
   viewportWidth: () => (props.compact ? 320 : 760),
+})
+
+/**
+ * 懒加载缩略图：仅当能力位开启时按片段请求；同 key（节点+量化区间+联数）只发一次。
+ * 失败（null）不写 thumbByNode ⇒ 模板退回色块（spec 图 3）。
+ */
+watchEffect(() => {
+  if (!thumbStripEnabled.value) return
+  const sid = sessionId.value
+  if (!sid) return
+  for (const track of visualTracks.value) {
+    if (track.type !== 'video') continue
+    const inSec = track.sourceInSec ?? 0
+    const outSec = track.sourceOutSec ?? (inSec + clipDurationSec(track))
+    const count = thumbnailTileCountForWidth(axis.secToPx(clipDurationSec(track)))
+    const key = `${track.nodeId}|${Math.floor(inSec)}|${Math.ceil(outSec)}|${count}`
+    if (thumbByNode[track.nodeId]?.key === key) continue
+    if (inflightThumbs.has(key)) continue
+    inflightThumbs.add(key)
+    void fetchVideoThumbnailStrip({
+      sessionId: sid,
+      nodeId: track.nodeId,
+      sourceInSec: inSec,
+      sourceOutSec: outSec,
+      count,
+    })
+      .then((res) => {
+        if (res?.url) thumbByNode[track.nodeId] = { url: res.url, key }
+      })
+      .finally(() => inflightThumbs.delete(key))
+  }
 })
 
 const visualStarts = computed(() => {
@@ -848,6 +886,7 @@ onBeforeUnmount(() => { if (isPlaying.value) videoRef.value?.pause?.() })
               :start-sec="visualStarts.get(track.nodeId) ?? 0"
               :index="i"
               :selected="selectedNodeId === track.nodeId"
+              :thumb="thumbByNode[track.nodeId] ?? null"
               @select="selectClip"
               @trim="onTrim"
             />

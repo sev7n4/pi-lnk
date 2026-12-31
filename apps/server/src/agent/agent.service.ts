@@ -43,6 +43,7 @@ import {
   describeTurnInterruption,
   isVideoTimelineRenderEnabled,
   isVideoFrameCaptureEnabled,
+  isVideoThumbnailStripEnabled,
   type AgentMessageMetadata,
   type CanvasAction,
   type CanvasActionApplier,
@@ -916,6 +917,8 @@ export class AgentService implements OnModuleInit {
       videoTimelineRenderEnabled: isVideoTimelineRenderEnabled(),
       /** 帧截取能力位：与 render 独立（API 镜像自带 ffmpeg，轻量读操作）。 */
       videoFrameCaptureEnabled: isVideoFrameCaptureEnabled(),
+      /** 缩略图条能力位：与 render / frameCapture 独立（打开时间线即自动触发，须能单独关闸）。 */
+      videoThumbnailStripEnabled: isVideoThumbnailStripEnabled(),
     }
   }
 

@@ -82,6 +82,8 @@ export type VideoTimelineRenderState = 'loading' | 'enabled' | 'disabled' | 'unk
 const videoTimelineRenderResult = ref<boolean | null>(null)
 /** 帧截取能力共享探测结果（与 render 独立、同样 fail-closed 四态）。 */
 const videoFrameCaptureResult = ref<boolean | null>(null)
+/** 缩略图条能力共享探测结果（与 render / frameCapture 独立、fail-closed）。 */
+const videoThumbnailStripResult = ref<boolean | null>(null)
 
 let loaded = false
 
@@ -123,6 +125,12 @@ export function useCapabilities() {
         data.data.videoFrameCaptureEnabled === true
           ? true
           : data.data.videoFrameCaptureEnabled === false
+            ? false
+            : null
+      videoThumbnailStripResult.value =
+        data.data.videoThumbnailStripEnabled === true
+          ? true
+          : data.data.videoThumbnailStripEnabled === false
             ? false
             : null
       loaded = true
@@ -185,6 +193,14 @@ export function useCapabilities() {
 
   const videoFrameCaptureEnabled = computed(() => videoFrameCaptureState.value === 'enabled')
 
+  /**
+   * 缩略图条能力：只有明确 true 才启用（fail-closed）。
+   * 缺字段 / 探测失败 / false ⇒ 前端零请求，保持色块（spec 图 3 降级路径）。
+   */
+  const videoThumbnailStripEnabled = computed(
+    () => probed.value && videoThumbnailStripResult.value === true,
+  )
+
   const videoFrameCaptureDisabledReason = computed(() => {
     switch (videoFrameCaptureState.value) {
       case 'enabled':
@@ -211,5 +227,6 @@ export function useCapabilities() {
     videoFrameCaptureState,
     videoFrameCaptureEnabled,
     videoFrameCaptureDisabledReason,
+    videoThumbnailStripEnabled,
   }
 }
