@@ -102,10 +102,36 @@ describe('validateVideoPromptPreset', () => {
     })
   })
 
-  it('rejects time segments on short shots', () => {
+  it('accepts time segments on short shots (2026-12-31 <8s 禁令已删)', () => {
     const value = preset()
     value.timeSegments = [{ startSec: 0, endSec: 5, action: 'one action' }]
+    expect(validateVideoPromptPreset({ preset: value, duration: 5 }).ok).toBe(true)
+  })
+
+  it('still rejects discontinuous time segments on short shots', () => {
+    const value = preset()
+    value.timeSegments = [
+      { startSec: 0, endSec: 2, action: 'first' },
+      { startSec: 3, endSec: 5, action: 'second' },
+    ]
     expect(validateVideoPromptPreset({ preset: value, duration: 5 })).toMatchObject({
+      ok: false,
+      reason: 'invalid_time_segments',
+    })
+  })
+
+  it('accepts decimal-second segments (2.5s-4.5s)', () => {
+    const value = preset()
+    value.timeSegments = [
+      { startSec: 0, endSec: 2.5, action: 'first' },
+      { startSec: 2.5, endSec: 4.5, action: 'second' },
+      { startSec: 4.5, endSec: 7, action: 'third' },
+    ]
+    expect(validateVideoPromptPreset({ preset: value, duration: 7 }).ok).toBe(true)
+  })
+
+  it('still requires segments for 8s continuous take', () => {
+    expect(validateVideoPromptPreset({ preset: preset(), duration: 8 })).toMatchObject({
       ok: false,
       reason: 'invalid_time_segments',
     })
