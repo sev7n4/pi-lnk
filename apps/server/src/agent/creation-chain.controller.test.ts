@@ -132,7 +132,7 @@ function makeHarness(
 				return { count }
 			}),
 		},
-		pendingInterruption: { findFirst: vi.fn(async () => h.gate) },
+		pendingInterruption: { findFirst: vi.fn(async () => h.gate), findMany: vi.fn(async () => (h.gate ? [h.gate] : [])) },
 		story: {
 			findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
 				stories.find((s) => s.id === where.id) ?? null),

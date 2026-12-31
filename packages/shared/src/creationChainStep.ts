@@ -124,10 +124,12 @@ export function decideChainStep(
 		return { kind: 'advance', stageId: stage.stageId, status: 'done' }
 	}
 
-	// ③ 硬门检查（S1 软门不挂起；S4 需 script_freeze 批准；S7 需执行确认）。
-	if (contract.confirmation === 'hard_freeze' && !facts.pendingScriptFreezeApproved && !stage.confirmed) {
-		return { kind: 'handoff', stageId: stage.stageId, reason: 'script_freeze_required' }
-	}
+	// ③ 硬门检查（S1 软门不挂起；S7 需执行确认）。
+	// ⚠️ 2027-01-01 裁决（规格 2027-01-01-per-episode-script-pipeline-design.md D4/D5）：
+	//    `hard_freeze`（S4）的**进入前置 handoff 已删除** ⇒ S4 的冻结闸改「完成闸」，
+	//    由服务端发现路径在 `classifyEpisodeSet` 判 `complete` 之后才征确认（N 集草稿齐才问）。
+	//    旧判据把冻结建模成进入闸，在逐集形态下会在 EP_N 未写、用户未看到定稿时抢答（假绿前提）。
+	//    ⛔ `hard_execute`（S7）前置闸**保留**（执行前必须确认）。
 	if (contract.confirmation === 'hard_execute' && !stage.confirmed) {
 		return { kind: 'handoff', stageId: stage.stageId, reason: 'execution_confirm_required' }
 	}

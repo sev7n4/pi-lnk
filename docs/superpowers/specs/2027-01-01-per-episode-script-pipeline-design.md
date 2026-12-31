@@ -1,6 +1,6 @@
 # 短剧逐集剧本流水线（per-episode）设计规格：S3/S4 逐集 · C2 首集样片 · 冻结清单摘要 · 叙事账本
 
-> 状态：待评审（2027-01-01，含自审修订；§14 三处建议裁决待用户确认后方可进入实现）
+> 状态：已确认并实现（2027-01-01 用户确认 §14 三项：S4 完成闸 / 独立账本文本节点 / 集数写回 `Story.episodeCount`；M1–M5 代码、skill 0.7.0 与门禁已落地，待合并与部署授权）
 > 前置：七步链 P0–P3 已合并（`docs/superpowers/specs/2026-12-27-seven-step-creation-chain-architecture-design.md`、`docs/superpowers/specs/2026-12-28-seven-step-chain-p3-design.md`）；冻结投影裁决 2026-12-29（`docs/superpowers/specs/2026-12-29-creation-chain-auto-create-liveness-freeze-design.md`）
 > 决策来源：`docs/discussion/2026-12-31-script-writing-skill-benchmark-review-discussion.md` §9（用户 2027-01-01 七点裁决）与 §10（自审）
 > 实施计划：`docs/superpowers/plans/2027-01-01-per-episode-script-pipeline.md`
@@ -111,10 +111,12 @@ export function classifyEpisodeSet(items: readonly EpisodeSetInput[], expected: 
 判定序：
 1. 无 `episode` 项 ⇒ `empty`；
 2. 同集号出现两次及以上 ⇒ `invalid:episode_duplicate`；
-3. 排序后存在缺口（含不从 1 起） ⇒ `invalid:episode_sequence_gap`；
-4. `expected > 1` 且存在 `episode > expected` ⇒ `invalid:episode_exceeds_expected`；
+3. `expected > 1` 且存在 `episode > expected` ⇒ `invalid:episode_exceeds_expected`；
+4. 排序后存在缺口（含不从 1 起） ⇒ `invalid:episode_sequence_gap`；
 5. `expected > 1`：连续前缀 `1..k`，`k === expected` ⇒ `complete`，否则 `partial`（`missing = k+1..expected`）；
 6. `expected <= 1`（N 未知，见 D9 回退）：非空且为连续前缀 ⇒ `complete`（保旧行为不假红）。
+
+> **实施期校正（2027-01-01，按 AC-2）**：原稿把「缺口」排在「超 N」之前，会导致 `EP05` 当 N=2 时报 `episode_sequence_gap` 而非 AC-2 要求的 `episode_exceeds_expected`。实现改为**超 N 先于缺口**（重号仍最优先），与 AC-2 三条判据逐条对齐。
 
 ### 5.3 D3 服务端 partial / invalid 处理（取代 F-2 的单条判据）
 

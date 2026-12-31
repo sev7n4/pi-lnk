@@ -51,7 +51,10 @@ describe('decideChainStep', () => {
 		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'repair', stageId: 'S3' })
 	})
 
-	it('AC-3 / AC-11 S4 未冻结 ⇒ handoff（awaiting_user），不写定稿', () => {
+	it('AC-3（2027-01-01 翻转）：S4 冻结闸改「完成闸」⇒ shared 不再前置 handoff，改为 dispatch 交服务端发现后判', () => {
+		// 旧判据「S4 pending 且未批准 ⇒ handoff script_freeze_required」在逐集流水线下是假绿前提：
+		// S4 的 S3 要到 N 集梗概齐才 done，此刻 EP_N 尚未写、用户也没看到定稿 ⇒ 闸抢在事实前面。
+		// 新语义：shared 只派发；服务端在发现到「集号 complete」之后才征冻结确认（规格 D4/D5）。
 		const f = facts({
 			stages: CHAIN_STAGE_IDS.map((stageId) => ({
 				stageId,
@@ -62,7 +65,25 @@ describe('decideChainStep', () => {
 			})),
 			pendingScriptFreezeApproved: false,
 		})
-		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'handoff', stageId: 'S4' })
+		expect(decideChainStep(plan, f, digest)).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+	})
+
+	it('S7 hard_execute 前置闸保留：未确认仍 handoff execution_confirm_required', () => {
+		const f = facts({
+			stages: CHAIN_STAGE_IDS.map((stageId) => ({
+				stageId,
+				status: stageId === 'S7' ? 'pending' as const : 'done' as const,
+				artifactNodeId: stageId === 'S7' ? undefined : `n${stageId}`,
+				artifactHash: stageId === 'S7' ? undefined : `h${stageId}`,
+				confirmed: stageId !== 'S7',
+				autoRerunCount: 0,
+			})),
+		})
+		expect(decideChainStep(plan, f, digest)).toMatchObject({
+			kind: 'handoff',
+			stageId: 'S7',
+			reason: 'execution_confirm_required',
+		})
 	})
 
 	it('AC-11 S1 软门不进入 awaiting_user', () => {
