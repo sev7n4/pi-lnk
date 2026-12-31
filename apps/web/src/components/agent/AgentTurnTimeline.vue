@@ -529,10 +529,13 @@ function onThinkingToggle(part: ThinkingPart, nativeOpen: boolean): void {
  */
 
 /** 容器：dense（活体钉底）收紧行距与字号；其余完全一致（同一套 parts 渲染）。 */
+/** 对话流字号规范（2026-12-31）：本组件根 = 辅助信息基准 --lnk-text-xs（12px）；
+ *  正文 part（kind=text）在模板里单独升到 --lnk-text-sm（13px，与 assistant 气泡同一档）。
+ *  ⛔ 禁止使用 10px 及以下字面量（旧值 10/11px 让 SSE 对话正文明显小于 turn 结束后的简报消息）。 */
 const rootClass = computed(() =>
   props.dense
-    ? 'agent-turn-timeline agent-turn-timeline--dense flex flex-col gap-0.5 text-[10px] leading-snug'
-    : 'agent-turn-timeline flex flex-col gap-1 text-[11px] leading-snug',
+    ? 'agent-turn-timeline agent-turn-timeline--dense flex flex-col gap-0.5 text-[length:var(--lnk-text-xs)] leading-[var(--lnk-lh-xs)]'
+    : 'agent-turn-timeline flex flex-col gap-1 text-[length:var(--lnk-text-xs)] leading-[var(--lnk-lh-xs)]',
 )
 </script>
 
@@ -588,16 +591,18 @@ const rootClass = computed(() =>
           />
         </summary>
         <p
-          class="mt-1 whitespace-pre-wrap text-[var(--neo-text-secondary)]"
+          class="mt-1 whitespace-pre-wrap text-[length:var(--lnk-text-xs)] leading-[var(--lnk-lh-xs)] text-[var(--neo-text-secondary)]"
         >{{ collapseBlankRuns(part.text) }}<span v-if="part.status === 'running'" class="animate-pulse">▊</span></p>
       </details>
 
       <!-- text：dense 不限行（2026-10-17）——原 line-clamp-3 让流式期间只看 3 行、
            收束后气泡接管才显全文，用户感知「整回合结束才一次性吐出」。dense 根本就有
            min(46vh,420px) 限高内滚（见下方 <style>），超长自行滚动，无需截断兜底。 -->
+      <!-- 对话正文（SSE 流式与历史同一条通道）统一到 --lnk-text-sm（13px），与 assistant 气泡
+           （AgentSideRail 的 .agent-bubble）同一档字号/行高 —— 2026-12-31 统一规范。 -->
       <p
         v-else-if="part.kind === 'text'"
-        class="whitespace-pre-wrap text-[var(--neo-fg)]"
+        class="whitespace-pre-wrap text-[length:var(--lnk-text-sm)] leading-[var(--lnk-lh-sm)] text-[var(--neo-fg)]"
       >{{ collapseBlankRuns(part.text) }}<span v-if="isStreamingCursor(part)" class="animate-pulse">▊</span></p>
 
       <!-- subagent_task：子代理任务卡（spec 2026-11-17）——点开详情面板看完整任务+报告；
@@ -639,7 +644,7 @@ const rootClass = computed(() =>
             <span v-else-if="part.status === 'failed'" class="ml-auto text-danger">✗</span>
             <span v-else-if="part.status === 'interrupted'" class="ml-auto text-danger">⏹ 未收到结果</span>
           </summary>
-          <p class="mt-1 whitespace-pre-wrap text-[10px] text-[var(--neo-text-muted)]">{{ part.resultSummary }}</p>
+          <p class="mt-1 whitespace-pre-wrap text-[length:var(--lnk-text-2xs)] text-[var(--neo-text-muted)]">{{ part.resultSummary }}</p>
         </details>
         <div v-else class="flex items-center gap-1.5">
           <span>{{ toolIcon(part) }}</span>
@@ -717,7 +722,7 @@ const rootClass = computed(() =>
           >{{ part.title }}</span>
           <span
             v-if="part.status === 'running' || part.status === 'pending'"
-            class="shrink-0 text-[10px] text-[var(--lnk-text-muted)]"
+            class="shrink-0 text-[length:var(--lnk-text-2xs)] text-[var(--lnk-text-muted)]"
             :class="part.status === 'running' ? 'animate-pulse' : ''"
           >{{ part.status === 'pending' ? '待确认' : `生成中${elapsedLabel(part)}` }}</span>
         </header>
@@ -803,7 +808,7 @@ const rootClass = computed(() =>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
             {{ endStateLabel(part.status) }}
           </span>
-          <span class="min-w-0 flex-1 truncate text-[11px] text-[var(--lnk-text-secondary)]">{{ proposalData(part.nodeId)?.title ?? '提议生成' }}</span>
+          <span class="min-w-0 flex-1 truncate text-[length:var(--lnk-text-xs)] text-[var(--lnk-text-secondary)]">{{ proposalData(part.nodeId)?.title ?? '提议生成' }}</span>
           <button v-if="part.nodeId" type="button" class="tether" data-test="locate-link" @click="onLocate(part.nodeId)">
             <svg class="chain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12h6"/><path d="M11 5h5a4 4 0 0 1 0 8h-1"/><path d="M13 19H8a4 4 0 0 1 0-8h1"/></svg>
             在画布查看节点
@@ -830,7 +835,7 @@ const rootClass = computed(() =>
           </div>
           <span
             v-if="part.status === 'pending_confirm'"
-            class="ml-auto shrink-0 text-[10px] text-[var(--lnk-text-muted)]"
+            class="ml-auto shrink-0 text-[length:var(--lnk-text-2xs)] text-[var(--lnk-text-muted)]"
           >待确认</span>
         </header>
 
@@ -1006,7 +1011,7 @@ const rootClass = computed(() =>
         />
         <p
           v-else
-          class="text-[10px] text-[var(--lnk-text-muted)]"
+          class="text-[length:var(--lnk-text-xs)] text-[var(--lnk-text-muted)]"
           data-test="timeline-question-terminal"
         >{{ part.status === 'answered' ? '已回答' : part.status === 'expired' ? '已超时' : '已跳过' }}</p>
       </div>
@@ -1021,15 +1026,15 @@ const rootClass = computed(() =>
         data-test="timeline-plan"
       >
         <div class="flex items-baseline gap-1.5">
-          <span class="flex-none text-[10px] font-semibold uppercase tracking-wide text-[var(--lnk-text-secondary)]">方案</span>
-          <span class="min-w-0 flex-1 text-xs font-semibold leading-snug text-[var(--lnk-text-primary)]">{{ part.summary }}</span>
+          <span class="flex-none text-[length:var(--lnk-text-2xs)] font-semibold uppercase tracking-wide text-[var(--lnk-text-secondary)]">方案</span>
+          <span class="min-w-0 flex-1 text-[length:var(--lnk-text-xs)] font-semibold leading-snug text-[var(--lnk-text-primary)]">{{ part.summary }}</span>
         </div>
-        <p v-if="part.explanation" class="mt-1 text-[10px] leading-relaxed text-[var(--lnk-text-secondary)]">{{ part.explanation }}</p>
+        <p v-if="part.explanation" class="mt-1 text-[length:var(--lnk-text-2xs)] leading-relaxed text-[var(--lnk-text-secondary)]">{{ part.explanation }}</p>
         <ol class="mt-1.5 space-y-1">
           <li v-for="(step, i) in part.steps" :key="i" class="flex items-baseline gap-1.5">
-            <span class="inline-flex h-4 w-4 flex-none items-center justify-center rounded-full bg-[var(--lnk-accent-subtle)] text-[10px] font-semibold tabular-nums text-[var(--lnk-accent-text)]">{{ i + 1 }}</span>
-            <span class="min-w-0 flex-1 text-xs leading-snug text-[var(--lnk-text-primary)]">{{ step.content }}</span>
-            <span v-if="step.activeForm" class="flex-none text-[10px] text-[var(--lnk-text-muted)]">{{ step.activeForm }}</span>
+            <span class="inline-flex h-4 w-4 flex-none items-center justify-center rounded-full bg-[var(--lnk-accent-subtle)] text-[length:var(--lnk-text-2xs)] font-semibold tabular-nums text-[var(--lnk-accent-text)]">{{ i + 1 }}</span>
+            <span class="min-w-0 flex-1 text-[length:var(--lnk-text-xs)] leading-snug text-[var(--lnk-text-primary)]">{{ step.content }}</span>
+            <span v-if="step.activeForm" class="flex-none text-[length:var(--lnk-text-2xs)] text-[var(--lnk-text-muted)]">{{ step.activeForm }}</span>
           </li>
         </ol>
       </div>
@@ -1630,7 +1635,7 @@ const rootClass = computed(() =>
   padding: 2px 0;
   border: none;
   background: transparent;
-  font-size: 13px;
+  font-size: var(--lnk-text-sm);
   color: var(--lnk-accent-text);
   cursor: pointer;
 }
@@ -1691,7 +1696,7 @@ const rootClass = computed(() =>
   height: 12px;
 }
 .delivery-more__count {
-  font-size: 12px;
+  font-size: var(--lnk-text-xs);
 }
 @media (prefers-reduced-motion: reduce) {
   .delivery-toggle .chevron { transition: none; }
@@ -1701,7 +1706,7 @@ const rootClass = computed(() =>
 /* 子代理任务卡（spec 2026-11-17）——令牌一律 --lnk-* / --agent-*，无新 hex */
 .subagent-task-card { cursor: pointer; transition: background 0.15s ease; }
 .subagent-task-card:hover { background: var(--lnk-surface-canvas); }
-.subagent-avatar { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; background: var(--lnk-hi-bg); color: var(--lnk-hi-text); font-size: 10px; font-weight: 600; }
+.subagent-avatar { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; background: var(--lnk-hi-bg); color: var(--lnk-hi-text); font-size: var(--lnk-text-2xs); font-weight: 600; }
 
 /* B 形态：流尾唯一当前态 + 轮首流内折叠清单（spec 2026-11-22-turn-inline-status-checklist）。
    令牌只用 lnk-*；禁 hi 系令牌（深主题黑底白字）与 neo 前缀；移动端/PC 同构无媒体查询。 */
@@ -1711,7 +1716,7 @@ const rootClass = computed(() =>
   gap: 6px;
   margin: 0 0 4px;
   color: var(--lnk-accent-text);
-  font-size: 11px;
+  font-size: var(--lnk-text-2xs);
 }
 .turn-current-state__dot {
   width: 6px;
@@ -1731,7 +1736,7 @@ const rootClass = computed(() =>
   cursor: pointer;
   padding: 3px 8px;
   color: var(--lnk-text-secondary);
-  font-size: 11px;
+  font-size: var(--lnk-text-2xs);
 }
 .turn-task-checklist__list {
   list-style: none;
@@ -1745,7 +1750,7 @@ const rootClass = computed(() =>
   gap: 5px;
   padding: 2px 0;
   color: var(--lnk-text-secondary);
-  font-size: 11px;
+  font-size: var(--lnk-text-2xs);
   line-height: 1.5;
 }
 .turn-task-checklist__item.is-locatable { cursor: pointer; }

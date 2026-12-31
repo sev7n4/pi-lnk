@@ -143,7 +143,7 @@ const phaseBadge = computed(() => {
   >
     <button
       type="button"
-      class="agent-trace-toggle flex w-full items-center gap-1 text-left text-[11px] text-[var(--neo-text-muted)] hover:text-[var(--neo-text-primary)]"
+      class="agent-trace-toggle flex w-full items-center gap-1 text-left text-[length:var(--lnk-text-xs)] text-[var(--neo-text-muted)] hover:text-[var(--neo-text-primary)]"
       @click="toggle"
     >
       <span class="inline-block w-3 shrink-0">{{ expanded ? '▾' : '▸' }}</span>
@@ -157,7 +157,7 @@ const phaseBadge = computed(() => {
     </button>
     <div v-if="expanded" class="mt-1 space-y-2 pl-4">
       <section v-if="stepCount > 0" data-testid="operation-section">
-        <p class="mb-1 text-[10px] font-medium text-[var(--neo-text-muted)]">操作明细</p>
+        <p class="mb-1 text-[length:var(--lnk-text-2xs)] font-medium text-[var(--neo-text-muted)]">操作明细</p>
         <!-- 2026-10-15（三滚动条治理 2/2）：dense 展开态的步骤 <ul> 仍不加内层滚动——
              限高在**卡片根** `.agent-trace--dense`（唯一允许的内嵌滚动，dock 外层已删除）。
              步骤 <ul> 再加就是卡片内第二层嵌套滚动（治理 1/2 删掉的三滚动条第三条）。
@@ -170,7 +170,7 @@ const phaseBadge = computed(() => {
             v-for="(step, i) in trace.steps"
             :key="step.id"
             data-testid="operation-step"
-            class="agent-trace-step flex items-start gap-1.5 text-[10px] leading-snug"
+            class="agent-trace-step flex items-start gap-1.5 text-[length:var(--lnk-text-2xs)] leading-snug"
             :style="{ animationDelay: `${Math.min(i * 60, 600)}ms` }"
             :class="[
               step.meta?.nodeId ? 'cursor-pointer hover:text-[var(--neo-text-primary)]' : '',

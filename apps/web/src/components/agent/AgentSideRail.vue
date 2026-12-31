@@ -3791,7 +3791,7 @@ defineExpose({
                    看起来就换了张卡片。见下方 .agent-bubble-user--editing 的注释。 -->
               <div
                 v-if="shouldShowMessageBubbleText(msg)"
-                class="agent-bubble text-[13px] leading-relaxed"
+                class="agent-bubble text-[length:var(--lnk-text-sm)] leading-[var(--lnk-lh-sm)]"
                 :class="[
                   msg.role === 'user' ? 'agent-bubble-user' : 'agent-bubble-assistant',
                   isMessageUnderEdit(msg) ? 'agent-bubble-user--editing' : '',
@@ -3837,7 +3837,7 @@ defineExpose({
                 >
                   <textarea
                     v-model="editingDraft"
-                    class="agent-edit-textarea w-full resize-y text-[13px] leading-relaxed outline-none"
+                    class="agent-edit-textarea w-full resize-y text-[length:var(--lnk-text-sm)] leading-[var(--lnk-lh-sm)] outline-none"
                     rows="3"
                     @keydown.meta.enter.prevent="sendEditedUserMessage(msg)"
                     @keydown.ctrl.enter.prevent="sendEditedUserMessage(msg)"
@@ -3952,7 +3952,7 @@ defineExpose({
                 <p
                   v-if="msg.role === 'assistant' && !useTimeline(msg) && !msg.streaming && msg.executionTrace && bubbleSummaryLine(msg)"
                   data-testid="turn-summary-line"
-                  class="mt-1 pl-4 text-[10px] text-[var(--lnk-text-muted)]"
+                  class="mt-1 pl-4 text-[length:var(--lnk-text-2xs)] text-[var(--lnk-text-muted)]"
                 >
                   {{ bubbleSummaryLine(msg) }}
                 </p>

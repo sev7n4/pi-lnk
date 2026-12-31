@@ -22,6 +22,15 @@
 :root[data-theme] {
   /* 字体 / 圆角 / 阴影：跟随设计体系 */
   --el-font-family: var(--lnk-font-sans);
+  /* 字号桥接（2026-12-31 全局字号缩放）：Element Plus 的字号全部走 var(--el-font-size-*)，
+     不桥接则弹层/输入框/消息提示不跟随用户「字体大小」偏好。全部指向 --lnk-text-* 阶梯
+     （该阶梯已乘 --lnk-font-scale），与组件内字号同源。 */
+  --el-font-size-extra-small: var(--lnk-text-xs);
+  --el-font-size-small: var(--lnk-text-sm);
+  --el-font-size-base: var(--lnk-text-base);
+  --el-font-size-medium: var(--lnk-text-md);
+  --el-font-size-large: var(--lnk-text-lg);
+  --el-font-size-extra-large: var(--lnk-text-xl);
   --el-border-radius-base: var(--lnk-radius-sm);
   --el-box-shadow: var(--lnk-shadow-lg);
   --el-box-shadow-light: var(--lnk-shadow-md);

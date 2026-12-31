@@ -32,7 +32,7 @@ const hasHiddenSections = computed(() => sections.value.length > 2)
       :data-section="section.heading"
     >
       <h4 class="text-xs font-medium text-[var(--neo-text)]">{{ section.heading }}</h4>
-      <p class="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--neo-muted)]">
+      <p class="whitespace-pre-wrap text-[length:var(--lnk-text-sm)] leading-[var(--lnk-lh-sm)] text-[var(--neo-muted)]">
         {{ section.body }}
       </p>
     </section>

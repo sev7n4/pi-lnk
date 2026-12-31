@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { enableViaQuery } from './composables/useFeatureFlag'
+import { initFontScale } from './composables/usePreferences'
 import './styles/main.css'
 
 // 2026-10-24 性能修复：element-plus 从**全量注册**改为**按需引入**。
@@ -45,5 +46,9 @@ import 'element-plus/theme-chalk/el-message-box.css'
 // 在创建 app 之前扫描 URL query 启用调试 flag
 // 例：`?feature=selection_batch_generate` 启用本特性灰度
 enableViaQuery()
+
+// 全局字号大小（2026-12-31）：应用级关注点——首屏由 index.html 引导脚本先写一次（防 FOUC），
+// 这里接住偏好变更与「跟随系统」的重算（标签页可见 / 窗口聚焦）。不属于任何页面模块。
+initFontScale()
 
 createApp(App).use(createPinia()).use(router).mount('#app')
