@@ -73,6 +73,7 @@ import { PersistRemoteService } from '../assets/persist-remote.service'
 import { buildDigestUpsertActions } from './canvas-digest.service'
 import { PUBLIC_ASSETS } from '../assets/public-assets.data'
 import { assertAudioKindMatchesModel } from '../studio/audio-kind'
+import { defaultNodeTitle } from './node-default-title'
 import { MaterialService } from '../canvas/material.service'
 import { sanitizeAgentMessageContent } from './agentMessageSanitize'
 import { runWithMessageSeq } from './agent-message-seq'
@@ -1309,7 +1310,11 @@ export class AgentCanvasToolsService {
       const position = item.position ?? placements.get(item.key) ?? { x: 80, y: 80 }
       const defaults = modalityDefaults(nodeType, prefs)
       const nodeData: Record<string, unknown> = {
-        title: item.title,
+        // 2026-12-31 默认命名：标题缺省/空白 ⇒ prompt 摘要 → 中文类型名（不落空串）。
+        title:
+          String(item.title ?? '').trim() ||
+          String(item.prompt ?? '').trim() ||
+          defaultNodeTitle(nodeType),
         manifestKey: item.key,
         prompt: item.prompt ?? '',
         status: 'draft',
@@ -1502,7 +1507,7 @@ export class AgentCanvasToolsService {
     const title =
       (typeof input.title === 'string' && input.title.trim()) ||
       input.prompt.trim() ||
-      targetType
+      defaultNodeTitle(targetType)
     const batch = await this.addNodesBatch({
       sessionId: input.sessionId,
       userId: input.userId,

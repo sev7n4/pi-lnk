@@ -21,6 +21,7 @@ import CanvasRefTargetIcon from '@/components/shared/CanvasRefTargetIcon.vue'
 import { resolveMediaUrl } from '@/services/api-base'
 import { claimAudioPlayback, releaseAudioPlayback } from '@/utils/audioPlayback'
 import type { DeliveryItem } from '@/components/agent/deliverySummary'
+import { defaultArtifactTitle } from '@/components/agent/artifactMeta'
 
 /** 与既有 deliveryDurationLabel 同口径：节点实况 durationMs → m:ss，缺省返回空串。 */
 function durationLabelOf(data?: Record<string, unknown> | null): string {
@@ -87,6 +88,11 @@ const typeLabel = computed(() => {
   return isHtml.value ? 'HTML 文本' : '文本'
 })
 
+/** 标题：part 标题为空时按类型默认名兜底（与时间线/画布同源，不显示空白或「未命名」）。 */
+const displayTitle = computed(
+  () => props.item.title?.trim() || defaultArtifactTitle(props.item.nodeType),
+)
+
 /** 副标题：媒体取节点实况元数据（时长 / 分辨率），文本取可见字数；未知类型不造数。 */
 const subtitle = computed(() => {
   const data = props.node?.data
@@ -104,6 +110,9 @@ const subtitle = computed(() => {
   }
   return '产物'
 })
+
+/** 副标题与标题同文时隐藏（如标题兜底为类型名 ⇒ 不出现「音频 / 音频」两行重复）。 */
+const subtitleText = computed(() => (subtitle.value === displayTitle.value ? '' : subtitle.value))
 
 /** 缩略图：优先 part.url / resolveNodeUrl，其次节点本体 url；图片加载失败回退类型图标。 */
 const thumbSrc = computed(() => {
@@ -251,8 +260,8 @@ onBeforeUnmount(() => {
     class="delivery-text-card"
     :class="{ 'is-actions-visible': actionsVisible }"
     :data-test="'delivery-tile-' + item.nodeId"
-    :aria-label="typeLabel + ' ' + item.title"
-    :title="typeLabel + ' · ' + item.title"
+    :aria-label="typeLabel + ' ' + displayTitle"
+    :title="typeLabel + ' · ' + displayTitle"
     role="button"
     tabindex="0"
     @pointerenter="onPointerEnter"
@@ -365,7 +374,7 @@ onBeforeUnmount(() => {
         aria-hidden="true"
         data-testid="delivery-tile-icon-text"
       ><path d="M5 6.5h14M12 6.5V18" /></svg>
-      <!-- 未知类型：通用产物图标（与已知类型同一张长条卡，零 96px 兜底样式） -->
+      <!-- 未知类型：中性「产物」图标（资产盒 glyph；旧方框＋号是「添加」语义，易误读为按钮） -->
       <svg
         v-else
         class="delivery-text-card__icon"
@@ -377,7 +386,7 @@ onBeforeUnmount(() => {
         stroke-linejoin="round"
         aria-hidden="true"
         data-testid="delivery-tile-icon-unknown"
-      ><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M8 12h8M12 8v8" /></svg>
+      ><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><path d="m3.3 7 8.7 5 8.7-5" /><path d="M12 22V12" /></svg>
       <!-- 视频恒显 ▶：首帧缩略图与图片同貌时唯一稳定区分器 -->
       <span
         v-if="isVideo"
@@ -393,7 +402,7 @@ onBeforeUnmount(() => {
         class="delivery-text-card__play delivery-text-card__play--button delivery-text-card__play--bare"
         data-testid="delivery-tile-play"
         :data-test="'delivery-audio-play-' + item.nodeId"
-        :aria-label="(audioPlaying ? '暂停音频 ' : '播放音频 ') + item.title"
+        :aria-label="(audioPlaying ? '暂停音频 ' : '播放音频 ') + displayTitle"
         :title="audioPlaying ? '暂停音频' : '播放音频'"
         @click.stop="toggleAudioPlay"
       >
@@ -408,8 +417,8 @@ onBeforeUnmount(() => {
       </button>
     </span>
     <span class="delivery-text-card__body">
-      <span class="delivery-text-card__title" data-testid="delivery-tile-name">{{ item.title }}</span>
-      <span class="delivery-text-card__subtitle">{{ subtitle }}</span>
+      <span class="delivery-text-card__title" data-testid="delivery-tile-name">{{ displayTitle }}</span>
+      <span v-if="subtitleText" class="delivery-text-card__subtitle">{{ subtitleText }}</span>
     </span>
     <audio
       v-if="isAudio && audioSrc"
@@ -428,7 +437,7 @@ onBeforeUnmount(() => {
           type="button"
           class="delivery-text-card__edit"
           :data-test="'delivery-edit-' + item.nodeId"
-          :aria-label="'编辑' + entityLabel + ' ' + item.title"
+          :aria-label="'编辑' + entityLabel + ' ' + displayTitle"
           :title="'编辑' + entityLabel"
           @click.stop="emit('edit')"
         >
@@ -438,7 +447,7 @@ onBeforeUnmount(() => {
           type="button"
           class="delivery-text-card__plus"
           :data-test="'delivery-add-' + item.nodeId"
-          :aria-label="'将' + entityLabel + '加入 Agent 引用：' + item.title"
+          :aria-label="'将' + entityLabel + '加入 Agent 引用：' + displayTitle"
           title="加入 Agent 引用"
           @click.stop="emit('addToAgentRef')"
         >
@@ -450,8 +459,8 @@ onBeforeUnmount(() => {
         type="button"
         class="delivery-text-card__locate"
         :data-test="'delivery-locate-' + item.nodeId"
-        :aria-label="'在画布中定位 ' + item.title"
-        :title="'在画布中定位 ' + item.title"
+        :aria-label="'在画布中定位 ' + displayTitle"
+        :title="'在画布中定位 ' + displayTitle"
         @click.stop="emit('locate')"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>

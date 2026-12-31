@@ -116,6 +116,19 @@ describe('parseLinkedOutputsFromToolCalls', () => {
     ])
   })
 
+  it('缺 nodeType / 标题 ⇒ 默认 unknown + 类型名/产物（不落 image/未命名）', () => {
+    const out = parseLinkedOutputsFromToolCalls([
+      { type: 'add_node', payload: { id: 'bare', data: { prompt: '一段提示词' } } },
+      { type: 'add_node', payload: { id: 'empty' } },
+      { type: 'add_node', payload: { id: 'audio-1', nodeType: 'audio', data: {} } },
+    ])
+    expect(out).toEqual([
+      { nodeId: 'bare', title: '一段提示词', nodeType: 'unknown', status: 'done' },
+      { nodeId: 'empty', title: '产物', nodeType: 'unknown', status: 'done' },
+      { nodeId: 'audio-1', title: '音频', nodeType: 'audio', status: 'done' },
+    ])
+  })
+
   it('parses persisted JSON string toolCalls', () => {
     const raw = JSON.stringify([
       {

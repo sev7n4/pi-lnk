@@ -1,6 +1,7 @@
 import type { CanvasAction, LinkedCanvasOutput } from '@lnkpi/shared'
 import type { AgentTaskItem } from './agentTaskProgress'
 import type { ExecutionStep } from './executionTraceReducer'
+import { UNKNOWN_ARTIFACT_NODE_TYPE, defaultArtifactTitle } from './artifactMeta'
 
 export const COLLAPSE_THRESHOLD = 5
 export const COLLAPSE_VISIBLE_COUNT = 5
@@ -103,8 +104,8 @@ function taskItemToOutput(
   if (!item.nodeId) return null
   return {
     nodeId: item.nodeId,
-    title: truncateTitle(item.title),
-    nodeType: item.kind || 'image',
+    title: truncateTitle(item.title || defaultArtifactTitle(item.kind || UNKNOWN_ARTIFACT_NODE_TYPE)),
+    nodeType: item.kind || UNKNOWN_ARTIFACT_NODE_TYPE,
     status: mapTaskStatus(item.status),
   }
 }
@@ -167,14 +168,16 @@ export function parseLinkedOutputsFromToolCalls(
   const normalized = Array.isArray(actions) ? actions : parsePersistedToolCalls(actions)
   return normalized
     .filter((action) => action.type === 'add_node' && action.payload?.id)
-    .map((action) => ({
-      nodeId: action.payload!.id!,
-      title: truncateTitle(
-        String(action.payload!.data?.title || action.payload!.data?.prompt || '未命名'),
-      ),
-      nodeType: String(action.payload!.nodeType || 'image'),
-      status: inferStatusFromNodeData(action.payload!.data),
-    }))
+    .map((action) => {
+      const nodeType = String(action.payload!.nodeType || UNKNOWN_ARTIFACT_NODE_TYPE)
+      const custom = String(action.payload!.data?.title || action.payload!.data?.prompt || '').trim()
+      return {
+        nodeId: action.payload!.id!,
+        title: truncateTitle(custom || defaultArtifactTitle(nodeType)),
+        nodeType,
+        status: inferStatusFromNodeData(action.payload!.data),
+      }
+    })
 }
 
 export function resolveMessageOutputs(opts: {

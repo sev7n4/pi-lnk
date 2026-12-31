@@ -23,6 +23,13 @@ import {
   canvasActionLabel,
   formatDuration,
 } from '@/components/agent/executionStepLabels'
+import {
+  ARTIFACT_TITLE_MAX_LEN,
+  UNKNOWN_ARTIFACT_NODE_TYPE,
+  defaultArtifactTitle,
+  isPlaceholderArtifactTitle,
+  resolveArtifactNodeTitle,
+} from '@/components/agent/artifactMeta'
 
 /** ask_user 题面单项（与 `ask_user` 事件 data.questions 形态完全一致）。 */
 export type QuestionItem = {
@@ -737,9 +744,10 @@ export function llmRetryStatusText(data: {
  * 产物卡建卡 meta 三段取值链（2026-12-31 跨回合 propose 修复）：
  * ① `pendingNodeMeta`（同回合 add_node 暂存，现行为主路径）→
  * ② `nodeMetaLookup`（画布节点实况，跨回合/重放兜底——节点建于先前回合时①必 miss）→
- * ③ 结构兜底 `'image'`/`'未命名'`（与旧版一致；②注入后③在生产路径不可达，
- *    仅 store 未注入 lookup 或节点已被删除时出现）。
- * 标题与 add_node 暂存口径一致：截断到 20 字符。
+ * ③ 结构兜底（2026-12-31 默认值治理）：类型 `'unknown'` + 标题「产物」。
+ *    ⛔ 不再兜底 `'image'`/`'未命名'`——未知节点不得冒充图片（假图标 + `<img src=mp4>`），
+ *    缺省标题走类型名（与画布既有命名规则同源，见 artifactMeta.ts）。
+ * 标题截断 20 字符（与 add_node 暂存口径一致）。
  */
 export function resolveArtifactNodeMeta(
   timeline: TurnTimeline,
@@ -749,12 +757,19 @@ export function resolveArtifactNodeMeta(
   if (staged) return staged
   const live = timeline.nodeMetaLookup?.(nodeId)
   if (live) {
+    const nodeType = live.nodeType?.trim() || UNKNOWN_ARTIFACT_NODE_TYPE
+    const liveTitle = live.title?.trim()
     return {
-      nodeType: live.nodeType ?? 'image',
-      title: live.title ? String(live.title).slice(0, 20) : '未命名',
+      nodeType,
+      title: liveTitle
+        ? liveTitle.slice(0, ARTIFACT_TITLE_MAX_LEN)
+        : defaultArtifactTitle(nodeType),
     }
   }
-  return { nodeType: 'image', title: '未命名' }
+  return {
+    nodeType: UNKNOWN_ARTIFACT_NODE_TYPE,
+    title: defaultArtifactTitle(UNKNOWN_ARTIFACT_NODE_TYPE),
+  }
 }
 
 export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent): void {
@@ -1045,11 +1060,11 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
         // 用户**确认**（waiting_user resolved→confirmed）才真正建卡——此时卡天然排在 proposal 之后。
         // （2026-11-04 修正：此前写「待 node_status 进入生成生命周期才建卡」，但 node_status 无服务端
         // 生产者、且画布对账只回填已存在的卡 ⇒ 卡永不出现；建卡时机改到确认点，见 waiting_user 分支。）
-        const nodeType = String(action.payload?.nodeType || 'image')
-        // title/prompt 都在 payload.data 里（CanvasAction 无顶层 title，见 deriveLinkedOutputs）
-        const title = String(
-          action.payload?.data?.title || action.payload?.data?.prompt || '未命名',
-        ).slice(0, 20)
+        // 2026-12-31 默认值治理：缺 nodeType 不再冒充 'image'；标题走统一链
+        // （显式 title → label → prompt 摘要 → 类型名），不再落「未命名」。
+        const nodeType = String(action.payload?.nodeType || '').trim() || UNKNOWN_ARTIFACT_NODE_TYPE
+        const data = action.payload?.data ?? undefined
+        const title = resolveArtifactNodeTitle(nodeType, data)
         timeline.pendingNodeMeta[String(nodeId)] = { nodeType, title }
         return
       }
@@ -1472,10 +1487,19 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
               : item.status === 'running' || item.status === 'retrying'
                 ? 'running'
                 : 'done'
+          // 2026-12-31 默认值治理：类型/标题同链取画布实况（resolveArtifactNodeMeta），
+          // ⛔ 不再硬编码 nodeType:'image'（未知/音视频产物被标成图片 ⇒ 假图标 + 错误渲染）。
+          // 标题优先级：画布真实节点名 → 任务项标题 → 类型默认名（均为兜底不造数）。
+          const meta = resolveArtifactNodeMeta(timeline, nodeId)
+          const itemTitle = String((item as { title?: string }).title ?? '').trim()
+          const placeholderMetaTitle = isPlaceholderArtifactTitle(meta.title, meta.nodeType)
+          const title = String(
+            (placeholderMetaTitle && itemTitle ? itemTitle : meta.title) || '产物',
+          ).slice(0, ARTIFACT_TITLE_MAX_LEN)
           upsertArtifact(timeline, {
             nodeId,
-            nodeType: 'image',
-            title: String((item as { title?: string }).title ?? '批量生成任务').slice(0, 20),
+            nodeType: meta.nodeType,
+            title,
             status,
             errorText:
               item.status === 'failed'
@@ -1542,7 +1566,10 @@ function upsertArtifact(
   if (existing) {
     existing.status = data.status
     if (data.url) existing.url = data.url
-    if (data.title && existing.title === '未命名') existing.title = data.title
+    // 2026-12-31 默认值治理：占位标题（含旧「未命名」与新的类型默认名）可被真实标题覆盖。
+    if (data.title && isPlaceholderArtifactTitle(existing.title, existing.nodeType)) {
+      existing.title = data.title
+    }
     if (data.status === 'failed') existing.errorText = data.errorText ?? '生成失败，可重试'
     return
   }

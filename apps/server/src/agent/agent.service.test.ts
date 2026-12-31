@@ -48,9 +48,19 @@ describe('deriveLinkedOutputs', () => {
       },
     ]
 
+    // 2026-12-31 默认值治理：缺 nodeType 不再冒充 image，缺标题不再落「未命名」
     expect(deriveLinkedOutputs(actions)).toEqual([
-      { nodeId: 'node-1', title: '这是一段非常非常非常非常非常非常非常非常', nodeType: 'image', status: 'done' },
-      { nodeId: 'node-2', title: '未命名', nodeType: 'image', status: 'done' },
+      { nodeId: 'node-1', title: '这是一段非常非常非常非常非常非常非常非常', nodeType: 'unknown', status: 'done' },
+      { nodeId: 'node-2', title: '产物', nodeType: 'unknown', status: 'done' },
+    ])
+  })
+
+  it('缺标题且缺 nodeType 时按类型名兜底（audio ⇒ 音频，不落英文 token/未命名）', () => {
+    const actions: CanvasAction[] = [
+      { type: 'add_node', payload: { id: 'audio-1', nodeType: 'audio', data: {} } },
+    ]
+    expect(deriveLinkedOutputs(actions)).toEqual([
+      { nodeId: 'audio-1', title: '音频', nodeType: 'audio', status: 'done' },
     ])
   })
 

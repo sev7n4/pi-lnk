@@ -76,12 +76,12 @@ describe('turnTimeline — 跨回合 propose 建卡 meta 取值链（resolveArti
     expect(part!.status).toBe('running')
   })
 
-  it('lookup 落空（节点已删/未注入）⇒ 旧行为兜底 image/未命名 不变', () => {
+  it('lookup 落空（节点已删/未注入）⇒ 兜底 unknown/产物，不再冒充 image/未命名', () => {
     const tl = createTurnTimeline()
     for (const e of proposeResolved('ghost')) applyTimelineEvent(tl, e)
     const part = artifactOf(tl, 'ghost')
-    expect(part!.nodeType).toBe('image')
-    expect(part!.title).toBe('未命名')
+    expect(part!.nodeType, '未知类型不冒充 image（避免假图片图标 + <img> 渲染失败）').toBe('unknown')
+    expect(part!.title, '缺省标题回落中性「产物」').toBe('产物')
   })
 
   it('同回合暂存（pendingNodeMeta）优先于 lookup —— 现行为零回归', () => {
@@ -94,12 +94,43 @@ describe('turnTimeline — 跨回合 propose 建卡 meta 取值链（resolveArti
     expect(part!.title).toBe('同回合音频')
   })
 
-  it('lookup 只给 title 不给 nodeType ⇒ 类型仍兜底 image，标题取实况', () => {
+  it('lookup 只给 title 不给 nodeType ⇒ 类型兜底 unknown（不冒充 image），标题取实况', () => {
     const tl = createTurnTimeline()
     tl.nodeMetaLookup = () => ({ title: '只有标题' })
     const meta = resolveArtifactNodeMeta(tl, 'n-x')
-    expect(meta.nodeType).toBe('image')
+    expect(meta.nodeType).toBe('unknown')
     expect(meta.title).toBe('只有标题')
+  })
+
+  it('lookup 命中但节点无标题 ⇒ 回落类型默认名（不出现「未命名」）', () => {
+    const tl = createTurnTimeline()
+    tl.nodeMetaLookup = () => ({ nodeType: 'audio' })
+    expect(resolveArtifactNodeMeta(tl, 'a-empty')).toEqual({ nodeType: 'audio', title: '音频' })
+
+    tl.nodeMetaLookup = () => ({ nodeType: 'image', title: '标题优先' })
+    expect(resolveArtifactNodeMeta(tl, 'i-named')).toEqual({
+      nodeType: 'image',
+      title: '标题优先',
+    })
+  })
+
+  it('add_node 缺 nodeType / 标题 ⇒ 暂存 unknown/产物 或类型默认名（不落 image/未命名）', () => {
+    const tl = createTurnTimeline()
+    applyTimelineEvent(tl, {
+      type: 'canvas_action',
+      data: { type: 'add_node', payload: { id: 'bare' } } as never,
+    })
+    expect(tl.pendingNodeMeta['bare']).toEqual({ nodeType: 'unknown', title: '产物' })
+    applyTimelineEvent(tl, {
+      type: 'canvas_action',
+      data: {
+        type: 'add_node',
+        payload: { id: 'audio-bare', nodeType: 'audio', data: { prompt: '一段很长的提示词摘要用来兜底标题' } },
+      } as never,
+    })
+    const staged = tl.pendingNodeMeta['audio-bare']
+    expect(staged.nodeType).toBe('audio')
+    expect(staged.title).toBe('一段很长的提示词摘要用来兜底标题'.slice(0, 20))
   })
 
   it('node_status 早到兜底建卡路径：同链回落画布实况（跨回合同族风险）', () => {
@@ -155,7 +186,7 @@ describe('turnTimeline — node_meta_correct 纠偏事件（自愈通道）', ()
   it('既有 image 卡被纠为 video + 真实标题（存量/重放兜底错的修复）', () => {
     const tl = createTurnTimeline()
     for (const e of proposeResolved('video-1')) applyTimelineEvent(tl, e)
-    expect(artifactOf(tl, 'video-1')!.nodeType).toBe('image')
+    expect(artifactOf(tl, 'video-1')!.nodeType).toBe('unknown')
 
     applyTimelineEvent(tl, {
       type: 'node_meta_correct',
@@ -183,7 +214,7 @@ describe('turnTimeline — node_meta_correct 纠偏事件（自愈通道）', ()
       data: { nodeId: 'video-1', nodeType: 'video' },
     })
     expect(artifactOf(tl, 'video-1')!.nodeType).toBe('video')
-    expect(artifactOf(tl, 'video-1')!.title).toBe('未命名')
+    expect(artifactOf(tl, 'video-1')!.title, '只纠类型不纠标题：标题保持占位「产物」').toBe('产物')
 
     applyTimelineEvent(tl, {
       type: 'node_meta_correct',
@@ -206,5 +237,43 @@ describe('turnTimeline — node_meta_correct 纠偏事件（自愈通道）', ()
     expect(artifactOf(tl, 'n1')!.title).toBe('合法标题')
     applyTimelineEvent(tl, { type: 'node_meta_correct', data: { nodeId: 'n1', title: '   ' } })
     expect(artifactOf(tl, 'n1')!.title).toBe('合法标题')
+  })
+})
+
+
+describe('turnTimeline — task_update / task_list 建卡走统一取值链（不再硬编码 image）', () => {
+  it('带 nodeId 的 task_update：类型来自画布实况（video），标题优先真实节点名', () => {
+    const tl = createTurnTimeline()
+    tl.nodeMetaLookup = (id) =>
+      id === 'v-task' ? { nodeType: 'video', title: '屎壳郎滚球 10s' } : undefined
+    applyTimelineEvent(tl, {
+      type: 'task_update',
+      data: { id: 't1', title: '生成素材', status: 'running', nodeId: 'v-task' },
+    })
+    const part = artifactOf(tl, 'v-task')!
+    expect(part.nodeType, '⛔ 不再硬编码 image').toBe('video')
+    expect(part.title, '真实节点名优先于任务项标题').toBe('屎壳郎滚球 10s')
+    expect(part.status).toBe('running')
+  })
+
+  it('task_list 带 nodeId 项：无画布实况 ⇒ unknown + 任务项标题兜底；有实况 ⇒ 用实况类型', () => {
+    const tl = createTurnTimeline()
+    tl.nodeMetaLookup = (id) =>
+      id === 'a-task' ? { nodeType: 'audio', title: '音频' } : undefined
+    applyTimelineEvent(tl, {
+      type: 'task_list',
+      data: {
+        items: [
+          { id: 't1', title: '生成音频', status: 'running', nodeId: 'a-task' },
+          { id: 't2', title: '生成配乐', status: 'running', nodeId: 'orphan-task' },
+        ],
+      },
+    })
+    const audioPart = artifactOf(tl, 'a-task')!
+    expect(audioPart.nodeType).toBe('audio')
+    expect(audioPart.title, '实况标题为类型占位名 ⇒ 采用更具体的任务项标题').toBe('生成音频')
+    const orphanPart = artifactOf(tl, 'orphan-task')!
+    expect(orphanPart.nodeType, '查无实况不冒充 image').toBe('unknown')
+    expect(orphanPart.title).toBe('生成配乐')
   })
 })

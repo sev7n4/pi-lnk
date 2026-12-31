@@ -12,6 +12,7 @@ import { ModuleRef } from '@nestjs/core'
 import type { AgentStreamEvent } from '@lnkpi/agent'
 import { CANVAS_ACTION_APPLIER, defaultCanvasActionApplier } from './canvas-action-applier'
 import { findUnfilledDraftTextNodes } from './turn-text-node-guard'
+import { defaultNodeTitle } from './node-default-title'
 import {
   alignIntendedContent,
   buildBackfillActions,
@@ -260,12 +261,17 @@ export function buildTurnMetadata(input: {
 export function deriveLinkedOutputs(actions: CanvasAction[]): LinkedCanvasOutput[] {
   return actions
     .filter((a) => a.type === 'add_node' && a.payload?.id)
-    .map((a) => ({
-      nodeId: a.payload.id!,
-      title: String(a.payload.data?.title || a.payload.data?.prompt || '未命名').slice(0, 20),
-      nodeType: String(a.payload.nodeType || 'image'),
-      status: 'done' as const,
-    }))
+    .map((a) => {
+      // 2026-12-31 默认值治理：缺 nodeType 不再冒充 'image'，缺标题走类型名（不落「未命名」）。
+      const nodeType = String(a.payload.nodeType || 'unknown')
+      const custom = String(a.payload.data?.title || a.payload.data?.prompt || '').trim()
+      return {
+        nodeId: a.payload.id!,
+        title: (custom || defaultNodeTitle(nodeType)).slice(0, 20),
+        nodeType,
+        status: 'done' as const,
+      }
+    })
 }
 
 // ── P1c 清债（账本投影，spec 2026-11-11-sse-p1c-ledger-projection-metadata-shrink §2.1）──

@@ -537,3 +537,41 @@ describe('AgentDeliveryLongCard — 未知类型产物零兜底样式', () => {
     w.unmount()
   })
 })
+
+describe('AgentDeliveryLongCard — 默认标题与默认图标（2026-12-31 默认值治理）', () => {
+  it('通用产物图标改为中性资产盒 glyph（不再是方框加号「添加」语义）', () => {
+    const w = mountCard(textItem({ nodeId: 'u1', nodeType: 'mystery', title: '未知产物' }), null)
+    const html = w.find('[data-testid="delivery-tile-icon-unknown"]').html()
+    expect(html, '中性产物 icon（package box）').toContain('M12 22V12')
+    expect(html, '旧方框＋号（添加语义）已移除').not.toContain('M8 12h8M12 8v8')
+    w.unmount()
+  })
+
+  it('标题为空 ⇒ 回落类型默认名（音频），副标题同文时隐藏不重复渲染', () => {
+    const w = mountCard(
+      textItem({ nodeId: 'a1', nodeType: 'audio', title: '' }),
+      { id: 'a1', type: 'audio', data: { url: '/api/uploads/x/voice.mp3' } },
+    )
+    expect(w.find('[data-testid="delivery-tile-name"]').text()).toBe('音频')
+    expect(w.find('.delivery-text-card__subtitle').exists(), '不出现「音频 / 音频」两行同文').toBe(false)
+    expect(w.find('[data-test="delivery-locate-a1"]').attributes('aria-label')).toBe('在画布中定位 音频')
+    w.unmount()
+  })
+
+  it('未知类型且标题为空 ⇒ 标题与副标题都兜底「产物」，副标题隐藏', () => {
+    const w = mountCard(textItem({ nodeId: 'u2', nodeType: 'mystery', title: '   ' }), null)
+    expect(w.find('[data-testid="delivery-tile-name"]').text()).toBe('产物')
+    expect(w.find('.delivery-text-card__subtitle').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('标题与副标题不同文时副标题照常渲染（已有语义零回归）', () => {
+    const w = mountCard(
+      textItem({ nodeId: 'a2', nodeType: 'audio', title: '' }),
+      { id: 'a2', type: 'audio', data: { durationMs: 65000 } },
+    )
+    expect(w.find('[data-testid="delivery-tile-name"]').text()).toBe('音频')
+    expect(w.find('.delivery-text-card__subtitle').text()).toBe('1:05')
+    w.unmount()
+  })
+})
