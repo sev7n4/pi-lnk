@@ -1,13 +1,17 @@
 #!/usr/bin/env npx tsx
 /**
- * `drama-script-writing` 独立 S3 分集梗概层静态门禁
+ * `drama-script-writing` 独立 S3 分集梗概层 + 逐集剧本流水线静态门禁
  * （spec 2026-12-27-seven-step-creation-chain-architecture-design.md §5.2；
- *  task-5-brief.md Step 1–4）
+ *  spec 2027-01-01-per-episode-script-pipeline-design.md §5.11 / D11；0.7.0 同改）
  *
  * 锁住五条不变量：
- *   ① 存在独立 S3 段落标题「分集梗概」，且分层表把 S2 全剧大纲与 S3 分集梗概分开；
+ *   ① 存在独立 S3 段落标题「分集梗概」，且分层表把 S2 全剧大纲与 S3 分集梗概分开
+ *      （并登记每集流水账本 `本集流水 · EPnn · <剧名>`）；
  *   ② 存在「一集一节点」与节点名 `EPnn 梗概`（一集一节点，一句话反转钩子 + 情绪目标 / 时长目标）；
- *   ③ 存在「S4 剧本消费 S3 节点 id 全集」交接句，剧本冻结前不得写定稿；
+ *   ③ 逐集协议：`EPk 承接只读上一集流水`、账本五小节、账本标题硬禁令、C2 软检查点、
+ *      「逐集原样重写」与「全 N 集清单摘要」冻结口径、剧本冻结前不得写定稿；
+ *      **旧整段交接句**（S4 剧本消费 S3 节点 id 全集 / 先回读全部 EPnn 梗概 / 全部梗概落盘后自动接力 S4）
+ *      必须已删除（防回流）；
  *   ④ description 与反例划界原文保持不变（广告 / 带货 / UGC 口播 / 企业宣传不走本 skill，硬分流）；
  *   ⑤ 变异自检：把关键句改坏一处，本脚本必须 exit 1（Minor 16：经环境变量注入变异文本，
  *      绝不改写被跟踪的 SKILL.md，无信号中断残留风险）。
@@ -50,7 +54,7 @@ function checkContract(text: string): string[] {
   }
 
   // 版本与 description 硬分流原文
-  expect('version 必须为 "0.6.0"', /^version:\s*"0\.6\.0"\s*$/m)
+  expect('version 必须为 "0.7.0"', /^version:\s*"0\.7\.0"\s*$/m)
   const descLine = text.split(/\r?\n/).find((l) => l.startsWith('description: '))
   if (!descLine) {
     missing.push('找不到 description 行')
@@ -66,9 +70,11 @@ function checkContract(text: string): string[] {
   const outlineRow = rows.find((l) => l.includes('全剧大纲 · <剧名>'))
   const synopsisRow = rows.find((l) => l.includes('EPnn 梗概 · <剧名>'))
   const scriptRow = rows.find((l) => l.includes('EPnn 剧本 · <剧名>'))
+  const ledgerRow = rows.find((l) => l.includes('本集流水 · EPnn · <剧名>'))
   if (!outlineRow) missing.push('分层表缺 `全剧大纲 · <剧名>` 节点命名')
   if (!synopsisRow) missing.push('分层表缺 `EPnn 梗概 · <剧名>` 节点命名')
   if (!scriptRow) missing.push('分层表缺 `EPnn 剧本 · <剧名>` 节点命名')
+  if (!ledgerRow) missing.push('分层表缺 `本集流水 · EPnn · <剧名>` 账本节点命名')
   if (outlineRow && mdPattern('人物关系 + 反转轮换表 + 卡点位置').test(outlineRow) === false) {
     missing.push('分层表「全剧大纲」行未与分集梗概拆分（应只含人物关系 + 反转轮换表 + 卡点位置）')
   }
@@ -82,14 +88,31 @@ function checkContract(text: string): string[] {
   expect('缺少「一句话反转钩子」', mdPattern('一句话反转钩子'))
   expect('缺少「情绪目标 / 时长目标」', mdPattern('情绪目标 / 时长目标'))
   expect('步骤 3 未声明「不再在正文内嵌分集梗概全文」', mdPattern('不再在正文内嵌分集梗概全文'))
-  expect('缺少步骤 3b 独立分集梗概层', mdPattern('3b. 分集梗概'))
-  expect('步骤 3b 未声明逐集建 `EPnn 梗概` text 节点', mdPattern('逐集建 EPnn 梗概 text 节点'))
+  expect('缺少逐集建 `EPnn 梗概` text 节点', mdPattern('逐集建 EPnn 梗概 text 节点'))
 
-  // ③ S4 消费 S3 节点 id 全集交接句 + 冻结前不得写定稿
-  expect('缺少「S4 剧本消费 S3 节点 id 全集」交接句', mdPattern('S4 剧本消费 S3 节点 id 全集'))
-  expect('缺少「先回读全部 EPnn 梗概 节点 id 全集」', mdPattern('先回读全部 EPnn 梗概 节点 id 全集'))
-  expect('缺少「剧本冻结前不得写定稿」', mdPattern('剧本冻结前不得写定稿'))
+  // ③ 逐集协议（0.7.0）：每集梗概→同集剧本草稿→本集流水账本→下一集；C2；冻结口径 v2
   expect('缺少逐集建 `EPnn 剧本` 节点', mdPattern('逐集建 EPnn 剧本 节点'))
+  expect('缺少「剧本冻结前不得写定稿」', mdPattern('剧本冻结前不得写定稿'))
+  expect('缺少「EPk 承接只读上一集流水」逐集承接句', mdPattern('EPk 承接只读上一集流水'))
+  expect('缺少账本节点名 `本集流水 · EPnn · <剧名>`', mdPattern('本集流水 · EPnn · <剧名>'))
+  expect('缺少账本小节「分场清单」', mdPattern('分场清单'))
+  expect('缺少账本小节「待兑现承诺」', mdPattern('待兑现承诺'))
+  expect('缺少账本标题硬禁令「标题不得以 EPnn 开头」', mdPattern('标题不得以 EPnn 开头'))
+  expect('缺少「C2 软检查点」', mdPattern('C2 软检查点'))
+  expect('C2 未声明「不是冻结门」', mdPattern('不是冻结门'))
+  expect('缺少「逐集原样重写」定稿写入协议', mdPattern('逐集原样重写'))
+  expect('缺少「全 N 集清单摘要」冻结口径', mdPattern('全 N 集清单摘要'))
+  expect('缺少冻结后摘要不符判 `script_modified_after_freeze`', mdPattern('script_modified_after_freeze'))
+
+  // ③' 防回流：0.6.0 的整段交接句必须已从**正文**删除（变更记录里的历史记述不算）
+  const body = text.split(/\r?\n##\s*变更记录/)[0] ?? text
+  for (const legacy of [
+    'S4 剧本消费 S3 节点 id 全集',
+    '先回读全部 EPnn 梗概',
+    '全部梗概节点非空正文落盘后自动接力 S4',
+  ]) {
+    if (mdPattern(legacy).test(body)) missing.push(`旧整段交接句仍在（0.7.0 必须删除）：「${legacy}」`)
+  }
   return missing
 }
 
@@ -118,11 +141,15 @@ if (errors.length) {
 
 // 变异自检：内存变异多组关键句，确认每组都能被判据捕获
 const mutationTargets = [
-  ['S4 剧本消费 S3 节点 id 全集', 'S4 剧本消费 S2 大纲节点'],
+  ['EPk 承接只读上一集流水', 'EPk 承接可读上一集全文'],
   ['一集一节点', '一集多节点'],
   ['独立 S3 层 · 分集梗概', '独立 S3 层 · 废弃段落'],
   ['不走本 skill', '走本 skill'],
   ['剧本冻结前不得写定稿', '剧本冻结前可写定稿'],
+  ['C2 软检查点', '跳过 C2 直接冻结'],
+  ['逐集原样重写', '一次性写定稿'],
+  ['本集流水 · EPnn · <剧名>', '流水账本'],
+  ['全 N 集清单摘要', '单节点正文摘要'],
 ] as const
 for (const [needle, broken] of mutationTargets) {
   if (!original.includes(needle)) {
@@ -137,8 +164,8 @@ for (const [needle, broken] of mutationTargets) {
 }
 
 // 真·子进程变异自检：经环境变量注入变异文本 ⇒ 子调用 exit 1，绝不改写磁盘 SKILL.md
-const diskNeedle = 'S4 剧本消费 S3 节点 id 全集'
-const diskBroken = 'S4 剧本消费 S2 大纲节点'
+const diskNeedle = 'EPk 承接只读上一集流水'
+const diskBroken = 'EPk 承接可读上一集全文'
 if (!original.includes(diskNeedle)) {
   console.error('变异自检失败：子进程变异找不到关键句')
   process.exit(1)
@@ -149,7 +176,7 @@ const res = spawnSync('npx', ['tsx', scriptPath], {
   env: { ...process.env, [SELFTEST_ENV]: '1', [SELFTEST_TEXT_ENV]: mutatedDiskText },
   encoding: 'utf8',
 })
-if (res.status !== 1 || !(res.stderr ?? '').includes('S4 剧本消费 S3 节点 id 全集')) {
+if (res.status !== 1 || !(res.stderr ?? '').includes('EPk 承接只读上一集流水')) {
   console.error(`变异自检失败：改坏关键句后子调用退出码为 ${res.status ?? 'null'}（期望 1 且含精确失败名）`)
   console.error(res.stdout ?? '')
   console.error(res.stderr ?? '')

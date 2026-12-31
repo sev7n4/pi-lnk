@@ -54,6 +54,52 @@ export interface DiscoveredArtifact {
 }
 
 /**
+ * 集号集合判定（spec `docs/superpowers/specs/2027-01-01-per-episode-script-pipeline-design.md`
+ * D2 / §5.2）。**唯一口径**：链发现校验（S3/S4）、S4 完成闸、冻结清单摘要三处共用本函数
+ * （禁各写一份「集数是否齐」）。
+ *
+ * 逐集流水线下 S3/S4 是「逐集累计」的：`partial` = 进行中（不是失败），`invalid` 才是真失败。
+ * 判定序（实施时按 AC-2 校正过一次，见规格 §5.2 注）：
+ *   ① 无集号项 ⇒ `empty`；
+ *   ② 同集号重复 ⇒ `invalid:episode_duplicate`；
+ *   ③ `expected > 1` 且存在 `episode > expected` ⇒ `invalid:episode_exceeds_expected`
+ *      （**先于**缺口判定：`EP05 当 N=2` 必须报「超出期望集数」而不是被缺口抢答）；
+ *   ④ 排序后不构成「从 1 起的连续整数」⇒ `invalid:episode_sequence_gap`；
+ *   ⑤ `expected > 1`：长度等于 expected ⇒ `complete`，否则 `partial`（`missing` = 前缀之后的集号）；
+ *   ⑥ `expected <= 1`（N 未知）⇒ 非空连续前缀即 `complete`（保旧整段行为不假红）。
+ */
+export interface EpisodeSetInput {
+	/** 集号（1..99）；缺省项被忽略（非 S3/S4 产物无集号）。 */
+	episode?: number
+}
+
+export type EpisodeSetVerdict =
+	| { kind: 'empty' }
+	| { kind: 'partial'; present: number[]; missing: number[] }
+	| { kind: 'complete'; present: number[] }
+	| { kind: 'invalid'; reason: 'episode_duplicate' | 'episode_sequence_gap' | 'episode_exceeds_expected' }
+
+export function classifyEpisodeSet(items: readonly EpisodeSetInput[], expected: number): EpisodeSetVerdict {
+	const episodes = items
+		.map((it) => it?.episode)
+		.filter((e): e is number => typeof e === 'number' && Number.isInteger(e) && e >= 1)
+	if (episodes.length === 0) return { kind: 'empty' }
+	const present = [...episodes].sort((a, b) => a - b)
+	if (new Set(present).size !== present.length) return { kind: 'invalid', reason: 'episode_duplicate' }
+	const exp = typeof expected === 'number' && Number.isFinite(expected) && expected > 1 ? Math.floor(expected) : 0
+	if (exp > 0 && present[present.length - 1]! > exp) {
+		return { kind: 'invalid', reason: 'episode_exceeds_expected' }
+	}
+	for (let i = 0; i < present.length; i++) {
+		if (present[i] !== i + 1) return { kind: 'invalid', reason: 'episode_sequence_gap' }
+	}
+	if (exp <= 0 || present.length === exp) return { kind: 'complete', present }
+	const missing: number[] = []
+	for (let e = present.length + 1; e <= exp; e++) missing.push(e)
+	return { kind: 'partial', present, missing }
+}
+
+/**
  * 发现结果的三态（**必须区分「不需发现」与「发现不到」**）：
  * - `discovered`：找到合规产物（`found` 非空）；
  * - `not_discoverable`：该阶段**不需**画布发现（S1 / S6 / S7）⇒ 上层按「无指令」既有语义处理；
