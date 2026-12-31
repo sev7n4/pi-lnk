@@ -12,18 +12,53 @@
  */
 import { upstreamFetch } from '@lnkpi/agent'
 import { withTimeout } from '../../http-timeout.util'
+import { isNoProxyHost, isProxyConfigured, loadDirectDispatcher } from '../../provider/outbound-fetch'
 
 export interface HttpGetOptions {
   /** 硬超时（ms）。默认 5000。黑洞连接下最坏该时长内 reject。 */
   timeoutMs?: number
+  /** 测试注入缝：直连 dispatcher（生产由 undici Agent 动态加载）。 */
+  directDispatcher?: unknown
 }
 
 export const DEFAULT_HTTP_TIMEOUT_MS = 5000
 
-/** 统一出网 GET 端口：封装 upstreamFetch + 硬超时护栏。 */
+function parseUrl(url: string): URL | null {
+  try {
+    return new URL(url)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 统一出网 GET 端口：封装 upstreamFetch + 硬超时护栏。
+ *
+ * 2026-12-31 生产取证：容器带 `HTTP(S)_PROXY` + `NODE_USE_ENV_PROXY=1`，代理隧道对外域不可用
+ * （hima.auto 经代理超时 / 隧道断开），直连却 200/131ms ⇒ 代理配置存在且目标不在 NO_PROXY 时
+ * 先试直连 dispatcher，失败再回落默认出口（代理）。复用 provider/outbound-fetch 的降级设施。
+ */
 export async function httpGet(url: string, opts: HttpGetOptions = {}): Promise<Response> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
-  return withTimeout(upstreamFetch(url), timeoutMs, `参考图下载 ${url}`)
+  const label = `参考图下载 ${url}`
+  const parsed = parseUrl(url)
+  const proxyCandidate = parsed !== null && isProxyConfigured() && !isNoProxyHost(parsed.hostname)
+  if (!proxyCandidate) {
+    return withTimeout(upstreamFetch(url), timeoutMs, label)
+  }
+  const dispatcher = opts.directDispatcher ?? (await loadDirectDispatcher())
+  if (!dispatcher) {
+    return withTimeout(upstreamFetch(url), timeoutMs, label)
+  }
+  try {
+    return await withTimeout(upstreamFetch(url, { dispatcher }), timeoutMs, label)
+  } catch (directErr) {
+    try {
+      return await withTimeout(upstreamFetch(url), timeoutMs, label)
+    } catch {
+      throw directErr
+    }
+  }
 }
 
 /** 实例形态，便于注入/替换（测试可整体 mock 这一层）。 */
