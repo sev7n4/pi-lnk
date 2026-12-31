@@ -186,6 +186,24 @@ flowchart TD
 4. **棘轮门禁**：`verify-pc-canvas-legacy-scope.py`、`verify-spec-figures`、`design-token.test.ts` 全过；`CanvasPage.vue` 若行数变化，定点更新 manifest `lines` 字段（禁止整体重算）。
 5. **目视验收**：生产部署后浏览器验证编辑态显现、SSE 三态、锁定边开关、管理台表格（合并/部署需单独授权）。
 
+### 10.1 生产取证实况（PR #1198 合并 `0489b223` + P0 修复 #1201 合并 `bc6dc017`，2026-12-31）
+
+> ⚠️ **部署事故与根因**：#1198 首次部署（`52902669129`）failure —— `voice-profiles.controller.ts` 误用
+> `import type { PrismaService }` ⇒ `emitDecoratorMetadata` 反射拿不到类引用 ⇒ Nest 启动即报
+> "Nest can't resolve dependencies of the VoiceProfilesController (Function at index [0])" ⇒ 容器崩溃循环。
+> 本地 vitest（mock 不走真实 DI 容器）与 CI build（只编译不启动）均无法暴露 ⇒ **新增判据缺口 =
+> 「Nest app 真实 boot 冒烟」**。修复：PR #1201 改值导入 + 新增守卫
+> `apps/server/src/agent/nest-di-type-import.guard.test.ts`（棘轮：新 controller/service 构造注入类必须值导入）。
+> 修复部署 `52910831792` success，生产 `lnkpi-api:bc6dc017b...` healthy、RestartCount=0。
+
+| 层 | 取证方式 | 结果 |
+| --- | --- | --- |
+| 后端真实 dist | 容器内读 `/app/apps/server/dist/agent/**` + 生产库副本：`voice-profiles.controller.js` 在位且含路由、repository 含 `countBindingsByCard`、service 含 `presentationSnapshotOf`（B′ 零回归）/`voiceSource`/`voiceRefUrl` | **8/8 PASS**（路由挂载以外部入口 401 与既有 `/api/character-cards` 对照） |
+| 前端产物 | 入口枚举 61 个 chunk 逐个 grep：`AgentTurnTimeline`（B′ + 锁定到节点）、`CanvasPage`（`showCharacterLockEdges`×2 + `CharacterCardEditDialog` + `cc-node-edit`）、`CharacterCardEditDialog`（`voice-profiles`）、`CharacterCardsPage`、`useNodeWaveform`（`character-card:pending:`） | 6 chunk HIT |
+| 浏览器 DOM（S + N） | 测试会话历史重放：B′ 卡 `data-status="ready"`、CTA 可用、内容零回归（简宁 v3 / 18 波形）；设置浮层「显示锁定边」默认开 → 点击变关 → 复位回开 | **7/7 PASS** |
+| 浏览器 DOM（M） | `/character-cards`：表格列（在用镜头/旧版在用/状态徽标）、占位徽标、操作钮、「详情」内联版本链面板渲染（v1 · digest · 音色） | **6/6 PASS** |
+| E 编辑态 | 真实会话画布无角色卡节点（不写入）⇒ 以三层证据收口：组件测试 3/3（hover 显现双入口 + C6 零遮挡 + 升级判别式）、`CanvasPage` chunk 命中 `cc-node-edit`、编辑弹窗 chunk 命中 `voice-profiles` 接线 | 收口 |
+
 ## 11. 风险
 
 | 风险 | 缓解 |
