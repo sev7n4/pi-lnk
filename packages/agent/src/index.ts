@@ -39,6 +39,34 @@ export { StepFunDesignProvider } from './tools/stepfun-audio'
 export type { StepFunDesignInput } from './tools/stepfun-audio'
 export { StepFunMusicProvider } from './tools/stepfun-audio'
 export type { MusicQueryResult, StepFunMusicInput } from './tools/stepfun-audio'
+// Seed-Audio 1.5（火山方舟 Content Generation，2026-12-31 接入）
+export {
+  SeedAudioProvider,
+  SeedAudioContractError,
+  buildSeedAudioRequestBody,
+  parseSeedAudioResponse,
+  transloadSeedAudioArtifacts,
+  SEED_AUDIO_MODEL_ID,
+  SEED_AUDIO_GENERATE_PATH,
+  SEED_AUDIO_DEFAULT_BASE_URL,
+  SEED_AUDIO_GENERATION_TIMEOUT_MS,
+  SEED_AUDIO_DUBBING_TIMEOUT_MS,
+  SEED_AUDIO_TRANSLOAD_TIMEOUT_MS,
+  SEED_AUDIO_PROMPT_MAX_CHARS,
+  SEED_AUDIO_MAX_REFERENCE_AUDIOS,
+  SEED_AUDIO_GENERATION_TASKS,
+  SEED_AUDIO_TRANSFORM_TASKS,
+} from './tools/seed-audio-provider'
+export type {
+  SeedAudioRequest,
+  SeedAudioResult,
+  SeedAudioAudioConfig,
+  SeedAudioDubbingConfig,
+  SeedAudioGlossaryItem,
+  SeedAudioOutputFormat,
+  SeedAudioIncludeItem,
+  SeedAudioArtifactSink,
+} from './tools/seed-audio-provider'
 export type { ImageProvider, ProviderCredentialOpts, ImageGenerateOptions } from './tools/image-provider'
 export type { ImageEditProvider, ImageEditInput } from './tools/image-edit-provider'
 export type { SegmentProvider, SegmentPointInput } from './tools/segment-provider'

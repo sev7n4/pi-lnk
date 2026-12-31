@@ -171,6 +171,8 @@ const REGISTRY_BASE_URL: Record<UpstreamId, string | undefined> = {
   zhipu: 'https://open.bigmodel.cn/api/paas/v4',
   // VoiceStudio 本地引擎（P1）：自托管，无云端静态缺省（运行时 OMNIVOICE_BASE_URL）。
   voicestudio: undefined,
+  // 火山方舟（2026-12-31）：Seed-Audio 1.5 BYOK-only；静态缺省同 shared DEFAULT_ARK_BASE_URL。
+  ark: 'https://ark.cn-beijing.volces.com/api/v3',
 }
 
 const BASE_URL_ENV: Record<UpstreamId, string | undefined> = {
@@ -181,6 +183,7 @@ const BASE_URL_ENV: Record<UpstreamId, string | undefined> = {
   fal: 'FAL_BASE_URL',
   zhipu: 'ZHIPU_BASE_URL',
   voicestudio: 'OMNIVOICE_BASE_URL',
+  ark: 'ARK_BASE_URL',
 }
 
 const KEY_ENV: Record<UpstreamId, string | undefined> = {
@@ -191,4 +194,5 @@ const KEY_ENV: Record<UpstreamId, string | undefined> = {
   fal: 'FAL_KEY',
   zhipu: 'ZHIPU_API_KEY',
   voicestudio: 'OMNIVOICE_API_KEY',
+  ark: 'ARK_API_KEY',
 }

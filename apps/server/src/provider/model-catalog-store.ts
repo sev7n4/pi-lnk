@@ -28,6 +28,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import {
   STUDIO_MODEL_CATALOG,
   VOICESTUDIO_MODEL_ENTRY,
+  declaredAudioTasks,
   defaultModelKey,
   isVoiceStudioEnvConfigured,
   resolveModelKeyFromRows,
@@ -49,7 +50,7 @@ const VALID_MODALITIES: readonly StudioModality[] = ['text', 'image', 'video', '
 // 见 shared StudioModelEntry.providerBinding 处同注）。必须与
 // admin/model-catalog.controller.ts 的 VALID_PROVIDER_BINDINGS 保持一致。
 // 2026-11-24：加 voicestudio-http（VoiceStudio 本地引擎，P1）。
-const VALID_PROVIDER_BINDINGS = ['gateway-openai-compat', 'fal-http', 'minimax-http', 'zhipu-http', 'voicestudio-http'] as const
+const VALID_PROVIDER_BINDINGS = ['gateway-openai-compat', 'fal-http', 'minimax-http', 'zhipu-http', 'voicestudio-http', 'ark-http'] as const
 
 /** DB 行的最小形状（列名与 Prisma 逐字一致，见 model-catalog-sync 的注释教训）。 */
 export interface ModelCatalogEntryRow {
@@ -121,6 +122,9 @@ export function modelCatalogRowToEntry(row: ModelCatalogEntryRow): StudioModelEn
     }
     if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return null
   }
+  // 能力面按 modelKey 从代码声明表回填（DB 无 audioTasks 列：任务面属上游协议能力，
+  // 不是运营配置；不逐行落库 ⇒ 运营改行不会丢能力，未登记模型仍为空/不支持）。
+  const audioTasks = declaredAudioTasks(row.modelKey)
   return {
     modelKey: row.modelKey,
     displayName: row.displayName,
@@ -128,6 +132,7 @@ export function modelCatalogRowToEntry(row: ModelCatalogEntryRow): StudioModelEn
     modality: row.modality as StudioModality,
     providerBinding: row.providerBinding as StudioModelEntry['providerBinding'],
     ...(row.audioKind != null ? { audioKind: row.audioKind as StudioModelEntry['audioKind'] } : {}),
+    ...(audioTasks ? { audioTasks } : {}),
     ...(voices != null ? { voices: voices as StudioModelEntry['voices'] } : {}),
     params: params as StudioModelEntry['params'],
     ...(defaults != null ? { defaults: defaults as StudioModelEntry['defaults'] } : {}),

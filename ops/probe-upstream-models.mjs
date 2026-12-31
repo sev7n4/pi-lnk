@@ -68,6 +68,9 @@ const USAGE = `用法：node --experimental-strip-types ops/probe-upstream-model
  * 兜底 = agnes hub 文本通道（gemini-/deepseek-/gpt- 等 LLM 家族）。
  */
 const ROUTING_MAP = [
+  // 2026-12-31：火山方舟 Seed-Audio 族（BYOK-only；平台路由表 upstream `ark`，probeMode='none'）。
+  // 必须排在 stepfun 行之前（首命中生效；stepfun 的 `^seed-audio` 不覆盖 `doubao-seed-audio`）。
+  { upstream: 'ark', pattern: /^doubao-seed-audio/i },
   { upstream: 'stepfun', pattern: /^step|^seed-audio/i },
   { upstream: 'minimax', pattern: /^minimax-h3$|^minimax-speech/i },
   { upstream: 'fal', pattern: /h3-max/i },

@@ -124,6 +124,10 @@ export function toReconciliationUpstreamId(upstream: UpstreamId): Reconciliation
     // /v1/models 对账与 ghost 判定不适用（probeMode='none' 同款语义）。
     case 'voicestudio':
       return 'voicestudio'
+    // 2026-12-31：火山方舟（Seed-Audio 1.5，BYOK-only）。映射保持穷举；
+    // 该上游不进 PROBE_UPSTREAMS（probeMode='none'：Content Generation 无 /models 清单）。
+    case 'ark':
+      return 'ark'
   }
 }
 
@@ -184,6 +188,7 @@ const RECONCILIATION_TO_ROUTING_UPSTREAM: Record<ReconciliationUpstreamId, Upstr
   stepfun: 'stepfun',
   zhipu: 'zhipu',
   voicestudio: 'voicestudio',
+  ark: 'ark',
 }
 
 const PROBE_UPSTREAMS: readonly ProbeUpstream[] = (

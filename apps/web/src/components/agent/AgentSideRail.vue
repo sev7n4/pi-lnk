@@ -3388,12 +3388,23 @@ function reconcileFromNodes(rawNodes: CanvasNodeLike[]) {
   // （含未确认的 propose 节点）保持原状，不会被误翻 done。
   // 归属预筛：先收集时间线已持有的 artifact nodeId，避免对用户手建节点做全量消息回填空转。
   if (rawNodes.length) {
+    // 2026-12-31 跨回合 propose 修复：先把节点实况登记进 agent store 注册表
+    // （node.type/data.title 结构化字段），供建卡兜底取值链第二段消费；
+    // 随后对时间线已持有的产物卡做 meta 纠偏（历史重放兜底错 meta 的自愈通道）。
+    agent.registerCanvasNodeMeta(rawNodes)
     // 2026-11-05 修复 Q1：归属集并入 pendingNodeMeta（文本/HTML 产物无确认点、无
     // node_status，deferred 建卡下永远没有 part；只认 part 会让对账回填永远跳过它们）。
     const owned = collectBackfillOwnableNodeIds(agent.messages)
     if (owned.size) {
       for (const n of rawNodes) {
         if (!owned.has(n.id)) continue
+        // meta 纠偏独立于状态回填：pending 节点（probe 早退）也可能 type/title 错
+        // （跨回合确认建卡兜底），状态没证据 ≠ meta 没证据——node.type 本身就是正据。
+        agent.correctTimelineNodeMeta({
+          nodeId: n.id,
+          nodeType: typeof n.type === 'string' && n.type ? n.type : undefined,
+          title: typeof n.data?.title === 'string' && n.data.title ? n.data.title : undefined,
+        })
         const probe = mapNodeStatus(n, { id: '', title: '', status: 'pending' })
         if (probe === 'pending') continue
         const nodeUrl =

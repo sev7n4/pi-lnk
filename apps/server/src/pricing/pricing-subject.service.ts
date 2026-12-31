@@ -45,6 +45,8 @@ const PROVIDER_BY_BINDING: Record<string, string> = {
   'minimax-http': 'minimax',
   'zhipu-http': 'zhipu',
   'voicestudio-http': 'voicestudio',
+  // 2026-12-31：方舟 Content Generation（Seed-Audio 1.5）
+  'ark-http': 'ark',
 }
 
 /**

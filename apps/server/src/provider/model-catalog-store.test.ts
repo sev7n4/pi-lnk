@@ -102,17 +102,43 @@ describe('modelCatalogRowToEntry（行 → 条目校验）', () => {
     expect(modelCatalogRowToEntry(makeRow({ isDefault: false }))?.isDefault).toBeUndefined()
     expect(modelCatalogRowToEntry(makeRow())?.isDefault).toBeUndefined()
   })
+
+  it('audioTasks 能力面由 modelKey 从代码声明表回填（DB 无该列，行装载后能力不丢）', () => {
+    // 回归锁：DB 是目录真源但其行没有 audioTasks 列；若装载时不同步声明，
+    // 生产环境的 Seed-Audio 1.5 条目会「能力面为空」⇒ assertSeedAudioTaskDeclared 全部拒绝。
+    const entry = modelCatalogRowToEntry(
+      makeRow({
+        modelKey: 'doubao-seed-audio-1-5',
+        displayName: 'Seed-Audio 1.5（火山方舟·BYOK）',
+        gatewayModelId: 'doubao-seed-audio-1-5-261128',
+        modality: 'audio',
+        audioKind: 'design',
+        providerBinding: 'ark-http',
+        params: JSON.stringify({ model: 'native' }),
+      }),
+    )
+    expect(entry?.audioTasks).toEqual([
+      'text_to_audio',
+      'reference_audio',
+      'reference_image',
+      'reference_video',
+      'separate_audio',
+      'dubbing_video',
+    ])
+    // 未登记的模型不带 audioTasks（缺省 = 不支持，禁推断）
+    expect(modelCatalogRowToEntry(makeRow({ modelKey: 'minimax-speech-2.8-hd', audioKind: 'voice' }))?.audioTasks).toBeUndefined()
+  })
 })
 
 describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
   beforeEach(() => __resetModelCatalogStoreForTests())
 
-  it('空库首播 28 条；二次播种 0 条（幂等，create 不再被调用）', async () => {
+  it('空库首播 30 条；二次播种 0 条（幂等，create 不再被调用）', async () => {
     const { prisma, state } = makeFakePrisma()
-    expect(await seedModelCatalogEntries(prisma)).toBe(29)
-    expect(state.created).toHaveLength(29)
+    expect(await seedModelCatalogEntries(prisma)).toBe(30)
+    expect(state.created).toHaveLength(30)
     expect(await seedModelCatalogEntries(prisma)).toBe(0)
-    expect(state.created).toHaveLength(29)
+    expect(state.created).toHaveLength(30)
   })
 
   it('存在即跳过：人工改过 displayName 的行不被覆盖；软删行算存在（下架不复活）', async () => {
@@ -121,8 +147,8 @@ describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
       makeRow({ modelKey: 'navo-pro', deletedAt: new Date() }),
     ])
     const inserted = await seedModelCatalogEntries(prisma)
-    // 第4刀：目录 29 - 2 条已存在（image2/navo-pro）
-    expect(inserted).toBe(27)
+    // 第4刀：目录 30 - 2 条已存在（image2/navo-pro）
+    expect(inserted).toBe(28)
     // 两条已存在（含软删）都不重插
     expect(state.created.find((d) => d.modelKey === 'image2')).toBeUndefined()
     expect(state.created.find((d) => d.modelKey === 'navo-pro')).toBeUndefined()
@@ -164,8 +190,8 @@ describe('loadModelCatalogRows（软删过滤 + 排序）', () => {
     rows[3]!.deletedAt = new Date()
     const { prisma } = makeFakePrisma(rows)
     const entries = await loadModelCatalogRows(prisma as never)
-    // 第4刀：目录 29 - 1 软删 = 28
-    expect(entries).toHaveLength(28)
+    // 第4刀：目录 30 - 1 软删 = 29
+    expect(entries).toHaveLength(29)
     expect(entries.find((e) => e.modelKey === STUDIO_MODEL_CATALOG[3]!.modelKey)).toBeUndefined()
   })
 })
@@ -297,12 +323,12 @@ describe('VoiceStudio env 条件注册（coldStartCatalogRows 注入判据）', 
     expect(entry).toMatchObject({ modelKey: VOICESTUDIO_MODEL_ENTRY.modelKey, displayName: VOICESTUDIO_MODEL_ENTRY.displayName })
   })
 
-  it('双 env 齐备时播种 30 条（29 + voicestudio-local）；env 未配回 29 条', async () => {
+  it('双 env 齐备时播种 31 条（30 + voicestudio-local）；env 未配回 30 条', async () => {
     process.env.OMNIVOICE_API_KEY = 'vs-key'
     process.env.OMNIVOICE_BASE_URL = 'http://172.17.0.1:3900'
     __resetModelCatalogStoreForTests()
     const { prisma, state } = makeFakePrisma()
-    expect(await seedModelCatalogEntries(prisma)).toBe(30)
+    expect(await seedModelCatalogEntries(prisma)).toBe(31)
     expect(state.created.find((d) => d.modelKey === 'voicestudio-local')).toBeDefined()
     const created = state.created as Array<{ modelKey: string; providerBinding: string }>
     expect(created.find((d) => d.modelKey === 'voicestudio-local')?.providerBinding).toBe('voicestudio-http')

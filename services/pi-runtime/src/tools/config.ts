@@ -2,7 +2,7 @@
 import { mkdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { NestClient, loadNestConfig } from "./nest-client.js";
-import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildVideoTimelineTools, buildWebTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildCharacterCardTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
+import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildAudioPostTools, buildVideoTimelineTools, buildWebTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildCharacterCardTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
 import type { LnkpiTool } from "./types.js";
 import { buildTodoTools, isTodoToolEnabled } from "./todo.js";
 import { createNestAssetContractOracle, createNestCanvasOracle, createNestGenerationOracle } from "./acceptance.js";
@@ -126,6 +126,8 @@ export function resolveToolsWithClient(
 		// ⛔ 不能改走 Nest 端点——saveCanvas 整份覆盖会把 Agent 建的组静默抹掉。
 		...buildCanvasGroupTools(client),
 		...buildGenerationTools(client),
+		// Seed-Audio 1.5 资产变换（2026-12-31 P1）：分轨 / 翻配，延迟集（tool_search 激活）。
+		...buildAudioPostTools(client),
 		...buildVideoTimelineTools(client),
 		// VoiceStudio P2（spec 2026-11-24-voicestudio-p1p2 §5）：MCP 桥四工具。
 		// env 门在工厂内（OMNIVOICE_MCP_URL/OMNIVOICE_API_KEY 缺任一 ⇒ []，零注册零感知）；

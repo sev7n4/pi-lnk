@@ -9,6 +9,12 @@ import { planDisabledModelsOnPreferencesUpdate, planUserSelectableSyncRow, type 
 import { planPlatformChannelSync } from './audio-model-backfill'
 
 const P = 'platform::'
+
+/**
+ * 平台渠道镜像对齐目标 = 目录中 `platformPublishableEntries()` 可见的部分：
+ * `ark-http`（Seed-Audio 1.5，BYOK 专属，平台渠道未开放）不进平台镜像（见 provider.service）。
+ */
+const PLATFORM_CATALOG = STUDIO_MODEL_CATALOG.filter((e) => e.providerBinding !== 'ark-http')
 const CATALOG = {
   image: [`${P}agnes-image-2.1-flash`, `${P}agnes-image-2.0-flash`],
   video: [`${P}agnes-video-v2.0`],
@@ -198,7 +204,7 @@ describe('S0-1 幽灵模型下架 sync 闭环', () => {
   const GHOST_KEYS = ['deepseek-v4', 'gemini-3.1-flash', 'gpt-5.5']
 
   /** 与 provider.service.ts `catalogModels()` 同构：当前目录的全量镜像。 */
-  const CATALOG_MODELS = STUDIO_MODEL_CATALOG.map((entry) => ({
+  const CATALOG_MODELS = PLATFORM_CATALOG.map((entry) => ({
     name: entry.modelKey,
     capability: entry.modality,
   }))
@@ -206,7 +212,7 @@ describe('S0-1 幽灵模型下架 sync 闭环', () => {
   /** 与 provider.service.ts `catalogEncodedByModality()` 同构：按 modality 分桶的编码清单。 */
   function catalogEncodedByModalityFixture(): Record<StudioModality, string[]> {
     const bucket = (modality: StudioModality) =>
-      STUDIO_MODEL_CATALOG.filter((e) => e.modality === modality).map((e) =>
+      PLATFORM_CATALOG.filter((e) => e.modality === modality).map((e) =>
         encodeChannelModel(PLATFORM_CHANNEL_ID, e.modelKey),
       )
     return {
@@ -276,7 +282,7 @@ describe('S0-1 幽灵模型下架 sync 闭环', () => {
  * （探活器是唯一置 unavailable 的写入方），新条目用目录侧自带值。
  */
 describe('S1-1 planPlatformChannelSync 的 availability 保留语义', () => {
-  const CATALOG_MODELS = STUDIO_MODEL_CATALOG.map((entry) => ({
+  const CATALOG_MODELS = PLATFORM_CATALOG.map((entry) => ({
     name: entry.modelKey,
     capability: entry.modality,
     availability: 'unknown' as const,

@@ -108,6 +108,10 @@ export const GATED_TOOLS: ReadonlySet<string> = new Set([
 	"run_text_generation",
 	// 被删历史（2026-10-17 prompt 节点下线）："run_prompt_generation" 曾在本门禁集合。
 	"run_audio_generation",
+	// Seed-Audio 1.5 资产变换（2026-12-31 P1）：分轨 / 翻配——同一条「先提议+用户确认、
+	// 再执行」的 HITL 矩阵（node_id = 已确认的锚点节点），同轮自批被本门禁拦下。
+	"separate_audio_tracks",
+	"dub_video",
 	"video_timeline_render",
 ]);
 

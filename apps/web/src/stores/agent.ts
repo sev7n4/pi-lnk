@@ -477,6 +477,18 @@ export const useAgentStore = defineStore('agent', () => {
   }
 
   /**
+   * 画布节点实况注册表（2026-12-31 跨回合 propose 产物卡错显修复）：
+   * nodeId → { nodeType, title }，只存结构化字段（`node.type` / `node.data.title`，
+   * 零造数）。喂入通道 = AgentSideRail.reconcileFromNodes 的既有画布快照
+   * （CanvasPage 每次 canvasData 变化都会推送）⇒ live 建卡点（waiting_user resolved）
+   * 查 pendingNodeMeta 落空时经 nodeMetaLookup 读此表。
+   * 内存态；会话切换无需清空（键为节点 id，跨会话不冲突，重复 upsert 幂等）。
+   */
+  const canvasNodeMetaById = new Map<string, { nodeType?: string; title?: string }>()
+  const nodeMetaLookup: TurnTimeline['nodeMetaLookup'] = (nodeId) =>
+    canvasNodeMetaById.get(nodeId)
+
+  /**
    * P1（agent-turn-timeline-design §5-P1）：与 trace 并行的事件喂入。
    * flag `turn_timeline` 关闭时**直接返回**（零成本，旧 trace 路径完全不受影响）。
    * 自举创建消息上的 timeline（与 ensureExecutionTrace 同形），再 applyTimelineEvent 落 parts。
@@ -484,7 +496,10 @@ export const useAgentStore = defineStore('agent', () => {
   function feedTimeline(event: TimelineEvent) {
     const last = lastAssistant()
     if (!last) return
-    if (!last.timeline) last.timeline = createTurnTimeline()
+    if (!last.timeline) {
+      last.timeline = createTurnTimeline()
+      last.timeline.nodeMetaLookup = nodeMetaLookup
+    }
     // T4 打点：waiting_user{resolved} ⇒ 先捕获等待中的 proposal part（callId+startedAt），
     // 应用后若翻 confirmed 则上报等待时长（时长取自 part.startedAt，无并行状态）。
     let resolvedProposal: { callId: string; startedAt: number } | null = null
@@ -652,6 +667,62 @@ export const useAgentStore = defineStore('agent', () => {
       })
       // 回合已收束 ⇒ 摘要 notice 的统计快照过期，随之原地刷新（「已生成 N 个产物」补计）
       refreshTimelineSummary(m.timeline)
+      return
+    }
+  }
+
+  /**
+   * 画布快照 → 节点实况注册表（2026-12-31）。由 AgentSideRail.reconcileFromNodes
+   * 在每次收到画布快照时调用：只登记结构化字段（node.type / node.data.title），
+   * 供建卡兜底取值链（resolveArtifactNodeMeta）第二段消费。重复调用幂等 upsert。
+   */
+  function registerCanvasNodeMeta(
+    rawNodes: Array<{ id: string; type?: string; data?: Record<string, unknown> | null }>,
+  ) {
+    for (const n of rawNodes || []) {
+      if (!n?.id || typeof n.id !== 'string') continue
+      canvasNodeMetaById.set(n.id, {
+        nodeType: typeof n.type === 'string' && n.type ? n.type : undefined,
+        title:
+          typeof n.data?.title === 'string' && (n.data.title as string).trim()
+            ? (n.data.title as string)
+            : undefined,
+      })
+    }
+  }
+
+  /**
+   * 产物卡 meta 纠偏回填（2026-12-31）。归属判定同 backfillTimelineNodeStatus：
+   * 从最新往回找「timeline 已持有该 nodeId artifact part」的 assistant 消息；
+   * 与画布实况一致时零改动（幂等），查无 part 不伪造（N4）。派发 node_meta_correct
+   * 内存事件纠正 nodeType/title —— 存量产物与历史重放建卡的自愈通道。
+   */
+  function correctTimelineNodeMeta(data: { nodeId: string; nodeType?: string; title?: string }) {
+    if (!data?.nodeId) return
+    const nodeType =
+      typeof data.nodeType === 'string' && data.nodeType ? data.nodeType : undefined
+    const title =
+      typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined
+    if (!nodeType && !title) return
+    for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+      const m = messages.value[i]
+      if (!m || m.role !== 'assistant' || !m.timeline) continue
+      const part = m.timeline.parts.find(
+        (p): p is Extract<TimelinePart, { kind: 'artifact' }> =>
+          p.kind === 'artifact' && p.nodeId === data.nodeId,
+      )
+      if (!part) continue
+      const typeDiffers = !!nodeType && part.nodeType !== nodeType
+      const titleDiffers = !!title && part.title !== title
+      if (!typeDiffers && !titleDiffers) return
+      applyTimelineEvent(m.timeline, {
+        type: 'node_meta_correct',
+        data: {
+          nodeId: data.nodeId,
+          ...(typeDiffers ? { nodeType: nodeType! } : {}),
+          ...(titleDiffers ? { title: title! } : {}),
+        },
+      })
       return
     }
   }
@@ -1073,6 +1144,9 @@ export const useAgentStore = defineStore('agent', () => {
       timeline = replayTimelineEvents(meta.executionEvents, persisted.content, {
         partial: meta.partial === true,
         truncated: meta.truncated === true,
+        // 跨回合 propose 修复：重放建卡同样查不到先前回合的 pendingNodeMeta，
+        // 透传画布实况取值器兜底（注册表由 reconcileFromNodes 快照通道喂入）。
+        nodeMetaLookup,
       })
     }
     // svg_card 刷新恢复（spec §4.6 第 3 跳）：卡片随 canvas_command 落在
@@ -1219,6 +1293,10 @@ export const useAgentStore = defineStore('agent', () => {
 
   function clear() {
     messages.value = []
+    // 2026-12-31：画布节点实况注册表随会话切换清空（节点 id 由 runtime 按
+    // `<类型>-<时间戳>-<序号>` 生成，跨会话碰撞概率虽近零，但不靠运气——
+    // 会话边界显式清空，防 lookup 命中他会话同名 id 的陈旧 meta）。
+    canvasNodeMetaById.clear()
     // 2026-11-29：isStreaming 是会话级瞬时态，必须与 messages 同生命周期复位。
     // 从仍在流式的旧会话切到新会话时 bootstrapThread/newAgentSession 都会走这里，
     // 若不清标记，新会话首条消息会被 AgentSideRail 误判成「待发插话」而非真发送。
@@ -1327,6 +1405,8 @@ export const useAgentStore = defineStore('agent', () => {
     trackNodeStatus,
     trackGenerationProgress,
     backfillTimelineNodeStatus,
+    registerCanvasNodeMeta,
+    correctTimelineNodeMeta,
     trackTaskUpdate,
     trackStep,
     trackPhaseHint,

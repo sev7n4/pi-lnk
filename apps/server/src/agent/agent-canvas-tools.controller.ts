@@ -137,9 +137,50 @@ class ProposeInlineParamsDto {
   @Length(1, 6000)
   lyrics?: string
 
+  /**
+   * Seed-Audio 1.5 显式任务类（P0）。只有生成类走 propose+run_audio_generation；
+   * 分轨/翻配走各自的专用工具（不在此入口）。缺省 ⇒ 不落字段（存量调用不变）。
+   */
+  @IsOptional()
+  @IsIn(['text_to_audio', 'reference_audio', 'reference_image', 'reference_video'])
+  task_type?: string
+
   @IsOptional()
   @IsBoolean()
   instrumental?: boolean
+
+  // ── Seed-Audio 1.5（方舟）显式任务字段（2026-12-31 P0）──
+  @IsOptional()
+  @IsString()
+  taskType?: string
+
+  @IsOptional()
+  @IsArray()
+  include?: string[]
+
+  @IsOptional()
+  @IsBoolean()
+  watermark?: boolean
+
+  @IsOptional()
+  @IsString()
+  outputFormat?: string
+
+  @IsOptional()
+  @IsNumber()
+  sampleRate?: number
+
+  @IsOptional()
+  @IsNumber()
+  speechRate?: number
+
+  @IsOptional()
+  @IsNumber()
+  loudnessRate?: number
+
+  @IsOptional()
+  @IsNumber()
+  pitchRate?: number
 }
 
 export class ProposeGenerationDto {
@@ -742,6 +783,63 @@ export class RunTextGenerationDto {
     /** 画布概况精简版（节点数 / 类型分布）。缺省时由服务端按画布现算。 */
     canvasSummary?: string
   }
+}
+
+/** Seed-Audio 1.5 资产变换（P1：分轨 / 翻配）内部端点入参。 */
+class StartAudioTransformDto {
+  @IsString()
+  sessionId!: string
+
+  @IsString()
+  userId!: string
+
+  /** propose_generation 已确认的锚点 audio 节点 id（pending_confirm）。 */
+  @IsString()
+  nodeId!: string
+
+  /** separate_audio | dubbing_video（与目录 audioTasks 显式声明一致）。 */
+  @IsString()
+  taskType!: string
+
+  /** 源资产节点 id（分轨=audio 节点，翻配=video 节点）。 */
+  @IsString()
+  sourceNodeId!: string
+
+  @IsOptional()
+  @IsString()
+  prompt?: string
+
+  @IsOptional()
+  @IsString()
+  outputFormat?: string
+
+  @IsOptional()
+  @IsNumber()
+  sampleRate?: number
+
+  @IsOptional()
+  @IsString()
+  targetLanguage?: string
+
+  @IsOptional()
+  @IsArray()
+  glossary?: Array<{ source: string; target?: string }>
+
+  @IsOptional()
+  @IsString()
+  customSubtitleUrl?: string
+
+  @IsOptional()
+  @IsString()
+  dialogueEnhancement?: string
+
+  @IsOptional()
+  @IsString()
+  loudnessMode?: string
+
+  @IsOptional()
+  @IsBoolean()
+  includeVideo?: boolean
 }
 
 class RunVisionQaDto {
@@ -1686,6 +1784,12 @@ export class AgentCanvasToolsController {
   @Post('start-audio-generation')
   async startAudioGeneration(@Body() dto: RunAudioGenerationDto) {
     const data = await this.tools.startAudioGeneration(dto)
+    return { code: 0, message: 'ok', data }
+  }
+
+  @Post('start-audio-transform')
+  async startAudioTransform(@Body() dto: StartAudioTransformDto) {
+    const data = await this.tools.startAudioTransform(dto)
     return { code: 0, message: 'ok', data }
   }
 

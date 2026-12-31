@@ -24,10 +24,12 @@
 
 import {
   DEFAULT_APIMART_BASE_URL,
+  DEFAULT_ARK_BASE_URL,
   DEFAULT_FAL_BASE_URL,
   DEFAULT_MINIMAX_BASE_URL,
   DEFAULT_STEPFUN_BASE_URL,
   DEFAULT_ZHIPU_BASE_URL,
+  isArkPlatformModel,
   isFalH3MaxPlatformModel,
   isMiniMaxH3PlatformModel,
   isStepFunPlatformModel,
@@ -37,7 +39,7 @@ import {
 import type { ModelCapability } from './providerChannels'
 
 /** 路由可指向的上游集合（S2-2 spec §3.1；2026-11-24 加 voicestudio 本地引擎）。 */
-export type UpstreamId = 'agnes_hub' | 'apimart' | 'stepfun' | 'minimax' | 'fal' | 'zhipu' | 'voicestudio'
+export type UpstreamId = 'agnes_hub' | 'apimart' | 'stepfun' | 'minimax' | 'fal' | 'zhipu' | 'voicestudio' | 'ark'
 
 /** 行匹配类型；`default` = 兜底行（pattern 为空，仅在未命中任何普通行时生效）。 */
 export type UpstreamRouteMatchType = 'prefix' | 'exact' | 'regex' | 'default'
@@ -121,6 +123,11 @@ export const UPSTREAM_REGISTRY: Record<UpstreamId, UpstreamRegistryEntry> = {
   // VoiceStudioTTSProvider 的 /health 探活负责（5s 超时 + 显式报错），
   // /v1/models 对账（ghost 判定）对单实例自托管引擎不适用。
   voicestudio: { baseUrl: undefined, apiKeyEnvName: 'OMNIVOICE_API_KEY', probeMode: 'none' },
+  // 火山方舟（Ark，2026-12-31）：Seed-Audio 1.5 目录条目 `doubao-seed-audio-1-5`
+  // （providerBinding `ark-http`，**BYOK-only**：平台渠道关闭，见 audio-kind.ts）。
+  // probeMode='none'：Content Generation 端点（POST /contents/generations）无 /models
+  // 在售清单可对账；且平台渠道不开闸 ⇒ 探活对账不适用（同 voicestudio 语义）。
+  ark: { baseUrl: DEFAULT_ARK_BASE_URL, apiKeyEnvName: 'ARK_API_KEY', probeMode: 'none' },
 }
 
 /** 读上游探活模式（缺省 'models'——单一读取点，消费方不得自行 `?? 'models'` 漂移）。 */
@@ -294,6 +301,10 @@ export function legacyResolveUpstream(modelKey: string, capability: ModelCapabil
   // 2026-11-24：VoiceStudio 本地引擎族，与种子 prefix 行 'voicestudio' 对拍同步
   //（判定 helper 单源：platformCredentials.isVoiceStudioPlatformModel）。
   if (isVoiceStudioPlatformModel(modelKey)) return 'voicestudio'
+  // 2026-12-31：火山方舟 Seed-Audio 族（BYOK-only，平台渠道关闭），与种子 prefix 行
+  // 'doubao-seed-audio-'（capability audio）对拍同步——按模态限定，与 apimart image /
+  // seedance video 同型（否则 image/video 维度两侧不等价，A1 红）。
+  if (capability === 'audio' && isArkPlatformModel(modelKey)) return 'ark'
   return 'agnes_hub'
 }
 
@@ -316,7 +327,8 @@ export type UpstreamRouteSeed = Omit<UpstreamRouteRow, 'id'>
  * | 8 | regex | `^gemini-3\.[0-9]+-flash$` | image | apimart | 10 | 同上（APIMart 把 image2 更名为 gemini-3.x-flash） |
  * | 9 | regex | `gemini-.*-flash-image` | image | apimart | 10 | 同上（gemini flash-image 形态） |
  * | 10 | regex | `seedance-2[.-]5` | video | apimart | 15 | 2026-12-07 接线（#1073）：APIMart 上架 seedance-2.5/seedance-2-5-flash；legacy 判定器同日对拍同步（cogvideox/voicestudio 同型） |
- * | 11 | default | (null) | * | agnes_hub | 0 | 链尾兜底（OpenAI 链） |
+ * | 11 | prefix | `doubao-seed-audio-` | audio | ark | 10 | 2026-12-31：Seed-Audio 1.5（BYOK-only）；legacy 判定器 `isArkPlatformModel` 同日对拍同步 |
+ * | 12 | default | (null) | * | agnes_hub | 0 | 链尾兜底（OpenAI 链） |
  *
  * fal/minimax/stepfun 行用 capability `'*'`：legacy 判定器不区分模态；
  * apimart 行用 `'image'`：legacy 仅在 `modality === 'image'` 分支检查。
@@ -355,6 +367,10 @@ export const UPSTREAM_ROUTE_SEEDS: UpstreamRouteSeed[] = [
   // 同 apimart 系（APIMART_API_KEY 缺失回落 OPENAI_API_KEY）。regex `seedance-2[.-]5`
   // 覆盖 modelKey seedance-2.5 / seedance-2.5-flash（assertRoutePatternSafe 安全）。
   { matchType: 'regex', pattern: 'seedance-2[.-]5', capability: 'video', upstream: 'apimart', priority: 15, enabled: true, fallbackApiKeyEnvName: 'OPENAI_API_KEY' },
+  // 火山方舟 Seed-Audio（2026-12-31）：BYOK-only 族，prefix `doubao-seed-audio-`
+  // （≡ isArkPlatformModel 的 /^doubao-seed-audio-/i）。capability 限 audio——
+  // 该族条目 modality 恒为 audio（目录仅 doubao-seed-audio-1-5）。
+  { matchType: 'prefix', pattern: 'doubao-seed-audio-', capability: 'audio', upstream: 'ark', priority: 10, enabled: true },
   // VoiceStudio 本地引擎（2026-11-24 P1）：自托管 TTS。prefix 行（≡
   // isVoiceStudioPlatformModel 的 /^voicestudio/i）通配 capability——与
   // fal/minimax/stepfun 行同风格（判定器不分模态）；目录当前仅 voicestudio-local。
