@@ -8,7 +8,11 @@
 import { Controller, Get, Req, UseGuards } from '@nestjs/common'
 import { parseUploadRefPath } from '@lnkpi/shared'
 import { AuthGuard } from '../auth/auth.guard.js'
-import type { PrismaService } from '../prisma/prisma.service.js'
+// ⛔ 必须是**值导入**：Nest 依赖 `emitDecoratorMetadata` 反射出的构造参数类型来解析 DI。
+// `import type` 会在编译期擦除类引用 ⇒ 反射只拿到 `Function` ⇒ 容器启动报
+// "Nest can't resolve dependencies of the VoiceProfilesController (?)"。
+// 判据：apps/server/src/agent/nest-di-type-import.guard.test.ts
+import { PrismaService } from '../prisma/prisma.service.js'
 
 @Controller('voice-profiles')
 @UseGuards(AuthGuard)
