@@ -14,6 +14,7 @@ import {
 import type { CropRect } from './refine/cropGeometry'
 import ElementChipRow from './refine/ElementChipRow.vue'
 import RectHandleFrame from './RectHandleFrame.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 import { CANVAS_TOOL_CREDITS } from '@lnkpi/shared'
 
 /**
@@ -501,18 +502,17 @@ onUnmounted(() => {
               <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8" /><path d="M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8" /><path d="M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16" /><path d="M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" />
             </svg>
           </button>
-          <input
-            v-if="tool === 'brush'"
-            v-model.number="brushSize"
-            type="range"
-            min="4"
-            max="80"
-            step="1"
-            class="node-inpaint-slider"
-            data-testid="node-inpaint-size"
-            title="笔刷大小"
-            aria-label="笔刷大小"
-          >
+          <div v-if="tool === 'brush'" class="node-inpaint-slider">
+            <AppSlider
+              v-model="brushSize"
+              :min="4"
+              :max="80"
+              :step="1"
+              data-testid="node-inpaint-size"
+              title="笔刷大小"
+              aria-label="笔刷大小"
+            />
+          </div>
           <button
             type="button"
             class="node-inpaint-btn"
@@ -648,10 +648,9 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--neo-text) 14%, transparent);
 }
 .node-inpaint-slider {
+  flex: none;
   width: 76px;
-  accent-color: #fff;
   margin: 0 0.35rem;
-  cursor: pointer;
 }
 .node-inpaint-list {
   display: flex;

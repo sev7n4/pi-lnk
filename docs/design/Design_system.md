@@ -440,7 +440,7 @@ IP 形象的原型是墨鱼（cuttlefish）。选它不是因为可爱，是因�
 | 滑槽 | 2px 轨道 / 2×8 刻度 / 24 圆拇指 + `shadow-sm` | `AppSlider` |
 
 **适用面**：设置 / 偏好 / 弹层卡片面（先定型，本轮打样 = `SettingsPage` + `ProviderConfigDialog`）。
-2027-01-01 收尾：设置/表单面剩余开关与滑槽（`AutoApprovePanel` / `VideoSettingsSelector` / `AudioVoiceSettingsSelector` / `SkillDiscoverPanel` / `StoriesPage`）已迁到原语；剩余 9 处滑槽均为画布工具控件，随 P3 页面批次迁移。
+2027-01-01 收尾：设置/表单面剩余开关与滑槽（`AutoApprovePanel` / `VideoSettingsSelector` / `AudioVoiceSettingsSelector` / `SkillDiscoverPanel` / `StoriesPage`）已迁到原语；同日 P3 · B1 将最后 9 处画布工具滑槽（笔刷 / 播放进度 / 裁剪微调 / 网格与连线设置）也迁到 `AppSlider` ⇒ **全站滑槽唯一实现 = `AppSlider`（S4 白名单清零）**。
 其余页面按批次迁移（P3 单独立项）；**新代码一律消费原语与形状令牌**，禁止手写 `role="switch"` / `type="range"` / 新增圆角字面量（S3–S5 棘轮只减不增）。
 ⚠️ 本节形状值取代 §3.1 按钮表与 §3.3 卡片中的旧值**仅限上述适用面**；全站级替换尚未进行。
 
