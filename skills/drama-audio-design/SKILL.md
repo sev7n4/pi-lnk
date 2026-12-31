@@ -1,7 +1,7 @@
 ---
 name: drama-audio-design
-version: "0.4.0"
-description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白、台词念白、选声线、调情绪或语速、做音效与配乐、音画对齐、设计静默点、克隆或设计专属音色、对生成音频做转写回读 QC 时使用。覆盖 run_audio_generation 的三类能力：voice 配音朗读、design 多角色台词+音效+氛围、music 配乐/BGM，以及本地声纹引擎的音色克隆/设计与音频转写。
+version: "0.5.0"
+description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白、台词念白、选声线、调情绪或语速、做音效与配乐、音画对齐、设计静默点、克隆或设计专属音色、对生成音频做转写回读 QC、用 Seed-Audio 1.5 做参考生音频/音频分轨/视频翻配时使用。覆盖 run_audio_generation 的三类能力：voice 配音朗读、design 多角色台词+音效+氛围、music 配乐/BGM，Seed-Audio 1.5 显式任务与分轨/翻配，以及本地声纹引擎的音色克隆/设计与音频转写。
 ---
 
 # 短剧/漫剧配音与声音设计
@@ -26,6 +26,8 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 | **对白 / 旁白 TTS** | `voice`（默认） | ✅ 有 | `run_audio_generation`；节点参数支持 voice / emotion / language / speed / volume / pitch |
 | **多角色台词 + 音效 + 氛围** | `design` | ✅ 有 | 传 `roles`（角色→音色表）+ `scripts`（台词段，`()` 内为语气、`[]` 内为音效）+ `instruction`（≤500 字整体演绎指导） |
 | **配乐 / BGM** | `music` | ✅ 有 | 传 `caption`（风格描述）+ 可选 `lyrics`；纯音乐（无歌词）用 `instrumental: true` |
+| **Seed-Audio 1.5 四类生成** | `design`（模型分类）+ `task_type` | ✅ 有（**仅 BYOK 方舟**） | `task_type` 必填：`text_to_audio` / `reference_audio` / `reference_image` / `reference_video`；参考素材来自节点已挂的 refs（见下「Seed-Audio 1.5」节） |
+| **音频分轨 / 视频翻配** | `design` + `task_type` | ✅ 有（**仅 BYOK 方舟**） | `separate_audio` / `dubbing_video` 不走 `run_audio_generation`：是**资产变换**，用前 `tool_search` 激活（搜「分轨」/「翻配」），结果**派生新节点**、源节点不替换 |
 | **混音 / 音量平衡** | — | ❌ 无 | 不在平台能力面，仍只给说明单 |
 | **视频自带音频** | — | ⚠️ 视模型 | 视频节点的 `generateAudio` 开启时模型自带音频 → 与 `voice` **二选一**，避免双重人声 |
 
@@ -69,13 +71,46 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 | 15 s | 60–75 字 |
 
    超长处理优先级：**拆分镜 → 提速（≤1.15）→ 精简台词（须用户确认，不得擅自改剧本）**
-6. **建节点 + 生成**：`upsert_media_node(target_type="audio", prompt=台词+情绪说明, title="EP01 · S03A 对白")` → `propose_generation` → 用户确认后 `run_audio_generation`（**按需传 `kind`**：纯对白用默认 `voice`；多角色台词+音效用 `kind="design"` + `roles` + `scripts`；BGM/配乐用 `kind="music"` + `caption`，纯音乐加 `instrumental: true`）；`focus_node` 定位
+6. **建节点 + 生成**：`upsert_media_node(target_type="audio", prompt=台词+情绪说明, title="EP01 · S03A 对白")` → `propose_generation` → 用户确认后 `run_audio_generation`（**按需传 `kind`**：纯对白用默认 `voice`；多角色台词+音效用 `kind="design"` + `roles` + `scripts`；BGM/配乐用 `kind="music"` + `caption`，纯音乐加 `instrumental: true`；**模型是 Seed-Audio 1.5 时 `kind="design"` + 必填 `task_type`，参考素材先用 `attach_refs` 挂到该节点**）；`focus_node` 定位
 7. **音画对齐**：J-cut（声音先于画面切入）/ L-cut（声音延续到下一镜）/ 同步（对白与画面同起）；在镜头表 Audio 列标注
 8. **静默设计**：反转前、情绪峰值前留静默——**不要用 BGM 填满每一秒**；静默点必须显式标注而非漏写
 9. **声音设计说明单**（与已生成的音频并存，用来记录设计意图与剪辑期仍需人工的部分）：
    - SFX：具体声源 + 动作 + 环境音 + 时间点（"耳光声，干净室内，00:03"）
    - BGM：配乐风格 + 情绪曲线 + 强度 + 起止点（"压抑钢琴，随反转爬升，00:40 收"）
    - 逐项标注**已由 `kind=design` / `kind=music` 生成**，还是**需用户或剪辑环节补做**（如跨镜拼接、响度平衡）
+
+## Seed-Audio 1.5（火山方舟 · BYOK）
+
+模型 `doubao-seed-audio-1-5`（目录分类 `design`，方舟协议）能力远大于云 TTS：**四类互斥生成任务 + 分轨 + 翻配**。**平台渠道未开、只走用户自有方舟 Key（BYOK）**——渠道未配置会**显式报错**，如实转达，不换道、不静默退回别的模型。
+
+### 任务对照表（`task_type` 必填，无默认值；未声明即被拒）
+
+| 任务 | `task_type` | 需要的画布 refs | 说明 |
+|---|---|---|---|
+| 文生音频 | `text_to_audio` | 无 | 台词/音效/氛围全写在 prompt；≤10000 字符 |
+| 参考音频生 | `reference_audio` | **1–6 段 audio**（或 `voice` 指定音色） | 音色参考（`@音频1`…）；每段 2–30s、合计 ≤180s |
+| 参考图生 | `reference_image` | **恰好 1 张 image** | **不能与音频/视频同传**（上游互斥）；仅取人物特征匹配音色 |
+| 视频参考生 | `reference_video` | **恰好 1 段 video** + 可选 ≤6 audio | 无 `@视频` 语法，模型自行读画面 |
+| 音频分轨 | `separate_audio` | 源节点=画布上 1 个 audio | 不是 `run_audio_generation`；见下「分轨 / 翻配」 |
+| 视频翻配 | `dubbing_video` | 源节点=画布上 1 个 video | **禁止传 prompt**；源语音仅中/英 |
+
+**挂 refs 的方法**：画布上已有音频/图片/视频节点 → 目标 audio 节点 `attach_refs(node_id, ref_order=[源节点 id…])`（顺序即 `@音频1`、`@音频2` 的编号顺序）。**不要**用 `voice` 之外再塞音频 refs 超过 6 个（音色 id 与参考音频共用 6 个名额）。侧栏芯片走 `apply_sidebar_attachments`，不走 `attach_refs`。
+
+### 提示词契约（官方硬约束，违反即产出不对）
+
+- **台词必须写进 prompt 并加引号**：模型不会自己补台词、`只朗读引号内台词`，**不朗读**角色名、时间码和说明文字。
+- **时间码**：`[起始秒:结束秒]` 控件，行尾加 `<end_of_timestamp>`；可覆盖对白、音乐、音效、环境声。
+- **多参考音频绑定**：按 ref 顺序写 `@音频1`、`@音频2`（如「`@音频1` 是女主，`@音频2` 是男主」）；`@音频N` 的顺序 = `attach_refs` 里的 `ref_order`。
+- **纯配乐 / 环境音**无需台词（**背景音乐仅支持纯音乐，不支持人声歌唱**——要写歌/唱词就用 `kind="music"` 的 StepAudio 音乐模型，不要用 Seed-Audio）。
+- **语种**：生成类不支持语种参数（`language` 是 `metadataOnly`，会被丢弃）——语种由 prompt/台词自动识别（21 种），**不要传 `language`/`emotion`/`speed`/`volume`/`pitch`**；要调速/响度/音高用 Seed-Audio 原生参数 `speech_rate`（[-50,100]）、`loudness_rate`（[-50,100]）、`pitch_rate`（[-12,12]），且**分轨/翻配不支持这三个参数**。
+
+### 分轨 / 翻配（资产变换，结果派生新节点）
+
+1. 两个工具在**延迟集**：先 `tool_search` 搜「**分轨**」或「**翻配**」激活（正文不点名工具）。
+2. **确认流程**：先在锚点 audio 节点 `propose_generation`（写 title/prompt，如「音频分轨：<源标题>」「视频翻配：<源标题> → 日语」）→ 用户确认 → 再调对应变换工具（`node_id`=确认后的锚点 audio 节点，`source_node_id`=画布已有的源 audio/video 节点，**源节点不替换**）。
+3. **结果 = 派生新节点**：分轨→每轨一个 audio 节点（带 `trackType` 说明）；翻配→音频 + 字幕 + **成片 video 节点**（默认 `include_video=true` 才出成片）。锚点节点落 `completed` 并带 `seedAudioTransform` 回执摘要。
+4. **分轨 prompt 必须描述声源特征**（性别/音高/台词原文/材质/动作）——模型**无法**凭外貌、衣着、画面位置识别声源；≤6 轨。
+5. **翻配不传 prompt**；必填 `target_language`（30 语种，如 `en`/`ja`/`es-MX`）；可选 `glossary`（≤20 词对，与 `custom_subtitle_url` 互斥）/ `dialogue_enhancement`（off/low/medium/high）/ `loudness_mode`（fixed/adaptive）；源视频语音**仅支持中文或英文**，其它语种会失败（如实转达）。
 
 ## QA 闸门
 
@@ -86,6 +121,7 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 - **Gate 5 不重复出声**：视频 `generateAudio=false` 与本 skill 的 TTS 二选一决策被遵守，无双重人声；定妆图仅作视频参考图，未被冒充为音色来源
 - **Gate 6 静默有效**：关键静默点已标注且未被 BGM 覆盖
 - **Gate 7 分类正确**：每次 `run_audio_generation` 的 `kind` 与用户诉求一致（要 BGM 却落 `voice` 即 FAIL）；该 `kind` 模型不可用时如实说明、无静默换分类
+- **Gate 8 Seed-Audio 显式任务**（用 Seed-Audio 1.5 时）：`task_type` 已显式传且与诉求/参考素材一致（`reference_image` 不得同时挂音频/视频 refs；`dubbing_video` 不传 prompt 且带目标语种；分轨 prompt 写了声源特征）；未把 `language`/`emotion`/`speed` 当生效参数承诺；分轨/翻配结果如实说明「派生新节点」而非「替换了源节点」
 
 **评审结论**：PASS / REVISE（指出哪一 gate 哪一镜）/ REJECT。不虚构已生成。
 
@@ -102,6 +138,11 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 | 开 generateAudio 又出 TTS | 双重人声 | 项目级二选一 |
 | 要 BGM 却默认 `kind=voice` | 生成的是配音，冒充了配乐 | 按诉求显式传 `kind="music"` |
 | 该 `kind` 模型不可用就换分类 | 拿错东西冒充用户要的 | 如实说明该分类不可用，不静默换 |
+| Seed-Audio 没传 `task_type` | 被显式拒绝（无默认值） | 四类任务必填：text_to_audio / reference_audio / reference_image / reference_video |
+| 参考图任务又挂了音频/视频 refs | 上游互斥直接失败 | `reference_image` 只挂 1 张图，清掉音频/视频 refs |
+| 翻配传了 prompt 或没给目标语种 | 请求被拒/语种不对 | 翻配只给 `target_language`，不写台词 |
+| 分轨 prompt 只写「把这段分开」 | 模型认不出声源 | 写声源特征：性别/音高/台词原文/材质/动作 |
+| 拿 `language`/`emotion`/`speed` 当 Seed-Audio 生效参数 | 参数被丢弃（metadataOnly）还承诺有效 | 语种/情绪写进 prompt；调速用 `speech_rate`/`loudness_rate`/`pitch_rate` |
 
 ## 规则与边界
 
@@ -144,6 +185,7 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.5.0** (2026-12-31)：**Seed-Audio 1.5（火山方舟，BYOK）接入**——新增「Seed-Audio 1.5」节（四类互斥任务 `task_type` 对照表、挂 refs 方法、官方提示词契约：引号台词/时间码 `<end_of_timestamp>`/`@音频N` 绑定/纯配乐不唱词/语种自动识别、`speech_rate/loudness_rate/pitch_rate` 原生参数）、分轨与翻配流程（延迟集用前 `tool_search` 搜关键词；确认后派生新节点、源节点不替换；分轨描述声源特征、翻配不传 prompt 且源视频仅中/英）；能力边界表新增两行、流程第 6 步补 Seed-Audio 分支、新增 Gate 8 与 5 条踩坑；description 补 Seed-Audio 触发词。
 - **0.4.0** (2026-12-07)：**多角色换声绑定（B-2 推荐方案，流程性变更）**——流程步骤 3 与 Gate 4/5 明确「角色→voice/profile_id 绑定登记进角色 bible」、`kind="design"` 的 `roles` 全剧复用、定妆图只管外观与音色解耦、视频 `generateAudio=false` 二选一；明确否决「用视频全能参考生成视频来造音色库」（视频产物是文件不是音色 id，能力错配）。音色库用既有 clone/design（产 `profile_id`，tool_search 搜「音色」激活，正文不点名延迟工具）。决策见 spec 2026-12-07-multi-role-voice-design.md。
 - **0.3.0** (2026-11-24)：**本地声纹引擎接入**（VoiceStudio P2，spec 2026-11-24-voicestudio-p1p2-implementation-spec.md §5）——新增「克隆与设计声线」「转写回读 QC」两节：克隆（合规三件套：仅自有参考音频 + 声音权利确认 + AI 水印/来源标记；落库名 `lnk-<用户>-` 前缀）、设计（属性词表 + unmatched 如实转达）、转写（Gate 1 台词保真的回读核对手段）。四件工具全在**延迟集**，激活方式 = `tool_search` 搜「音色」/「转写」——**正文刻意不出现工具名字面量**（verify-tool-tiering A1 红线：skill 点名延迟工具 = 模型直调吃 vendor unavailable）。克隆音色的 `profile_id` 作为 `run_audio_generation` 的 `voice` 参数使用（VS OpenAI 兼容层按精确 id 解析，spec §5.2）。
 - **0.2.0** (2026-10-07)：**音频三分类能力统一**（配套 `run_audio_generation` 扩 `kind` 与内联参数）——删除「音乐/音效生成不在范围」类声明，能力边界表改按 `kind`（`voice` / `design` / `music`）列出并标注各自的传参；说明单第 9 步改为区分「已生成」与「需人工补做」；新增 Gate 7 分类正确性与两条踩坑；混音仍不在范围。规则侧同步：prompt 规则 23 由「只做配音」改为按 `kind` 描述三类。

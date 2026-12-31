@@ -528,10 +528,13 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 		// ⇒ core 不变（773）；writeTools −225（2807→2582）；genTools −201（1164→963）；
 		//   全组合 3198→2772 ⇒ **余量 2 → 428**（死锁解除：加新能力不必先删旧规则）。
 		// ⚠️ 等量置换的逐字对账见 services/pi-runtime/src/tools/prompt-downshift.test.ts。
+		// 2026-12-31 Seed-Audio 1.5（火山方舟）规则同步：media_tool_policy 规则 4 放开 audio-*（+8）、
+		// gen_tool_policy 新增规则 13（Seed-Audio 显式 task_type/参考素材/分轨翻配派生新节点，+262）：
+		// writeTools 2582→2590、genTools 963→1225、全组合 2772→3042（余量 428→158，仍在 2720 预警线上方但未触 3200 硬线）。
 		core: 773,
-		"core+writeTools": 2582,
-		"core+genTools": 963,
-		"core+writeTools+genTools": 2772,
+		"core+writeTools": 2590,
+		"core+genTools": 1225,
+		"core+writeTools+genTools": 3042,
 	};
 
 	/**
@@ -593,7 +596,7 @@ describe("组装管线契约（spec §8.1，M3 PR 门禁）", () => {
 		// ⚠️ 2026-12-23（B-3 下沉 P1）：余量 2 → **428**。此前余量仅 2 字符 ⇒
 		// 「加任何一条新规则都必须先删一条旧规则」——能力上限被预算锁死。
 		// 本单把工具专属条文下沉到工具定义（不占 L6）⇒ 余量 428。
-		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(428);
+		expect(STATIC_BUDGET_CHARS - BASELINE["core+writeTools+genTools"]!).toBe(158);
 	});
 
 	// ── case 1：no_gen_claim.gen / .nogen 互斥（§8.1 表格 #1）──────────────

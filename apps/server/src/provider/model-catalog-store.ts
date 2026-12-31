@@ -29,6 +29,7 @@ import {
   STUDIO_MODEL_CATALOG,
   VOICESTUDIO_MODEL_ENTRY,
   declaredAudioTasks,
+  declaredAudioVoices,
   defaultModelKey,
   isVoiceStudioEnvConfigured,
   resolveModelKeyFromRows,
@@ -125,6 +126,11 @@ export function modelCatalogRowToEntry(row: ModelCatalogEntryRow): StudioModelEn
   // 能力面按 modelKey 从代码声明表回填（DB 无 audioTasks 列：任务面属上游协议能力，
   // 不是运营配置；不逐行落库 ⇒ 运营改行不会丢能力，未登记模型仍为空/不支持）。
   const audioTasks = declaredAudioTasks(row.modelKey)
+  // 预置音色回填（同因，2026-12-31）：存量行在种子更新前已插入，且播种 insert-only
+  // 不会 UPDATE ⇒ 行 `voices=null` 时按 modelKey 取声明表；运营显式写过 voices 的行以行值为准。
+  const declaredVoices = declaredAudioVoices(row.modelKey)
+  const effectiveVoices =
+    voices != null ? (voices as StudioModelEntry['voices']) : declaredVoices ? [...declaredVoices] : undefined
   return {
     modelKey: row.modelKey,
     displayName: row.displayName,
@@ -133,7 +139,7 @@ export function modelCatalogRowToEntry(row: ModelCatalogEntryRow): StudioModelEn
     providerBinding: row.providerBinding as StudioModelEntry['providerBinding'],
     ...(row.audioKind != null ? { audioKind: row.audioKind as StudioModelEntry['audioKind'] } : {}),
     ...(audioTasks ? { audioTasks } : {}),
-    ...(voices != null ? { voices: voices as StudioModelEntry['voices'] } : {}),
+    ...(effectiveVoices != null ? { voices: effectiveVoices } : {}),
     params: params as StudioModelEntry['params'],
     ...(defaults != null ? { defaults: defaults as StudioModelEntry['defaults'] } : {}),
     // model-ops Task 1：DB isDefault 透传（resolveModelKeyFromRows fallback 链消费）。

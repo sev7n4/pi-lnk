@@ -542,7 +542,7 @@ function classifyVisionCatch(err: unknown): { errorClass: string; reason: string
 
 
 /** Seed-Audio 1.5 生成类任务的请求构造（模块级纯函数，P0 与测试共用）。 */
-function buildSeedAudioGenerationRequest(input: {
+export function buildSeedAudioGenerationRequest(input: {
   taskType: AudioTaskType
   prompt: string
   refs?: StudioRefInput[]

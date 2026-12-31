@@ -219,6 +219,71 @@ export const SEED_AUDIO_15_TASKS: readonly AudioTaskType[] = [
 ]
 
 /**
+ * Seed-Audio 1.5 预置音色（`speaker://<id>`，复用豆包语音合成 2.0 音色表）。
+ *
+ * **依据**：官方《音频生成 API》指出预置音色 `speaker://` 取自《豆包语音合成模型 2.0
+ * 音色列表》（2026-12-31 联网核对，id 形如 `zh_female_*_uranus_bigtts`）；本表是常用子集
+ * （34 个，与官方/多家镜像清单交叉核对），完整 473 个以官方清单为准。
+ *
+ * ⚠️ `id` 存**裸 speaker_id**（不含 `speaker://` 前缀，与其它模型 voices 的 id 形态一致）；
+ * 生成请求由 provider 统一加前缀（`buildSeedAudioGenerationRequest`）。
+ * ⚠️ 音色 ID 计入「≤6 个参考音频」额度（含参考音频一起最多 6）。
+ */
+export const SEED_AUDIO_15_VOICES: StudioVoiceOption[] = [
+  { id: 'zh_female_xiaohe_uranus_bigtts', label: '小何 2.0（中文）' },
+  { id: 'zh_female_vv_uranus_bigtts', label: 'Vivi 2.0（中文·多语种）' },
+  { id: 'zh_female_tuanzi_uranus_bigtts', label: '团子 2.0（中文）' },
+  { id: 'zh_female_tianmeitaozi_uranus_bigtts', label: '甜美桃子 2.0（中文）' },
+  { id: 'zh_female_tianmeixiaoyuan_uranus_bigtts', label: '甜美小源 2.0（中文）' },
+  { id: 'zh_female_qingxinnvsheng_uranus_bigtts', label: '清新女声 2.0（中文）' },
+  { id: 'zh_female_cancan_uranus_bigtts', label: '知性灿灿 2.0（中文）' },
+  { id: 'zh_female_shuangkuaisisi_uranus_bigtts', label: '爽快思思 2.0（中文）' },
+  { id: 'zh_female_linjianvhai_uranus_bigtts', label: '邻家女孩 2.0（中文）' },
+  { id: 'zh_female_sajiaoxuemei_uranus_bigtts', label: '撒娇学妹 2.0（中文）' },
+  { id: 'zh_female_peiqi_uranus_bigtts', label: '佩奇猪 2.0（中文）' },
+  { id: 'zh_female_wenjingmaomao_uranus_bigtts', label: '文静毛毛 2.0（中文）' },
+  { id: 'zh_female_zhixingnv_uranus_bigtts', label: '知性女声 2.0（中文）' },
+  { id: 'zh_female_qingchezizi_uranus_bigtts', label: '清澈梓梓 2.0（中文）' },
+  { id: 'zh_female_tianmeiyueyue_uranus_bigtts', label: '甜美悦悦 2.0（中文）' },
+  { id: 'zh_female_xinlingjitang_uranus_bigtts', label: '心灵鸡汤 2.0（中文）' },
+  { id: 'zh_female_roumeinvyou_uranus_bigtts', label: '柔美女友 2.0（中文）' },
+  { id: 'zh_female_wenrouxiaoya_uranus_bigtts', label: '温柔小雅 2.0（中文）' },
+  { id: 'zh_female_wuzetian_uranus_bigtts', label: '武则天 2.0（中文）' },
+  { id: 'zh_female_gujie_uranus_bigtts', label: '顾姐 2.0（中文）' },
+  { id: 'zh_female_shaoergushi_uranus_bigtts', label: '少儿故事 2.0（中文）' },
+  { id: 'zh_male_m191_uranus_bigtts', label: '云舟 2.0（中文）' },
+  { id: 'zh_male_taocheng_uranus_bigtts', label: '小天 2.0（中文）' },
+  { id: 'zh_male_liufei_uranus_bigtts', label: '刘飞 2.0（中文）' },
+  { id: 'zh_male_qingshuangnanda_uranus_bigtts', label: '清爽男大 2.0（中文）' },
+  { id: 'zh_male_yuanboxiaoshu_uranus_bigtts', label: '渊博小叔 2.0（中文）' },
+  { id: 'zh_male_yangguangqingnian_uranus_bigtts', label: '阳光青年 2.0（中文）' },
+  { id: 'zh_male_wenrouxiaoge_uranus_bigtts', label: '温柔小哥 2.0（中文）' },
+  { id: 'zh_male_dongfanghaoran_uranus_bigtts', label: '东方浩然 2.0（中文）' },
+  { id: 'zh_male_tiancaitongsheng_uranus_bigtts', label: '天才童声 2.0（中文）' },
+  { id: 'zh_male_guanggaojieshuo_uranus_bigtts', label: '广告解说 2.0（中文）' },
+  { id: 'en_male_tim_uranus_bigtts', label: 'Tim 2.0（英语）' },
+  { id: 'en_female_dacey_uranus_bigtts', label: 'Dacey 2.0（英语）' },
+  { id: 'en_female_stokie_uranus_bigtts', label: 'Stokie 2.0（英语）' },
+]
+
+/**
+ * 预置音色**声明表**（modelKey → 音色清单，能力面唯一注册处之一）。
+ *
+ * 与 `AUDIO_TASK_DECLARATIONS` 同因：DB 目录行的 `voices` 列在存量行上不会因种子更新
+ * 回填（`seedModelCatalogEntries` 是 insert-only）⇒ 存量行 `voices=null` 时由
+ * `modelCatalogRowToEntry` 按 modelKey 从本表回填。运营在后台显式写过 `voices` 的行
+ * **以行值为准**（不覆盖运营配置）。
+ */
+export const AUDIO_VOICE_DECLARATIONS: Readonly<Record<string, readonly StudioVoiceOption[]>> = {
+  'doubao-seed-audio-1-5': SEED_AUDIO_15_VOICES,
+}
+
+/** 按 modelKey 取预置音色声明（未登记返回 undefined）。 */
+export function declaredAudioVoices(modelKey: string): readonly StudioVoiceOption[] | undefined {
+  return AUDIO_VOICE_DECLARATIONS[modelKey]
+}
+
+/**
  * 音频任务能力**声明表**（modelKey → 显式声明的任务集合，能力面唯一注册处）。
  *
  * 为什么放代码而不是加 DB 列：任务面由**上游协议**决定（方舟四类任务互斥、靠
@@ -693,6 +758,7 @@ export const STUDIO_MODEL_CATALOG: StudioModelEntry[] = [
     audioKind: 'design',
     providerBinding: 'ark-http',
     audioTasks: SEED_AUDIO_15_TASKS,
+    voices: SEED_AUDIO_15_VOICES,
     params: SEED_AUDIO_15_PARAMS,
     defaults: { output_format: 'mp3' },
   },

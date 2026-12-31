@@ -15,6 +15,8 @@ import {
   getModelEntry,
   supportsAudioTask,
   declaredAudioTasks,
+  declaredAudioVoices,
+  SEED_AUDIO_15_VOICES,
   SEED_AUDIO_15_TASKS,
 } from './studioModelCatalog'
 import { encodeChannelModel } from './providerChannels'
@@ -509,6 +511,25 @@ describe('Seed-Audio 1.5 显式能力面声明（audioTasks）', () => {
     expect(declaredAudioTasks('doubao-seed-audio-1-5')).toEqual(SEED_AUDIO_15_TASKS)
     expect(declaredAudioTasks('minimax-speech-2.8-hd')).toBeUndefined()
     expect(declaredAudioTasks('no-such-model')).toBeUndefined()
+  })
+
+  it('Seed-Audio 预置音色显式声明：voices 为裸 speaker_id（无 speaker:// 前缀），且无重复 id', () => {
+    const entry = getModelEntry('doubao-seed-audio-1-5')
+    expect(entry?.voices).toEqual(SEED_AUDIO_15_VOICES)
+    expect(SEED_AUDIO_15_VOICES.length).toBeGreaterThanOrEqual(20)
+    for (const v of SEED_AUDIO_15_VOICES) {
+      expect(v.id, v.id).toMatch(/^(zh|en)_(female|male)_[a-z0-9_]+_uranus_bigtts$/)
+      expect(v.id.startsWith('speaker://'), v.id).toBe(false)
+      expect(v.label.trim().length).toBeGreaterThan(0)
+    }
+    const ids = SEED_AUDIO_15_VOICES.map((v) => v.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('declaredAudioVoices 按 modelKey 返回预置音色（DB 装载回填的单一来源）', () => {
+    expect(declaredAudioVoices('doubao-seed-audio-1-5')).toEqual(SEED_AUDIO_15_VOICES)
+    expect(declaredAudioVoices('minimax-speech-2.8-hd')).toBeUndefined()
+    expect(declaredAudioVoices('no-such-model')).toBeUndefined()
   })
 
   it('gatewayModelId 可解析到该条目（规范化回 modelKey）', () => {
