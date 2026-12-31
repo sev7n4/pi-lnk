@@ -88,3 +88,21 @@
 ## 不做（防范围膨胀）
 
 按集粒度 impact/rerun（P2-a）、S5 per-episode（P2-b）、写手子 run/专家团（P2-c）、skill 拆 references 与删付费卡点（P0-skill）、`lockedVersion=1` 历史 Story 升级（P2-d）。
+
+---
+
+## 上线取证记录（2027-01-01，PR #1221 / 合并 `2fae7da99`）
+
+- **合并**：PR #1221 CI 5/5 SUCCESS、base 对齐 `1862aca10` ⇒ squash 合并 `2fae7da99`。
+- **部署**：
+  - `deploy.yml`（api + web）自动触发 success；`lnkpi-api:2fae7da99…` healthy。
+  - `runtime-deploy.yml` 手工派发 `tag=2fae7da99`（`skills/**` 不在 deploy.yml paths ⇒ skill 只能随 pi-runtime 镜像发布；`61a186a6e..2fae7da99` 的 `services/pi-runtime` diff 为空，仅 `skills/drama-script-writing/SKILL.md` 0.6.0→0.7.0）⇒ 审批 production-runtime ⇒ success；healthz `version=2fae7da99`。
+- **api dist 行为断言（容器内 require 真实编译产物，只读）**：部署前基线 8 PASS / 21 FAIL ⇒ 部署后 **29/29 PASS**（`classifyEpisodeSet` 四态与判定序、`computeScriptFreezeManifestHash`、`verifyScriptFreeze` v2/v1、`decideChainStep` S4 完成闸与 S7 前置闸、dist 新 reason 字面量）。
+- **web**：`CanvasPage-*.js` 含 `episode_sequence_gap`/`episode_duplicate`/`episode_exceeds_expected`/`script_finalize_pending`（对照旧串 `script_freeze_required`/`execution_confirm_required` 同在）。
+- **runtime skill**：pod 内 `/app/skills/drama-script-writing/SKILL.md` version 0.7.0；`discoverSkills/loadSkill` 断言 5/5 PASS。
+- **生产端到端探针**（`scripts/prod-creation-chain-per-episode-probe.mjs`，PR #1222；隔离 Story `episodeCount=3` + `drama_short` 链）：
+  - E0–E8a 全 PASS：S2 推进 ⇒ S3 1/3 running 不误判 ⇒ S3 3/3 done（3 锚点）⇒ S4 1/3、2/3 running + detail 空 + 未出现 `script_freeze_required` ⇒ EP03 写入；
+  - E8b/E8c/E9（ssh 抖动中断后以等价只读补查 PASS）：chain `awaiting_user` / `currentStage=S4` / `S4.detail=script_freeze_required` / `Story.contentHash=null` / `lockedVersion=null`；等 15s 后链 `updatedAt` 不变；
+  - 探针 `dbQuery` 已加 ssh 3 次重试。
+- **生产 O-1（只读）**：`Story` 20 行（`episodeCount=1`×14、`3`×6；`lockedVersion=1`×10、null×10，**v2 零存量**）；`CreationChain` 5 行（`needs_repair`×3、`awaiting_user`×2；1 条旧 `S3 episode_count_mismatch` 悬停链按新口径保持 noop 不自动翻）。
+- **未覆盖**：「批准后定稿 ⇒ S4 done」（需制造已答 `script_freeze` 门，探针不写门）；由 `creation-chain.discovery.test.ts` AC-4 与 dist 断言覆盖。
