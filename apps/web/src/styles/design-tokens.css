@@ -154,6 +154,26 @@
   --lnk-radius-2xl: 24px;
   --lnk-radius-full: 9999px;
 
+  /* ---- 参考表面（设置 / 偏好 / 弹层卡片面）· L3 组件形状 ----
+     形状与主题无关 ⇒ 只在此定义一次，不进深/浅成对块。
+     规格：docs/superpowers/specs/2026-12-31-settings-surface-reference-design.md §3–§4 */
+  --lnk-radius-card: 20px;
+  --lnk-radius-bubble: 14px;
+  --lnk-card-pad: var(--lnk-space-4);
+  --lnk-card-gap: var(--lnk-space-3);
+  --lnk-switch-width: 44px;
+  --lnk-switch-height: 26px;
+  --lnk-switch-knob: 20px;
+  --lnk-switch-inset: 3px;
+  --lnk-switch-travel: 18px;
+  --lnk-pill-height: 36px;
+  --lnk-pill-pad-x: var(--lnk-space-4);
+  --lnk-circle-control: 40px;
+  --lnk-slider-thumb: 24px;
+  --lnk-slider-track: 2px;
+  --lnk-slider-tick-w: 2px;
+  --lnk-slider-tick-h: 8px;
+
   /* ---- 层级（从 19 个魔法值收敛到 8 层）---- */
   --lnk-z-base: 0;
   --lnk-z-canvas-ui: 10;

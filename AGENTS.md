@@ -30,6 +30,11 @@
 **改令牌或组件样式后必须跑它**。⛔ 该测试故意不复用 `palette-parity.test.ts` 的 `luminance()`：
 后者蓝通道系数用了 0.2992（应为 0.0722），实测偏差最大 3.58 且方向随含蓝量变化，会产出假绿。**修它时需同步复核其既有阈值。**
 
+**参考表面（设置 / 偏好 / 弹层卡片面，2026-12-31）**：视觉基准 = `FontSizeSettingsPanel.vue`；
+新 UI 先查 `apps/web/src/components/ui/` 原语（`AppCard` / `AppSwitch` / `AppSlider` / `AppPillButton` / `AppIconButton`），
+形状 / 密度只消费 `--lnk-*` 形状令牌；禁止手写 `role="switch"` / `type="range"`、禁止新增圆角字面量
+（守卫 `apps/web/src/styles/reference-surface.test.ts`）。规范见 `docs/design/Design_system.md` §3.10。
+
 ⚠️ **引用契约**：`分支纪律` / `文档管理规范` / `pi 内核版本` / `端口约定` 这几个章节名
 被 ADR-0001 / 0008 / 0009 与 `charts/pi-lnk-runtime/README.md` 按名引用。
 **改这些章节名必须同步改引用方**，否则静默断链。`pnpm verify-claims` 会校验这一点

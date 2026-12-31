@@ -17,6 +17,7 @@ import {
   type ModelCapability,
 } from '@lnkpi/shared'
 import { classifyPullModelsError } from '@/utils/providerPullError'
+import { AppCard, AppPillButton, AppSwitch } from '@/components/ui'
 import { useProviderBootstrap } from '@/composables/useProviderBootstrap'
 import { useAutoApproveGeneration } from '@/composables/useAutoApproveGeneration'
 import {
@@ -657,7 +658,7 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
             <el-button size="small" @click="goToModelsTab">去模型设置</el-button>
           </div>
 
-          <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line p-3">
+          <AppCard class="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div class="text-sm font-semibold text-fg">多渠道聚合</div>
               <div class="mt-1 text-xs text-fg-3">
@@ -666,15 +667,14 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
             </div>
             <div class="flex gap-2">
               <el-button :loading="pullingId === 'all'" @click="pullAllModels">拉取全部</el-button>
-              <el-button type="primary" @click="addChannel">新增渠道</el-button>
+              <AppPillButton data-testid="add-channel" @click="addChannel">新增渠道</AppPillButton>
             </div>
-          </div>
+          </AppCard>
 
           <div class="space-y-3">
-            <section
+            <AppCard
               v-for="draft in channelDrafts"
               :key="draft.id"
-              class="rounded-lg border border-line p-3"
             >
               <div class="mb-3 flex items-center justify-between gap-3">
                 <div class="min-w-0">
@@ -829,19 +829,19 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
                   </p>
                 </div>
               </div>
-            </section>
+            </AppCard>
           </div>
         </el-tab-pane>
 
         <!-- 模型 -->
         <el-tab-pane label="模型" name="models" lazy>
-          <div class="mb-4 rounded-lg border border-line p-3">
+          <AppCard class="mb-4">
             <div class="text-sm font-semibold text-fg">默认模型和可选项</div>
             <div class="mt-1 text-xs leading-5 text-fg-3">
               可选项默认只列出对应能力的模型，并决定各处下拉框展示哪些模型；同名模型会以括号里的渠道名区分。
               若拉取后类型不准，可勾选「显示其他渠道模型」再搜索勾选。
             </div>
-          </div>
+          </AppCard>
 
           <div class="grid gap-4 md:grid-cols-2">
             <div v-for="group in MODEL_GROUPS" :key="group.selectableKey" class="block">
@@ -1010,7 +1010,7 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
           <!-- 授权自动生成（规格 2026-11-22-generation-auto-approve-gate-design §4）：
                PC 管理入口。账号级偏好，写服务端即生效（不走本弹层的「完成」批量保存）。
                作用域限定说明必须写清——否则用户会误以为删除/覆盖等写操作也免确认。 -->
-          <section class="mt-4 rounded-lg border border-line p-3">
+          <AppCard class="mt-4">
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <div class="text-sm font-semibold text-fg">授权自动生成</div>
@@ -1022,28 +1022,24 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
                   }}
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                class="auto-approve-switch"
-                :aria-checked="prefsDraft.autoApproveGenerations === 'auto'"
+              <AppSwitch
+                :model-value="prefsDraft.autoApproveGenerations === 'auto'"
+                tone="warning"
                 :aria-label="
                   prefsDraft.autoApproveGenerations === 'auto'
                     ? '收回授权，恢复每次确认'
                     : '授权自动生成，后续图片与音频卡片不再逐次确认'
                 "
                 data-testid="auto-approve-switch"
-                @click="onToggleAutoApprove"
-              >
-                <span class="auto-approve-knob" />
-              </button>
+                @update:model-value="onToggleAutoApprove"
+              />
             </div>
-          </section>
+          </AppCard>
         </el-tab-pane>
 
         <!-- WebDAV -->
         <el-tab-pane label="WebDAV" name="webdav" lazy>
-          <section class="rounded-lg border border-line p-3">
+          <AppCard>
             <div class="mb-3 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div class="text-sm font-semibold text-fg">WebDAV 同步</div>
@@ -1103,23 +1099,27 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
               >
                 测试连接
               </el-button>
-              <el-button
-                type="primary"
+              <AppPillButton
                 :disabled="!webdavDraft.url.trim() || testingWebdav"
                 :loading="syncingWebdav"
                 @click="syncWebdav"
               >
                 {{ syncingWebdav ? '同步中' : '立即同步' }}
-              </el-button>
+              </AppPillButton>
             </div>
-          </section>
+          </AppCard>
         </el-tab-pane>
       </el-tabs>
     </div>
 
     <template #footer>
       <el-button @click="open = false">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="finish">完成</el-button>
+      <AppPillButton
+        class="ml-3"
+        data-testid="provider-config-finish"
+        :loading="saving"
+        @click="finish"
+      >完成</AppPillButton>
     </template>
   </el-dialog>
 </template>
@@ -1137,6 +1137,7 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
 .provider-config-dialog.el-dialog {
   background: var(--lnk-surface-raised);
   border: 1px solid var(--lnk-border-default);
+  border-radius: var(--lnk-radius-card);
   max-width: 96vw;
 }
 .provider-config-dialog .el-dialog__header {

@@ -35,7 +35,7 @@ describe('FontSizeSettingsPanel — 复刻「字体大小」二级页', () => {
     expect(range.attributes('min')).toBe('0')
     expect(range.attributes('max')).toBe('4')
     expect(range.element.value).toBe('1')
-    expect(w.findAll('.fs-tick')).toHaveLength(5)
+    expect(w.findAll('.app-slider-tick')).toHaveLength(5)
     expect(w.get('[data-testid="font-size-current-label"]').text()).toBe('标准')
     expect(w.find('.fs-a--min').exists()).toBe(true)
     expect(w.find('.fs-a--max').exists()).toBe(true)
@@ -101,13 +101,17 @@ describe('FontSizeSettingsPanel — 复刻「字体大小」二级页', () => {
     w.unmount()
   })
 
-  it('双主题：样式全部消费 --lnk-* 语义令牌，无硬编码颜色', () => {
+  it('双主题：样式全部消费 --lnk-* 语义令牌，无硬编码颜色（表面/形状由原语承载）', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/components/settings/FontSizeSettingsPanel.vue'), 'utf8')
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
     expect(src).not.toMatch(/rgba?\(/)
     expect(src).not.toContain('text-white')
     expect(src).toContain('var(--lnk-surface-canvas)')
-    expect(src).toContain('var(--lnk-surface-base)')
     expect(src).toContain('var(--lnk-text-primary)')
+    // 卡片表面 / 描边 / 圆角已收敛到 AppCard 原语（2026-12-31 参考表面）
+    const card = readFileSync(resolve(process.cwd(), 'src/components/ui/AppCard.vue'), 'utf8')
+    expect(card).toContain('var(--lnk-surface-base)')
+    expect(card).toContain('var(--lnk-radius-card)')
+    expect(card).toContain('var(--lnk-border-subtle)')
   })
 })

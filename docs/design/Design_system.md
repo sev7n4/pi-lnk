@@ -422,6 +422,27 @@ IP 形象的原型是墨鱼（cuttlefish）。选它不是因为可爱，是因�
 - **EmptyState**：统一结构（图标 + 主文案 14px `text-primary` + 次文案 12px `text-muted` + 可选操作），**文案由调用方传入但句式统一**（见 §4）。
 - **Toast**：层级 `z-toast`，容器 `role="status"` + `aria-live="polite"`（错误用 `assertive`），4–6s 自动消失，可手动关闭，**同屏最多 3 条**。现状 204 处 `ElMessage` 在无 role 的游离容器里，读屏用户完全收不到错误。
 
+### 3.10 参考表面 Reference Surface（设置 / 偏好 / 弹层卡片面，2026-12-31）
+
+**视觉基准**：`FontSizeSettingsPanel.vue`（字体大小设置面板，暗 / 亮双主题截图已拍板）。
+**规格**：`docs/superpowers/specs/2026-12-31-settings-surface-reference-design.md`。
+**原语**：`apps/web/src/components/ui/`（`AppCard` / `AppSwitch` / `AppSlider` / `AppPillButton` / `AppIconButton`）。
+**守卫**：`apps/web/src/styles/reference-surface.test.ts`（S1–S5）。
+
+| 维度 | 值 | 令牌 / 原语 |
+|---|---|---|
+| 表面 | `surface-canvas` 底 → 卡 `surface-base` + 1px `border-subtle`；嵌套气泡 `surface-sunken` | `AppCard` |
+| 圆角 | 卡 20 · 气泡 14 · 胶囊 `radius-full` · 圆钮 50% | `--lnk-radius-card` / `--lnk-radius-bubble` |
+| 密度 | 卡内边距 16（宽松 24）· 卡间 12–14 | `--lnk-card-pad` / `--lnk-card-gap` |
+| 主操作 | pill `accent` 高 36 / 600 字重；单屏一个 | `AppPillButton` |
+| 图标钮 | 圆形 40，`surface-base` + `border-subtle` | `AppIconButton` |
+| 开关 | 44×26 轨道 / 20 旋钮 / 3 内缩 / 18 行程；ON = `accent`（`tone="warning"` 用于注意力态） | `AppSwitch` |
+| 滑槽 | 2px 轨道 / 2×8 刻度 / 24 圆拇指 + `shadow-sm` | `AppSlider` |
+
+**适用面**：设置 / 偏好 / 弹层卡片面（先定型，本轮打样 = `SettingsPage` + `ProviderConfigDialog`）。
+其余页面按批次迁移（P3 单独立项）；**新代码一律消费原语与形状令牌**，禁止手写 `role="switch"` / `type="range"` / 新增圆角字面量（S3–S5 棘轮只减不增）。
+⚠️ 本节形状值取代 §3.1 按钮表与 §3.3 卡片中的旧值**仅限上述适用面**；全站级替换尚未进行。
+
 ---
 
 ## 4. 文案规范
