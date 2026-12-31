@@ -184,7 +184,7 @@ export function createGenerationTools(
 			name: "run_audio_generation",
 			label: "执行音频生成",
 			description:
-				"Run audio generation for a canvas media node using node audio params. Requires pending confirmation. `kind` selects the audio sub-type: voice (default, TTS 配音) | design (综合音频：多角色台词+音效+氛围) | music (音乐/BGM). Sub-type-specific params may be passed inline and take precedence over node params: voice uses voice/emotion; design uses roles/scripts/instruction; music uses caption/lyrics/instrumental. Pick the kind that matches the request instead of defaulting to voice; if the requested kind's model is unavailable the tool returns an explicit error — report it, do not silently fall back." +
+				"Run audio generation for a canvas media node using node audio params. Requires pending confirmation. `kind` selects the audio sub-type: voice (default, TTS 配音) | design (综合音频：多角色台词+音效+氛围) | music (音乐/BGM). Sub-type-specific params may be passed inline and take precedence over node params: voice uses voice/emotion; design uses roles/scripts/instruction; music uses caption/lyrics/instrumental. Pick the kind that matches the request instead of defaulting to voice; if the requested kind's model is unavailable the tool returns an explicit error — report it, do not silently fall back. For Seed-Audio 1.5 (火山方舟) models the task must be declared explicitly via `task_type` (text_to_audio | reference_audio | reference_image | reference_video); references come from the node's attached refs (音频/图片/视频)." +
 				PRESENTATION_DISCIPLINE,
 			// ⭐ B-3 下沉（spec 2026-12-23-prompt-single-truth-design.md §4.1 / P1）：
 			// 原 `gen_tool_policy` 规则 23 逐字迁入此处；registry 侧同量删除 ⇒ L6 下降。
@@ -225,6 +225,37 @@ export function createGenerationTools(
 				instrumental: Type.Optional(
 					Type.Boolean({ description: "music: 纯音乐（无歌词）" }),
 				),
+				// ⚠️ Seed-Audio 1.5 追加字段一律排在最后（位置对齐纪律同 node_id 注）。
+				task_type: Type.Optional(
+					Type.String({
+						description:
+							"Seed-Audio 1.5 only (REQUIRED for that model): text_to_audio | reference_audio | reference_image | reference_video",
+					}),
+				),
+				include: Type.Optional(
+					Type.Array(Type.String(), {
+						description:
+							"Seed-Audio 1.5: extra outputs, e.g. subtitles.srt | subtitles.jsonl | video_url",
+					}),
+				),
+				watermark: Type.Optional(
+					Type.Boolean({ description: "Seed-Audio 1.5: 末尾音频节奏水印（默认 false）" }),
+				),
+				output_format: Type.Optional(
+					Type.String({ description: "Seed-Audio 1.5: wav | mp3 | pcm | ogg_opus（默认 mp3）" }),
+				),
+				sample_rate: Type.Optional(
+					Type.Number({ description: "Seed-Audio 1.5: 采样率 8000–48000" }),
+				),
+				speech_rate: Type.Optional(
+					Type.Number({ description: "Seed-Audio 1.5: 语速 [-50,100]（分轨/翻配不支持）" }),
+				),
+				loudness_rate: Type.Optional(
+					Type.Number({ description: "Seed-Audio 1.5: 响度 [-50,100]（分轨/翻配不支持）" }),
+				),
+				pitch_rate: Type.Optional(
+					Type.Number({ description: "Seed-Audio 1.5: 音高 [-12,12]（分轨/翻配不支持）" }),
+				),
 			}),
 			execute: async (
 				_id,
@@ -239,6 +270,14 @@ export function createGenerationTools(
 					caption?: string
 					lyrics?: string
 					instrumental?: boolean
+					task_type?: string
+					include?: string[]
+					watermark?: boolean
+					output_format?: string
+					sample_rate?: number
+					speech_rate?: number
+					loudness_rate?: number
+					pitch_rate?: number
 				},
 				_onUpdate,
 				tc: LnkpiToolContext,
@@ -264,6 +303,20 @@ export function createGenerationTools(
 					"instrumental",
 				] as const) {
 					if (p[key] !== undefined) body[key] = p[key];
+				}
+				// Seed-Audio 1.5 显式任务字段（工具参数 snake_case → Nest body camelCase）
+				const seedAudioBody: Array<[keyof typeof p, string]> = [
+					["task_type", "taskType"],
+					["include", "include"],
+					["watermark", "watermark"],
+					["output_format", "outputFormat"],
+					["sample_rate", "sampleRate"],
+					["speech_rate", "speechRate"],
+					["loudness_rate", "loudnessRate"],
+					["pitch_rate", "pitchRate"],
+				];
+				for (const [param, field] of seedAudioBody) {
+					if (p[param] !== undefined) body[field] = p[param];
 				}
 				// P1-B job 化：start-audio-generation 即返 job handle（同步持住退役，§4.1）。
 				const data = await client.post("/agent/internal/start-audio-generation", body, {

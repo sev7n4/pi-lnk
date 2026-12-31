@@ -58,6 +58,10 @@ const CATALOG_WITH_GHOSTS = [
  * 兜底 = agnes hub 文本通道（gemini-/deepseek-/gpt- 等 LLM 家族）。S2-2 落地后两处都改为 import。
  */
 const ROUTING_MAP: UpstreamRoutingMap = [
+  // 2026-12-31：火山方舟 Seed-Audio 族（BYOK-only；与路由种子 prefix `doubao-seed-audio-`
+  // 及平台路由表 upstream `ark` 对齐）。必须排在 stepfun 行之前（首命中生效；`^seed-audio`
+  // 是 stepfun 的 seed-audio，不是 doubao-seed-audio）。
+  { upstream: 'ark', pattern: /^doubao-seed-audio/i },
   { upstream: 'stepfun', pattern: /^step|^seed-audio/i },
   { upstream: 'minimax', pattern: /^minimax-h3$|^minimax-speech/i },
   { upstream: 'fal', pattern: /h3-max/i },

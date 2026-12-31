@@ -6,6 +6,13 @@ export const DEFAULT_FAL_BASE_URL = 'https://fal.run'
 export const DEFAULT_MINIMAX_BASE_URL = 'https://api.minimax.io'
 export const DEFAULT_STEPFUN_BASE_URL = 'https://api.stepfun.com/v1'
 export const DEFAULT_ZHIPU_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4'
+/**
+ * 火山方舟（Ark）OpenAI 风格 v3 端点（Seed-Audio 1.5 Content Generation，2026-12-31）。
+ * 平台渠道**暂不开放**（BYOK-only，见 `apps/server/src/studio/audio-kind.ts` 的
+ * `SEED_AUDIO_PLATFORM_CLOSED_MESSAGE`）；本常量只作路由注册表的静态缺省，
+ * 保「若日后开放平台渠道，上游路由不会静默回落 agnes_hub（OpenAI 链）」。
+ */
+export const DEFAULT_ARK_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
 
 export type PlatformCredentialEnv = {
   apimartApiKey?: string
@@ -25,6 +32,10 @@ export type PlatformCredentialEnv = {
   // ⇒ 模型不注册（VOICESTUDIO_MODEL_ENTRY 不并入目录），配 env 即自动启用。
   omnivoiceApiKey?: string
   omnivoiceBaseUrl?: string
+  // 火山方舟（Ark）平台渠道（2026-12-31）：Seed-Audio 1.5 目前 BYOK-only，平台渠道
+  // 关闭；字段仅供路由注册表对齐与未来开闸（`ARK_API_KEY` / `ARK_BASE_URL`）。
+  arkApiKey?: string
+  arkBaseUrl?: string
 }
 
 function readEnv(name: string): string | undefined {
@@ -60,6 +71,8 @@ export function readPlatformCredentialEnv(
     // ⚠️ 缺省空串（非 DEFAULT_*）：VoiceStudio 是自托管实例，地址只来自 env；
     // 空串即「未配置」信号（目录注册判据消费，见 voiceStudioEnvConfigured）。
     omnivoiceBaseUrl: env.omnivoiceBaseUrl ?? readEnv('OMNIVOICE_BASE_URL') ?? '',
+    arkApiKey: env.arkApiKey ?? readEnv('ARK_API_KEY') ?? '',
+    arkBaseUrl: env.arkBaseUrl ?? readEnv('ARK_BASE_URL') ?? DEFAULT_ARK_BASE_URL,
   }
 }
 
@@ -95,6 +108,19 @@ export function isVoiceStudioPlatformModel(modelName: string): boolean {
 export function isVoiceStudioEnvConfigured(env?: Pick<PlatformCredentialEnv, 'omnivoiceApiKey' | 'omnivoiceBaseUrl'>): boolean {
   const vars = readPlatformCredentialEnv(env)
   return vars.omnivoiceApiKey !== '' && vars.omnivoiceBaseUrl !== ''
+}
+
+/**
+ * 火山方舟（Ark）Seed-Audio 平台模型判定（2026-12-31）。
+ *
+ * 与路由种子行（prefix `doubao-seed-audio-`，audio capability，大小写不敏感）同义 ——
+ * A1 对拍副本（legacyResolveUpstream）与消费方统一走本判定，禁在调用方重写第二份 regex。
+ * 目录当前仅 `doubao-seed-audio-1-5`（gatewayModelId `doubao-seed-audio-1-5-261128`）。
+ * ⚠️ 该族目前 **BYOK-only**（平台渠道关闭）：路由行只为防「若通道解析被调用时静默回落
+ * agnes_hub（OpenAI 链 ⇒ 把方舟模型名发到 OpenAI 网关）」的错路由，不代表平台已开闸。
+ */
+export function isArkPlatformModel(modelName: string): boolean {
+  return /^doubao-seed-audio-/i.test(modelName.trim())
 }
 
 export function resolveFalH3MaxPlatformCredentials(

@@ -2,12 +2,14 @@ import { BadRequestException } from '@nestjs/common'
 import {
   audioKindOf,
   getModelEntryFromRows,
-  isStepFunPlatformModel,
   isVoiceStudioPlatformModel,
   readPlatformCredentialEnv,
   resolveStepFunPlatformCredentials,
+  supportsAudioTask,
   type AudioKind,
+  type AudioTaskType,
   type PlatformCredentialEnv,
+  type StudioModelEntry,
 } from '@lnkpi/shared'
 // B2 S2-1d：kind 判定切 DB 目录缓存（DB 是唯一真源）——admin 后台新增的 music/design
 // 分类模型不在常量目录里，旧实现会误判成 voice（扣 5 分而非 15 分）且 kind 校验对不上。
@@ -20,12 +22,24 @@ const KIND_LABEL: Record<AudioKind, string> = {
   music: '音乐',
 }
 
-/** design / music 只有阶跃提供，别的模型名进来必然是选错了 —— 显式拒绝，不静默换成别的模型。 */
-export function assertStepFunAudioModel(kind: AudioKind, modelName: string): void {
+/**
+ * 声明为 `design` / `music` 的请求必须落到**目录里显式支持该分类**的模型上。
+ *
+ * 2026-12-31 泛化（原 `assertStepFunAudioModel`）：此前硬编码「design/music 仅支持
+ * 阶跃（StepFun）模型」（`isStepFunPlatformModel`），接入火山方舟 Seed-Audio 1.5 后
+ * 该硬编码会把新模型一律拒掉。判据改为**目录声明驱动**：
+ * - 目录条目存在且 `audioKindOf(entry) === kind` ⇒ 放行（阶跃 gen/music、方舟 Seed-Audio 1.5 都走这条）；
+ * - 其余（含目录外模型）⇒ 显式 400，不静默换道、不静默降级成别的分类。
+ *
+ * ⚠️ 目录查找走 `currentCatalogEntries()`（DB 真源，5s TTL 缓存）——与
+ * `assertAudioKindMatchesModel` 同源，admin 新增的 design/music 模型也能被正确放行。
+ */
+export function assertAudioModelSupportsKind(kind: AudioKind, modelName: string): void {
   if (kind === 'voice') return
-  if (isStepFunPlatformModel(modelName)) return
+  const entry = getModelEntryFromRows(currentCatalogEntries(), modelName)
+  if (entry && audioKindOf(entry) === kind) return
   throw new BadRequestException(
-    `${KIND_LABEL[kind]}分类仅支持阶跃（StepFun）模型，当前模型为 ${modelName || '(空)'}`,
+    `${KIND_LABEL[kind]}分类仅支持模型目录中声明为${KIND_LABEL[kind]}的模型（如阶跃 / 火山方舟 Seed-Audio），当前模型为 ${modelName || '(空)'}`,
   )
 }
 
@@ -93,6 +107,15 @@ export function resolvePlatformAudioFallback(
   modelName: string,
   env?: PlatformCredentialEnv,
 ): { ok: true; credentials: { apiKey: string; baseUrl?: string } } | { ok: false; reason: string } {
+  // 方舟 Seed-Audio（ark-http）：平台渠道尚未开放（定价档位待用户裁决）⇒ 不走平台回退。
+  // 回退重放会把 Seed-Audio 模型名发给 OpenAI 兼容 TTS（错路由），比失败更坏。
+  if (getModelEntryFromRows(currentCatalogEntries(), modelName)?.providerBinding === 'ark-http') {
+    return {
+      ok: false,
+      reason:
+        'Seed-Audio 1.5（方舟）暂不支持平台回退：请使用自己的方舟渠道（BYOK）重试，或改用其他音频模型',
+    }
+  }
   // VoiceStudio 本地引擎（P1 §4.1）：本地模型**不走平台回退**——回退重放会把
   // voicestudio-local 发到 OpenAI 兼容网关（错路由，模型在那边不存在）。显式拒绝
   // 并指路检查本地实例（与「禁静默错路由」家族纪律同源）。
@@ -125,3 +148,67 @@ export function resolvePlatformAudioFallback(
     credentials: { apiKey: vars.openaiApiKey, baseUrl: vars.openaiBaseUrl || undefined },
   }
 }
+
+/** 该模型是否走火山方舟 Content Generation（Seed-Audio 1.5）协议。 */
+export function isArkAudioModel(modelName: string): boolean {
+  return getModelEntryFromRows(currentCatalogEntries(), modelName)?.providerBinding === 'ark-http'
+}
+
+/**
+ * Seed-Audio 1.5 的**结构化显式任务声明**校验（唯一判据处）。
+ *
+ * 三条硬判据（缺一即 400，不推断、不静默换道）：
+ * 1. `task_type` 必填 —— 方舟四类任务互斥且无默认值；
+ * 2. `task_type` 必须在本次入口允许的集合内（`run_audio_generation` 只放生成类任务；
+ *    分轨/翻配走各自的专用工具，混用即拒 —— 否则又长成四类互斥 schema 的 god-tool）；
+ * 3. `task_type` 必须出现在模型目录条目的 `audioTasks` 声明中（新能力必须显式登记）。
+ */
+export function assertSeedAudioTaskDeclared(
+  modelName: string,
+  taskType: string | undefined,
+  allowed: readonly AudioTaskType[],
+): AudioTaskType {
+  if (!taskType || typeof taskType !== 'string') {
+    throw new BadRequestException(
+      `Seed-Audio 1.5 必须显式传 task_type（可选：${allowed.join(' | ')}）；该模型四类任务互斥且无默认值`,
+    )
+  }
+  if (!(allowed as readonly string[]).includes(taskType)) {
+    throw new BadRequestException(
+      `task_type=${taskType} 不能走当前入口（本入口仅接受：${allowed.join(' | ')}）；分轨/翻配请用专用工具`,
+    )
+  }
+  if (!supportsAudioTask(audioModelEntry(modelName), taskType as AudioTaskType)) {
+    throw new BadRequestException(
+      `模型 ${modelName} 未声明支持任务 ${taskType}（audioTasks 能力面为空或未含该任务）`,
+    )
+  }
+  return taskType as AudioTaskType
+}
+
+/** 目录条目（缺失/目录外返回 undefined）。 */
+export function audioModelEntry(modelName: string): StudioModelEntry | undefined {
+  return getModelEntryFromRows(currentCatalogEntries(), modelName)
+}
+
+/** 平台渠道未开放的显式文案（定价档位待用户裁决前，Seed-Audio 仅 BYOK）。 */
+export const SEED_AUDIO_PLATFORM_CLOSED_MESSAGE =
+  'Seed-Audio 1.5 暂未开放平台渠道，请使用自己的火山方舟渠道（BYOK，baseUrl 指向方舟 API 地址）'
+
+/**
+ * Seed-Audio 失败文案：把可判读的原因原样带给用户（402 额度/鉴权/参数错各有措辞），
+ * 不回退到「泛化 500」，不改写成平台口径。
+ */
+export function seedAudioFailureMessage(err: unknown, channelId: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '')
+  if (/missing api key/i.test(raw)) {
+    return channelId === 'platform'
+      ? SEED_AUDIO_PLATFORM_CLOSED_MESSAGE
+      : 'Seed-Audio 渠道缺少 API Key：请在渠道配置里填写火山方舟 API Key'
+  }
+  if (/\b(401|403)\b/.test(raw)) return `Seed-Audio 鉴权失败（请检查方舟 API Key 是否有效）：${raw}`
+  if (/\b402\b/.test(raw)) return `Seed-Audio 上游额度不足（402）：${raw}`
+  if (/\b429\b/.test(raw)) return `Seed-Audio 上游限流（429），请稍后重试：${raw}`
+  return `Seed-Audio 生成失败：${raw}`
+}
+

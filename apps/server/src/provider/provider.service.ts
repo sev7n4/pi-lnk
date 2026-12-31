@@ -13,6 +13,7 @@ import {
   type ApiCallFormat,
   type ModelCapability,
   type StudioModality,
+  type StudioModelEntry,
 } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { CryptoService } from './crypto.service'
@@ -201,10 +202,23 @@ function maskApiKey(plaintext: string): string {
   return `${prefix}…${plaintext.slice(-4)}`
 }
 
+/**
+ * 平台渠道**可上架**的目录条目（2026-12-31 加）。
+ *
+ * `providerBinding === 'ark-http'`（Seed-Audio 1.5）在平台渠道定价档位拍板前是
+ * **BYOK 专属**：若进平台镜像/默认可选集，用户会在下拉里选到它，但每次生成都必被
+ * 平台门禁拒绝（dead option —— A2-3 同源红线「宁可少给也不给点了必失败的」）。
+ * 用户用自己的渠道（渠道模型列表手填 `doubao-seed-audio-1-5`）不受影响。
+ * 平台渠道开放时删本过滤并接定价档位。
+ */
+function platformPublishableEntries(): StudioModelEntry[] {
+  return currentCatalogEntries().filter((entry) => entry.providerBinding !== 'ark-http')
+}
+
 function catalogModels(): ChannelModelEntry[] {
   // S2-1b：对齐目标改读 DB 目录缓存（种子播种 + 后台写端点都会刷新缓存），
   // 运营后台新增/下架条目进入下一次 provider 调用的镜像对齐。
-  return currentCatalogEntries().map((entry) => ({
+  return platformPublishableEntries().map((entry) => ({
     name: entry.modelKey,
     capability: entry.modality,
     // S1-1：播种/对齐写入的新条目统一 unknown —— 探活器是唯一置 unavailable 的写入方。
@@ -237,7 +251,7 @@ export function formatPullModelsFetchError(err: unknown, host: string): string {
 
 function defaultSelectableFor(modality: StudioModality): string[] {
   // S2-1b：同 catalogModels，对齐目标读 DB 目录缓存（#306 快照对齐语义不变）。
-  return currentCatalogEntries()
+  return platformPublishableEntries()
     .filter((entry) => entry.modality === modality)
     .map((entry) => encodeChannelModel(PLATFORM_CHANNEL_ID, entry.modelKey))
 }

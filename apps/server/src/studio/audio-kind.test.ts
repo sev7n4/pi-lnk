@@ -4,23 +4,57 @@ import { fileURLToPath } from 'node:url'
 import { BadRequestException } from '@nestjs/common'
 import { describe, expect, it } from 'vitest'
 import {
-  assertStepFunAudioModel,
+  assertAudioModelSupportsKind,
   assertAudioKindMatchesModel,
+  assertSeedAudioTaskDeclared,
   audioFailureMessage,
   resolvePlatformAudioFallback,
+  SEED_AUDIO_PLATFORM_CLOSED_MESSAGE,
 } from './audio-kind'
 
-describe('assertStepFunAudioModel', () => {
-  it('design / music 只接受阶跃模型', () => {
-    expect(() => assertStepFunAudioModel('design', 'stepaudio-3-gen-preview')).not.toThrow()
-    expect(() => assertStepFunAudioModel('music', 'stepaudio-3-music-preview')).not.toThrow()
-    expect(() => assertStepFunAudioModel('music', 'minimax-speech-2.8-hd')).toThrow(
+const SEED_AUDIO_MODEL = 'doubao-seed-audio-1-5'
+
+describe('assertAudioModelSupportsKind（目录声明驱动，替代硬编码阶跃守卫）', () => {
+  it('design / music 接受目录里声明为该分类的模型（阶跃 + 方舟 Seed-Audio 1.5）', () => {
+    expect(() => assertAudioModelSupportsKind('design', 'stepaudio-3-gen-preview')).not.toThrow()
+    expect(() => assertAudioModelSupportsKind('music', 'stepaudio-3-music-preview')).not.toThrow()
+    expect(() => assertAudioModelSupportsKind('design', SEED_AUDIO_MODEL)).not.toThrow()
+    expect(() => assertAudioModelSupportsKind('music', 'minimax-speech-2.8-hd')).toThrow(
       BadRequestException,
     )
   })
 
   it('voice 不受限（现网模型照旧可用）', () => {
-    expect(() => assertStepFunAudioModel('voice', 'seed-audio-1.0')).not.toThrow()
+    expect(() => assertAudioModelSupportsKind('voice', 'seed-audio-1.0')).not.toThrow()
+  })
+})
+
+describe('assertSeedAudioTaskDeclared（结构化显式任务声明三段校验）', () => {
+  const GENERATION_TASKS = ['text_to_audio', 'reference_audio', 'reference_image', 'reference_video'] as const
+
+  it('缺 task_type ⇒ 显式 400（四类任务互斥无默认值）', () => {
+    expect(() => assertSeedAudioTaskDeclared(SEED_AUDIO_MODEL, undefined, GENERATION_TASKS)).toThrow(
+      /必须显式传 task_type/,
+    )
+  })
+
+  it('task_type 不在本入口允许集合 ⇒ 显式 400（分轨/翻配不能混进生成入口）', () => {
+    expect(() =>
+      assertSeedAudioTaskDeclared(SEED_AUDIO_MODEL, 'separate_audio', GENERATION_TASKS),
+    ).toThrow(/不能走当前入口/)
+  })
+
+  it('目录未声明的模型/任务 ⇒ 显式 400（新能力必须显式登记）', () => {
+    // 目录里未登记 audioTasks 的普通音频模型（voice 类）不得冒充 Seed-Audio
+    expect(() => assertSeedAudioTaskDeclared('minimax-speech-2.8-hd', 'text_to_audio', GENERATION_TASKS)).toThrow(
+      /未声明支持任务/,
+    )
+  })
+
+  it('合法 task_type ⇒ 通过并回填为 AudioTaskType', () => {
+    expect(assertSeedAudioTaskDeclared(SEED_AUDIO_MODEL, 'text_to_audio', GENERATION_TASKS)).toBe(
+      'text_to_audio',
+    )
   })
 })
 
@@ -137,6 +171,18 @@ describe('resolvePlatformAudioFallback（降级重放该用哪套凭证）', () 
       ok: true,
       credentials: { apiKey: 'oai', baseUrl: 'https://platform.example.com/v1' },
     })
+  })
+
+  it('Seed-Audio 1.5（ark-http）⇒ 显式拒绝平台回退（禁把方舟模型名重放给 OpenAI 兼容 TTS）', () => {
+    const r = resolvePlatformAudioFallback(SEED_AUDIO_MODEL, {
+      stepfunApiKey: 'sf',
+      openaiApiKey: 'oai',
+      openaiBaseUrl: 'https://platform.example.com/v1',
+    })
+    expect(r.ok).toBe(false)
+    expect(r.ok ? '' : r.reason).toContain('Seed-Audio 1.5')
+    expect(r.ok ? '' : r.reason).toContain('BYOK')
+    expect(SEED_AUDIO_PLATFORM_CLOSED_MESSAGE).toContain('BYOK')
   })
 
   it('两套都没有 ⇒ 显式拒绝并列出两个变量名', () => {

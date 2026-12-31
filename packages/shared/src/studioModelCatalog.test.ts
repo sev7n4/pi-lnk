@@ -13,6 +13,9 @@ import {
   resolveDefaultModelKeyFromRows,
   defaultModelKey,
   getModelEntry,
+  supportsAudioTask,
+  declaredAudioTasks,
+  SEED_AUDIO_15_TASKS,
 } from './studioModelCatalog'
 import { encodeChannelModel } from './providerChannels'
 
@@ -70,6 +73,7 @@ describe('studioModelCatalog', () => {
       'stepaudio-3-tts',
       'stepaudio-3-gen-preview',
       'stepaudio-3-music-preview',
+      'doubao-seed-audio-1-5',
     ])
   })
 
@@ -265,12 +269,13 @@ describe('audioKind 元数据', () => {
     ])
     expect(listModelsByAudioKind('design').map((e) => e.modelKey)).toEqual([
       'stepaudio-3-gen-preview',
+      'doubao-seed-audio-1-5',
     ])
     expect(listModelsByAudioKind('voice').length).toBe(4)
   })
 
-  it('audio 模态条目数 = 6，且默认模型不变（存量行为锁）', () => {
-    expect(listModels('audio').length).toBe(6)
+  it('audio 模态条目数 = 7，且默认模型不变（存量行为锁）', () => {
+    expect(listModels('audio').length).toBe(7)
     expect(defaultModelKey('audio')).toBe('minimax-speech-2.8-hd')
   })
 
@@ -288,8 +293,8 @@ describe('audioKind 元数据', () => {
 describe('resolveModelKeyFromRows（rows 注入形态，S2-1a A3 全量回归）', () => {
   const ROWS = STUDIO_MODEL_CATALOG
 
-  it('全量 28 条 fixture：按 modelKey 解析命中（模态闸门内）', () => {
-    expect(ROWS).toHaveLength(29)
+  it('全量 29 条 fixture：按 modelKey 解析命中（模态闸门内）', () => {
+    expect(ROWS).toHaveLength(30)
     for (const entry of ROWS) {
       const r = resolveModelKeyFromRows(ROWS, entry.modality, entry.modelKey)
       expect(r.fallback, entry.modelKey).toBe(false)
@@ -468,5 +473,47 @@ describe('S2-1b 新增 rows 变体纯函数（web 下发目录驱动）', () => 
     }
     expect(isDefaultModelKey('no-such-model')).toBe(false)
     expect(isDefaultModelKey('navo-pro')).toBe(false)
+  })
+})
+
+describe('Seed-Audio 1.5 显式能力面声明（audioTasks）', () => {
+  it('目录条目显式声明 ark-http + 六类任务（含分轨/翻配）', () => {
+    const entry = getModelEntry('doubao-seed-audio-1-5')
+    expect(entry?.providerBinding).toBe('ark-http')
+    expect(entry?.audioKind).toBe('design')
+    expect(entry?.gatewayModelId).toBe('doubao-seed-audio-1-5-261128')
+    expect(entry?.audioTasks).toEqual([...SEED_AUDIO_15_TASKS])
+    for (const task of [
+      'text_to_audio',
+      'reference_audio',
+      'reference_image',
+      'reference_video',
+      'separate_audio',
+      'dubbing_video',
+    ] as const) {
+      expect(supportsAudioTask(entry, task), task).toBe(true)
+    }
+  })
+
+  it('未声明 audioTasks 的存量音频模型 ⇒ supportsAudioTask 一律 false（缺省 = 不支持）', () => {
+    for (const key of ['minimax-speech-2.8-hd', 'stepaudio-3-music-preview', 'stepaudio-3-gen-preview']) {
+      const entry = getModelEntry(key)
+      expect(entry?.audioTasks, key).toBeUndefined()
+      expect(supportsAudioTask(entry, 'text_to_audio'), key).toBe(false)
+      expect(supportsAudioTask(entry, 'separate_audio'), key).toBe(false)
+    }
+    expect(supportsAudioTask(undefined, 'dubbing_video')).toBe(false)
+  })
+
+  it('declaredAudioTasks 按 modelKey 返回声明（DB 装载回填的单一来源）', () => {
+    expect(declaredAudioTasks('doubao-seed-audio-1-5')).toEqual(SEED_AUDIO_15_TASKS)
+    expect(declaredAudioTasks('minimax-speech-2.8-hd')).toBeUndefined()
+    expect(declaredAudioTasks('no-such-model')).toBeUndefined()
+  })
+
+  it('gatewayModelId 可解析到该条目（规范化回 modelKey）', () => {
+    const r = resolveModelKey('audio', 'doubao-seed-audio-1-5-261128')
+    expect(r.fallback).toBe(false)
+    expect(r.modelKey).toBe('doubao-seed-audio-1-5')
   })
 })
