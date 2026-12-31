@@ -556,8 +556,9 @@ pnpm verify-spec-figures --file docs/superpowers/specs/2026-12-31-video-editing-
 | 项 | 状态 |
 |---|---|
 | `VIDEO_FRAME_CAPTURE_ENABLED` 生产开闸 | ✅ 已开（`.env` 幂等 upsert + `--force-recreate` 生效） |
-| api/web 部署 | ✅ 见 PR #1199（`f4bac134`）与 hotfix #1201（`bc6dc017`）；部署护栏 hotfix #1204（`a71d1c49`）同步上线 |
-| pi-runtime（agent 工具 `video_frame_capture`） | ✅ 手动 `runtime-deploy.yml` 部署（tag = master 短 sha），带 `feature_grep=video_frame_capture` 校验证明新代码真实进镜像 |
-| 探针脚本入库 | ✅ `scripts/prod-frame-capture-probe.mjs`（API 层）+ `scripts/prod-frame-capture-ui-probe.mjs`（用户视角） |
-| 遗留 | 生产留有若干**探针隔离 session**（标题 `frame-capture-probe-*` / `frame-capture-ui-*`）与 golden 素材 `uploads/<uid>/probe-golden.mp4` ⇒ 属可回收的测试数据，不影响业务 |
+| api/web 部署 | ✅ PR #1199（`f4bac134`）→ hotfix #1201（`bc6dc017`）→ 部署护栏 hotfix #1204（`a71d1c49`）；生产 `lnkpi-api` / `lnkpi-vt-worker` 均跑 `a71d1c493d` 且 healthy |
+| pi-runtime（agent 工具 `video_frame_capture`） | ✅ 手动 `runtime-deploy.yml`（tag = master 短 sha `a71d1c49`，`feature_grep=video_frame_capture` / `feature_file=tools/video-timeline.js`）；13 步全 success（含 digest/env/healthz 三重校验）；生产 `GET /healthz` ⇒ `version=a71d1c49`；镜像 `127.0.0.1:5000/pi-runtime:a71d1c49` 内 `grep -c video_frame_capture` = 1 |
+| agent 内部通道（runtime 工具的同一后端） | ✅ `POST /api/agent/internal/video-timeline/capture-frame` 直连实测：首帧 201/第 0 帧、尾帧 201/第 74 帧；**反证**：错误 `x-lnkpi-service-token` ⇒ 401 ⇒ 确走 `AgentInternalGuard`（非免鉴权） |
+| 探针脚本入库 | ✅ `scripts/prod-frame-capture-probe.mjs`（API 层）+ `scripts/prod-frame-capture-ui-probe.mjs`（用户视角），PR #1205（`49779879`）合并；`docs/**` 与 `scripts/**` 不在 `deploy.yml` 触发路径 ⇒ 合并零部署副作用（实测合并后未产生新 deploy run） |
+| 遗留 | 生产留有若干**探针隔离 session**（标题 `frame-capture-probe-*` / `frame-capture-ui-*` / `agent-internal-probe-*`）与 golden 素材 `uploads/<uid>/probe-golden.mp4` ⇒ 属可回收的测试数据，不影响业务 |
 
