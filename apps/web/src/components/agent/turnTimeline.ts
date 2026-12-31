@@ -256,6 +256,16 @@ export interface TurnTimeline {
    * proposal 之后，时间线连续可读。内存态，replay 每次重建，不落库（executionEvents 白名单不含）。
    */
   pendingNodeMeta: Record<string, { nodeType: string; title: string }>
+  /**
+   * 画布节点实况取值器（2026-12-31 跨回合 propose 生产实证注入点）：
+   * `pendingNodeMeta` 是**按回合（按消息）隔离**的内存暂存 —— 节点建于 A 回合、
+   * 在 B 回合确认生成时，B 的时间线查无此节点 ⇒ 建卡兜底成 `'image'`/`'未命名'`
+   * （生产 cmxn9xy7e03ygo201htky3u76「屎壳郎 10s 视频」产物卡图标错显的根因）。
+   * 兜底查无时经此取值器读**画布节点实况**（`node.type` / `node.data.title`，
+   * 既有结构化数据面，零造数），由 agent store 注册表（reconcileFromNodes 快照通道喂入）
+   * 提供闭包。内存态，不落库；缺省（undefined）＝行为与旧版完全一致。
+   */
+  nodeMetaLookup?: (nodeId: string) => { nodeType?: string; title?: string } | undefined
 }
 
 export type TimelineUsage = {
@@ -424,6 +434,17 @@ export type TimelineEvent =
   | {
       type: 'task_list'
       data: { items?: Array<{ id?: string; title?: string; status?: string; nodeId?: string }> }
+    }
+  | {
+      /**
+       * 产物卡 meta 纠偏（2026-12-31，回填通道专用）：reconcileFromNodes 拿到画布节点
+       * 实况后发现既有 artifact part 的 nodeType/title 与实况不一致时派发（历史重放建卡
+       * 兜底错 meta 的自愈通道；也是存量产物的唯一修复通道——存量会话刷新后由重放建出
+       * 兜底卡，再由本事件纠正）。**只改既有 part，不伪造新卡**；不落 executionEvents
+       * （与 backfillTimelineNodeStatus 派发的 node_status 同为内存回填事件）。
+       */
+      type: 'node_meta_correct'
+      data: { nodeId: string; nodeType?: string; title?: string }
     }
   | {
       type: 'step'
@@ -710,6 +731,30 @@ export function llmRetryStatusText(data: {
       ? ` · ${Math.ceil(delayMs / 1000)}s 后重试`
       : ''
   return `重试中${count}${wait}`
+}
+
+/**
+ * 产物卡建卡 meta 三段取值链（2026-12-31 跨回合 propose 修复）：
+ * ① `pendingNodeMeta`（同回合 add_node 暂存，现行为主路径）→
+ * ② `nodeMetaLookup`（画布节点实况，跨回合/重放兜底——节点建于先前回合时①必 miss）→
+ * ③ 结构兜底 `'image'`/`'未命名'`（与旧版一致；②注入后③在生产路径不可达，
+ *    仅 store 未注入 lookup 或节点已被删除时出现）。
+ * 标题与 add_node 暂存口径一致：截断到 20 字符。
+ */
+export function resolveArtifactNodeMeta(
+  timeline: TurnTimeline,
+  nodeId: string,
+): { nodeType: string; title: string } {
+  const staged = timeline.pendingNodeMeta[nodeId]
+  if (staged) return staged
+  const live = timeline.nodeMetaLookup?.(nodeId)
+  if (live) {
+    return {
+      nodeType: live.nodeType ?? 'image',
+      title: live.title ? String(live.title).slice(0, 20) : '未命名',
+    }
+  }
+  return { nodeType: 'image', title: '未命名' }
 }
 
 export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent): void {
@@ -1056,13 +1101,14 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
       }
       // 兜底：确认点已建卡（见 waiting_user resolved→confirmed），此处通常只更新既有卡。
       // 若 node_status 早于确认到达（罕见），用暂存 meta 建卡，标题不退化成「未命名」。
-      const meta = timeline.pendingNodeMeta[d.nodeId]
+      // 2026-12-31：暂存查无时同链回落画布节点实况（跨回合同族风险）。
+      const meta = resolveArtifactNodeMeta(timeline, d.nodeId)
       timeline.parts.push({
         kind: 'artifact',
         id: nextPartId('artifact'),
         nodeId: d.nodeId,
-        nodeType: meta?.nodeType ?? 'image',
-        title: meta?.title ?? '未命名',
+        nodeType: meta.nodeType,
+        title: meta.title,
         status,
         url: mediaUrl,
         errorText:
@@ -1072,6 +1118,20 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
               : '生成失败，可重试'
             : undefined,
       })
+      return
+    }
+    case 'node_meta_correct': {
+      // 2026-12-31 产物卡 meta 纠偏（回填通道专用，见 TimelineEvent 注）：只改既有
+      // artifact part 的 nodeType/title，查无 part 不伪造（N4）。字段缺省＝不纠该字段。
+      const d = event.data
+      const part = timeline.parts.find(
+        (p): p is Extract<TimelinePart, { kind: 'artifact' }> =>
+          p.kind === 'artifact' && p.nodeId === d.nodeId,
+      )
+      if (!part) return
+      if (typeof d.nodeType === 'string' && d.nodeType) part.nodeType = d.nodeType
+      // title 必须 trim 后非空才纠（防把合法标题洗成空白）。
+      if (typeof d.title === 'string' && d.title.trim()) part.title = d.title.trim().slice(0, 20)
       return
     }
     case 'generation_progress': {
@@ -1153,11 +1213,14 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
               (p) => p.kind === 'artifact' && p.nodeId === prop.nodeId,
             )
           ) {
-            const meta = timeline.pendingNodeMeta[prop.nodeId]
+            // 2026-12-31 跨回合修复：pendingNodeMeta 按消息隔离，节点建于先前回合时必 miss
+            // ⇒ 旧兜底 'image'/'未命名'（生产 cmxn9xy7e03ygo201htky3u76 视频产物卡错显根因）。
+            // 经 resolveArtifactNodeMeta 回落画布节点实况（node.type/data.title）。
+            const meta = resolveArtifactNodeMeta(timeline, prop.nodeId)
             upsertArtifact(timeline, {
               nodeId: prop.nodeId,
-              nodeType: meta?.nodeType ?? 'image',
-              title: meta?.title ?? '未命名',
+              nodeType: meta.nodeType,
+              title: meta.title,
               status: 'running',
             })
           }
@@ -1864,13 +1927,19 @@ export function replayTimelineEvents(
    * ⚠️ 两者方向相反、不可混用：`partial` = 头部缺口，`truncated` = 尾部缺口。
    * 两者可同时为真（两头都不齐）⇒ 读端**必须**能分别看出是哪一头缺。
    */
-  opts?: { partial?: boolean; truncated?: boolean },
+  opts?: {
+    partial?: boolean
+    truncated?: boolean
+    /** 画布节点实况取值器透传（历史重放建卡跨回合兜底，见 TurnTimeline.nodeMetaLookup）。 */
+    nodeMetaLookup?: TurnTimeline['nodeMetaLookup']
+  },
 ): TurnTimeline {
   const sortKey = (e: { seq?: number; gSeq?: number }): number => (e.gSeq ?? e.seq) as number
   const ordered = events.every((e) => typeof sortKey(e) === 'number')
     ? [...events].sort((a, b) => sortKey(a) - sortKey(b))
     : events
   const timeline = createTurnTimeline()
+  if (opts?.nodeMetaLookup) timeline.nodeMetaLookup = opts.nodeMetaLookup
   // 2026-11-22 F4（生产 85-part 回合「用时 1ms」实证）：账本事件自带服务端落库墙钟
   // ts ⇒ 回合起止用真实事件区间。仅当账本以 turn_settled 权威收束时才写 turnEndedAt
   // （截断账本不冒充完整时长）；finalizeTurnTimeline 配套改为不覆盖已有值。
