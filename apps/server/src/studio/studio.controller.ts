@@ -142,7 +142,7 @@ class GenerateVideoDto extends CanvasScopeFields {
   mentionedKeys?: string[]
 }
 
-class GenerateAudioDto extends CanvasScopeFields {
+export class GenerateAudioDto extends CanvasScopeFields {
   @IsString()
   text!: string
 
