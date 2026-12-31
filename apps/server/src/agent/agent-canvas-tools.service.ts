@@ -60,6 +60,7 @@ import {
   type SidebarAttachment,
   parseAssetNodeData,
   parseMaterialMeta,
+  parseUploadRefPath,
 	validateEdgeAdditions,
 	validateSidebarAttachments,
 	wouldCreateCycle,
@@ -4617,7 +4618,7 @@ export class AgentCanvasToolsService {
     mediaType: 'image' | 'video' | 'audio'
     title?: string
     position?: { x: number; y: number }
-  }): Promise<{ nodeId: string; actions: CanvasAction[] }> {
+  }): Promise<{ nodeId: string; actions: CanvasAction[]; url: string; persisted: boolean }> {
     await this.loadOwnedSession(input.sessionId, input.userId)
     const { canvas } = await this.loadSession(input.sessionId)
     // 2026-10-19 mediaInput 下线：图片直落 image 节点（视频/音频节点本就直接用自身类型）
@@ -4628,6 +4629,8 @@ export class AgentCanvasToolsService {
         x: 80 + (canvas.nodes.length % 4) * GRID_X,
         y: 80 + Math.floor(canvas.nodes.length / 4) * GRID_Y,
       }
+    const rawUrl = input.url.trim()
+    const title = input.title?.trim() || '上传媒体'
     const actions: CanvasAction[] = [
       {
         type: 'add_node',
@@ -4636,15 +4639,51 @@ export class AgentCanvasToolsService {
           nodeType: nodeType as NodeType,
           position,
           data: {
-            title: input.title?.trim() || '上传媒体',
-            url: input.url.trim(),
+            title,
+            url: rawUrl,
             status: 'completed',
           },
         },
       },
     ]
     await this.persist(input.sessionId, actions)
-    return { nodeId, actions }
+
+    // P1-①（2026-12-31）：外链导入后由服务端转存进平台存储并回写节点 URL。
+    // 上游不保证能拉到外域 URL（生产取证：hima.auto 我方 200 / 上游 400 media URL could not be downloaded），
+    // 转存后节点 URL 是平台托管地址（/api/uploads/... 或对象存储），生成参考图必被内联/可达。
+    // ⚠️ 必须放在 add_node 之后：PersistRemoteService 的属主校验（media.service assertUrlOwnedByUser）
+    //    要求 URL 已在该账号画布/记录中，先落节点再转存才能通过。
+    // fail-open：存储未配置/下载失败时保留原外链，节点照常创建；生成前 inlineUpstreamReferenceImages 仍兜底。
+    let finalUrl = rawUrl
+    let persisted = false
+    if (/^https?:\/\//i.test(rawUrl) && !parseUploadRefPath(rawUrl)) {
+      try {
+        const result = await this.persistRemote.persistRemote({
+          userId: input.userId,
+          url: rawUrl,
+          kind: input.mediaType,
+          label: title,
+          sessionId: input.sessionId,
+          sourceNodeId: nodeId,
+          replaceNodeUrl: true,
+        })
+        if (result?.persistedUrl) {
+          finalUrl = result.persistedUrl
+          persisted = true
+          const first = actions[0]
+          if (first?.payload.data) {
+            first.payload.data = { ...first.payload.data, url: finalUrl }
+          }
+        }
+      } catch (err) {
+        this.logger.warn(
+          `[upload-media-to-canvas] 外链转存失败，保留原外链: node=${nodeId} url=${rawUrl} — ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        )
+      }
+    }
+    return { nodeId, actions, url: finalUrl, persisted }
   }
 
   async exportMediaPackage(input: {

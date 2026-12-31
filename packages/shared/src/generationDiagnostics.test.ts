@@ -287,3 +287,40 @@ describe('translateUpstreamFailure · invalid_request 文案', () => {
     expect(copy).not.toMatch(/一次只能生成/)
   })
 })
+
+// 2026-12-31 生产取证：会话 ccb2e2e1798655581998，agent 导入官网外链图做图生图，
+// 上游返回 `media URL could not be downloaded`，旧路径冒用生图 n=1 的「一次只能生成 1 张」文案。
+describe('translateUpstreamFailure · media URL could not be downloaded（2026-12-31 生产取证）', () => {
+  const MEDIA_URL_UNREACHABLE =
+    'Image API 400: {"error":{"message":"media URL could not be downloaded","type":"invalid_request","param":"","code":"invalid_request"}}'
+
+  it('生产原文 → 专属外链上传/转存文案，且不含「一次只能生成」', () => {
+    expect(mapMessageToErrorCode(MEDIA_URL_UNREACHABLE)).toBe('invalid_input')
+    const copy = translateUpstreamFailure(MEDIA_URL_UNREACHABLE)
+    expect(copy).toBeDefined()
+    expect(copy).toMatch(/外链/)
+    expect(copy).toMatch(/上传|转存/)
+    expect(copy).not.toMatch(/一次只能生成/)
+  })
+
+  it('大小写 / 措辞变体命中同一专属文案', () => {
+    const canonical = translateUpstreamFailure(MEDIA_URL_UNREACHABLE)
+    for (const msg of [
+      'Image API 400: Media URL could not be downloaded',
+      'Image API 400: failed to download image',
+    ]) {
+      expect(translateUpstreamFailure(msg)).toBe(canonical)
+    }
+  })
+
+  it('回归：n must be 1 与 prompt 超长仍走各自文案（新分支不误伤）', () => {
+    expect(
+      translateUpstreamFailure(
+        'Image API 400: {"error":{"message":"n must be 1","type":"invalid_request","code":"invalid_request"}}',
+      ),
+    ).toMatch(/一次只能生成/)
+    expect(
+      translateUpstreamFailure('Image API 400: prompt exceeds 10000 characters'),
+    ).toMatch(/精简/)
+  })
+})

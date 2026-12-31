@@ -224,6 +224,11 @@ export interface GenerationTerminalNotice {
 	url?: string;
 	/** failed 时的人类可读原因。 */
 	error?: string;
+	/**
+	 * failed 时脱敏后的上游原始错误片段（P0，2026-12-31）。
+	 * 进通报文案尾部（`（上游原文：…）`），让模型拿到真因即可自纠，不必等用户手动点诊断。
+	 */
+	providerSnippet?: string;
 	/** cancelled 时的退分事实（积分），通报文案拼装用。 */
 	refundedPoints?: number;
 }

@@ -15,6 +15,7 @@ import { useMediaInspector, type NodeMediaInfoSummary } from '@/composables/useM
 import { useNodeMediaInfoFooter } from '@/composables/useNodeMediaInfoFooter'
 import { NODE_GENERATION_STATUS, NODE_PENDING_CONFIRM_STATUS } from '@/constants/dockStudio'
 import { nodePlaceholderText } from '@/utils/incompleteNode'
+import { resolveNodeDisplayLabel } from '@/components/canvas/neoNodeMeta'
 
 const props = defineProps<{
   id: string
@@ -58,6 +59,10 @@ const taskKind = computed(() =>
       : undefined,
 )
 const displayUrl = computed(() => resolveMediaUrl(String(props.data.url ?? '')))
+// P2（2026-12-31）：诊断入口统一读 label ?? title（agent 建节点只写 title），不再回退「未命名节点」。
+const nodeDisplayLabel = computed(() =>
+  resolveNodeDisplayLabel(props.data as Record<string, unknown>),
+)
 const showMediaSummary = computed(() => Boolean(props.data.url && props.data.mediaInfo))
 const showInspectorBtn = computed(() => Boolean(props.data.generationRecordId))
 const isCompleted = computed(() => props.data.status === NODE_GENERATION_STATUS.completed)
@@ -102,7 +107,7 @@ function openMediaInspector(e?: Event) {
   void openInspector({
     generationRecordId: recordId,
     nodeId: props.id,
-    nodeLabel: props.data.label ?? props.data.prompt,
+    nodeLabel: nodeDisplayLabel.value,
     url: props.data.url,
     kind: 'image',
   })
@@ -223,7 +228,7 @@ function openMediaInspector(e?: Event) {
             :status="data.status"
             :task-kind="taskKind"
             :task-id="taskId"
-            :node-label="typeof data.label === 'string' ? data.label : undefined"
+            :node-label="nodeDisplayLabel"
             @inspect="openMediaInspector()"
           />
           <div v-if="data.status === 'uploading'" class="neo-upload-progress">
@@ -247,7 +252,7 @@ function openMediaInspector(e?: Event) {
         :failure-scope="data.failureScope"
         :task-kind="taskKind"
         :task-id="taskId"
-        :node-label="typeof data.label === 'string' ? data.label : undefined"
+        :node-label="nodeDisplayLabel"
         :session-id="sessionId"
         error-detail="status-icon"
       />

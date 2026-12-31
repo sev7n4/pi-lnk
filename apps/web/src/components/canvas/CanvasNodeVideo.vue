@@ -21,6 +21,7 @@ import { downloadMediaFile, isUpstreamMediaUrl, mediaDownloadName, UPSTREAM_MEDI
 import { saveAssetToLibrary } from '@/composables/useAssetLibrary'
 import { NODE_GENERATION_STATUS, NODE_PENDING_CONFIRM_STATUS } from '@/constants/dockStudio'
 import { nodePlaceholderText } from '@/utils/incompleteNode'
+import { resolveNodeDisplayLabel } from '@/components/canvas/neoNodeMeta'
 
 const props = defineProps<{
   id: string
@@ -48,6 +49,10 @@ const props = defineProps<{
 }>()
 
 const editor = useCanvasEditorStore()
+// P2（2026-12-31）：诊断入口统一读 label ?? title（agent 建节点只写 title），不再回退「未命名节点」。
+const nodeDisplayLabel = computed(() =>
+  resolveNodeDisplayLabel(props.data as Record<string, unknown>),
+)
 const route = useRoute()
 // P0-2：等待期（proposal part 锚定）提议摘要强制可见（status 尚未到达，规格 2026-10-30 §4.3）。
 const proposeWaiting = computed(() => isPartAnchoredNode(props.id))
@@ -171,7 +176,7 @@ function openMediaInspector(e?: Event) {
   void openInspector({
     generationRecordId: recordId,
     nodeId: props.id,
-    nodeLabel: props.data.label,
+    nodeLabel: nodeDisplayLabel.value,
     url: props.data.url,
     kind: 'video',
   })
@@ -328,7 +333,7 @@ function openMediaInspector(e?: Event) {
             :status="data.status"
             :task-kind="taskKind"
             :task-id="taskId"
-            :node-label="typeof data.label === 'string' ? data.label : undefined"
+            :node-label="nodeDisplayLabel"
             @inspect="openMediaInspector()"
           />
           <div v-if="data.status === 'uploading'" class="neo-upload-progress">
@@ -353,7 +358,7 @@ function openMediaInspector(e?: Event) {
         :failure-scope="data.failureScope"
         :task-kind="taskKind"
         :task-id="taskId"
-        :node-label="typeof data.label === 'string' ? data.label : undefined"
+        :node-label="nodeDisplayLabel"
         :session-id="sessionId"
         error-detail="status-icon"
       />

@@ -216,7 +216,7 @@ import RefineWorkbench from '@/components/canvas/refine/RefineWorkbench.vue'
 import MediaPreviewOverlay from '@/components/canvas/MediaPreviewOverlay.vue'
 import MediaInspectorDrawer from '@/components/media/MediaInspectorDrawer.vue'
 import CanvasContextMenu from '@/components/canvas/CanvasContextMenu.vue'
-import { resolveNeoNodeTitle } from '@/components/canvas/neoNodeMeta'
+import { resolveNeoNodeTitle, resolveNodeDisplayLabel } from '@/components/canvas/neoNodeMeta'
 import NodeCropOverlay from '@/components/canvas/NodeCropOverlay.vue'
 import NodeOutpaintOverlay from '@/components/canvas/NodeOutpaintOverlay.vue'
 import NodeInpaintOverlay from '@/components/canvas/NodeInpaintOverlay.vue'
@@ -5070,7 +5070,8 @@ function openNodeDiagnostic(nodeId: string) {
   const generationRecordId = typeof data.generationRecordId === 'string' ? data.generationRecordId : undefined
   void openInspector({
     generationRecordId,
-    nodeLabel: typeof data.title === 'string' ? data.title : undefined,
+    // P2（2026-12-31）：与画布标题同源读 label ?? title，不再只认 title（也未覆盖 label 优先）。
+    nodeLabel: resolveNodeDisplayLabel(data),
     initialTab: 'diagnostic',
   })
 }

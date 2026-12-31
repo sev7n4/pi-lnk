@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { needsUpstreamRefInline, parseUploadRefPath, upstreamRefInlineIndexes } from './upstreamRefInline'
+import {
+  isUpstreamPassthroughHost,
+  needsUpstreamRefInline,
+  parseUploadRefPath,
+  upstreamRefInlineIndexes,
+} from './upstreamRefInline'
 
 describe('parseUploadRefPath', () => {
   it('parses relative upload path', () => {
@@ -50,5 +55,21 @@ describe('upstreamRefInlineIndexes', () => {
         'http://119.29.173.89:8888/api/uploads/u/x.png',
       ]),
     ).toEqual([1])
+  })
+})
+
+describe('isUpstreamPassthroughHost（平台自有产物域，2026-12-31）', () => {
+  it('平台产物域及其子域 → 透传（真）', () => {
+    expect(isUpstreamPassthroughHost('https://platform-outputs.agnes-ai.space/images/a.png')).toBe(true)
+    expect(isUpstreamPassthroughHost('https://cos-platform-outputs.agnes-ai.cn/a.png')).toBe(true)
+    expect(isUpstreamPassthroughHost('https://a.platform-outputs.agnes-ai.space/a.png')).toBe(true)
+    expect(isUpstreamPassthroughHost('https://PLATFORM-OUTPUTS.AGNES-AI.SPACE/a.png')).toBe(true)
+  })
+
+  it('外域 CDN / 近似域 / 非法 URL → 不透传（假）', () => {
+    expect(isUpstreamPassthroughHost('https://hima.auto/dam/a.jpg')).toBe(false)
+    expect(isUpstreamPassthroughHost('https://platform-outputs.agnes-ai.space.evil.com/a.png')).toBe(false)
+    expect(isUpstreamPassthroughHost('not a url')).toBe(false)
+    expect(isUpstreamPassthroughHost('')).toBe(false)
   })
 })

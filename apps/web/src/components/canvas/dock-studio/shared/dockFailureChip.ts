@@ -1,6 +1,7 @@
 import type { TaskKind } from '@lnkpi/shared'
 import { NODE_GENERATION_STATUS } from '@/constants/dockStudio'
 import { truncateError } from '@/components/canvas/nodeTaskChrome'
+import { resolveNodeDisplayLabel } from '@/components/canvas/neoNodeMeta'
 
 export type DockFailureChipView = {
   visible: boolean
@@ -68,6 +69,7 @@ export function dockFailureBindFromNode(node: {
     failureErrorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
     failureTaskKind: taskKind,
     failureTaskId: taskId,
-    failureNodeLabel: typeof data.label === 'string' ? data.label : undefined,
+    // P2（2026-12-31）：诊断入口统一读 label ?? title（agent 建节点只写 title）。
+    failureNodeLabel: resolveNodeDisplayLabel(data),
   }
 }
