@@ -1,6 +1,6 @@
 ---
 name: drama-storyboard
-version: "0.7.1"
+version: "0.8.0"
 description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提示词与参考对象（角色/场景/道具/音频）。用户要「做一段短剧 / 短片 / 剧情片段 / 镜头」但还没给分镜表时**先看本 skill**——负责拆镜头、生成角色与场景基准卡、给每镜一条可执行提示词。也适用于：拆分镜、出分镜提示词、镜头表、beat 拆解、剧本转分镜、提取资产清单、道具图、配音或音效节点，或提到分镜、storyboard、shot list、镜头语言、景别、轴线。产出静帧分镜包（资产表 + 镜头表 + 提示词 + 参考绑定）；图生视频与 motion 提示词走 drama-motion-video skill。
 ---
 
@@ -37,6 +37,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 | 音频 | 对白、独白（VO）、音效（SFX）、配乐（BGM 情绪） | 三类均可生成：对白/VO = `voice`；SFX/多角色台词 = `design`；BGM = `music` |
 
 - 每项标注「**已有**（节点 id）/ **缺失**」——缺失才进阶段二，已有资产**不得重复生成**
+- **消费结构化字段（0.8.0 起，流程性变更）**：若画布已有分镜脚本结构化表单保存的 `data.storyboard.script`（`StoryboardScript`），资产表与资产提示词**直接消费结构化字段**（分镜 `unitId` / 分镜镜头 `beat` 的 `action`·`lighting`·`camera`·`dialogue[]`·`sound[]` / 按人去重的台词视图 / 资产提示词输入视图），**不得反向解析 markdown 镜头表**；资产表「出现分镜」列用 `unitId` 表达。机读字段一律用 `unit`（分镜 = 视频节点）与 `beat`（分镜镜头 = 时间线段），⛔ 不新增 `shot` 字段指代分镜
 - 群演、过场场景、set dressing 明确标注"不单独建模，用通用描述 + 复用主资产"，防资产表膨胀
 
 ## 阶段二：补齐缺失资产
@@ -51,7 +52,20 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
   - ⚠️ **按诉求选分类，不要一律落 `voice`**（要 BGM 却出配音 = 冒充）；某一 `kind` 的模型不可用时工具会显式报错，如实转达，**不要静默换成别的分类**
 - 资产补齐走 `propose_generation` 等用户确认，确认前不调 `run_*`
 
-## 阶段三：Beat 拆解与镜头表
+## 阶段三：结构化分镜脚本（分镜 → 分镜镜头）与 11 列镜头表
+
+- **结构化分镜脚本优先（0.8.0 起，流程性变更）**：分镜脚本的**编辑面真源**是结构化 `StoryboardScript`（画布 S5 产物入口「编辑分镜脚本」打开七列表单：分镜号｜时长｜剧情描述｜光影氛围｜运镜｜台词/旁白｜音乐音效）。术语：**分镜 `unit` = 一个视频节点**；**分镜镜头 `beat` = 时间线上的一个区间**；UI 文案一律「分镜 / 分镜镜头」「分镜数」「＋ 补镜头」。`StoryboardScript` 经 `@lnkpi/shared` 的确定性序列化（`serializeStoryboardScriptToTable`）投影成本节 11 列镜头表，供 S5 机检与下游消费 ⇒ **markdown 表是派生产物，必须与结构化脚本逐字一致**（漂移由服务端机检拒绝）。校验口径只有 `@lnkpi/shared` 的 `validateStoryboardScript`（纯函数）——本 skill 不自造校验规则、不靠模型自报秒数
+- **分镜与分镜镜头契约（字段口径）**：
+  - 分镜：`unitId`（两位数字号，如 `01`）、`durationSec`（必须是目标模型合法时长档位，先 `tool_search` 搜「模型选项」读取工具取 `duration.max`，勿直呼其名）、`beats[]` 连续覆盖 `[0, durationSec]`
+  - 每个分镜镜头**必填** `action`（剧情描述）、`lighting`（光影氛围）、`camera`（运镜），严格挂在该分镜镜头的时间区间上；⛔ 不允许「整个分镜只写一条运镜」或把运镜并进剧情描述
+  - 台词/旁白三型：`dialogue`（对白：必填说话人 `speaker` + 对话对象 `addressee`）、`monologue`（独白：必填 `speaker` + `inner` 布尔；`inner=true` 内心独白口型不动、`false` 出声自语）、`narration`（旁白：`speaker` 可省，缺省按「旁白」）；三型都必填 `text`；**同一分镜镜头内非旁白条数 ≥2 时每条都必须写 `speakerPosition`（站位，如「画面左侧，背对镜头」）**；空 = 该段无台词（⛔ 不写「无」）
+  - 音乐音效闭集：`sfx`（动效）/ `bgm`（配乐）/ `ambience`（环境）/ `silence`（主动留白）；除 `silence` 外必填 `description`；**`silence` 独占该段，不得与其它音效并存**
+  - 音频 kind 映射沿用既有三类：`dialogue / monologue / narration → voice`；`sfx / ambience / silence → design`；`bgm → music`（详见 drama-audio-design）
+  - **段密度软建议（导演口径，非硬门）**：4–5s 建议 2–3 段、8–10s 建议 3–5 段、每段只给一条主指令（一个主要动作或摄影机指令）；平均每段 <1s 只报警告，不阻断
+  - **不设「Σ 分镜时长 = 单集时长」校验**：单集时长只是规划目标；「＋ 补镜头」= 在序列末尾续号追加一个分镜（补拍/补漏语义），不要求补齐总额；底栏只显示分镜数
+  - **形态2 与逐分镜镜头摄影推理本期不启用**：本 skill 只负责把逐分镜镜头的 `camera` / `lighting` 结构化承载下来；景别·机位·运镜 × 剧情节奏的推理能力与一节点多硬切（形态2）另立规格
+
+### Beat 拆解与 11 列镜头表（既有形态1，兼容并保留）
 
 - **beat 拆解**：每个场景拆出**可视觉化的叙事锚点**（长剧集/漫剧标准 ≥9 beat；短剧按"钩子 → 冲突 → 反转 → 钩子"拆 4–6 镜）
 - **镜头表**字段（一行一镜，顺序固定：Shot ID → Beat → 景别 → 角度 → 主体 → 运动 → 时长 → Action → Blocking → Audio → 连续性锚点，共 11 列）：
@@ -102,12 +116,12 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 
 ### 视频模板槽位来源（交给 drama-motion-video）
 
-静帧 prompt 只描述一个瞬间，不写 `0-2s / 2-5s` 时间分段；但要把会影响后续 motion prompt 的槽位来源整理清楚：
+静帧 prompt 只描述一个瞬间，不写 `0-2s / 2-5s` 时间分段（静帧阶段仍不写分段）；但要把会影响后续 motion prompt 的槽位来源整理清楚。**视频阶段的时长、逐段 timeSegments 与提示词正文直接消费结构化脚本的分镜镜头**（`unit.durationSec` / `beat.action` / `beat.lighting` / `beat.camera`；分段与正文由 `@lnkpi/shared` 的确定性函数生成，任何合法时长都逐段下发，`<8s` 不再禁写；台词/旁白与静默点直接读 `dialogue[]` / `sound[]`，音效不并入视觉 action）：
 
 - **风格槽位**：沿用项目风格圣经与角色/场景基准图，交给 `drama-motion-video` 先 `list_video_prompt_presets` 查权威 label，再经 `set_video_prompt_preset` 落成 `[风格=...]`
 - **配色槽位**：从场景定场图与光线情绪列提取主色/辅色/对比关系，落成 `[配色=...]`
 - **构图槽位**：镜头表的景别、角度与画面重心落成 `[构图=...]`，不与对象引用段 `(I1)` 混淆
-- **节奏槽位**：镜头表的运动与时长落成 `[节奏=...]`；只有进入长镜头视频时才追加时间分段，静帧阶段不写。长镜头分段时间轴的触发条件与写法见 `drama-motion-video` 的「长镜头分段变体」章节（多 beat 单节点，待真实出片 QC），静帧阶段仍不写分段
+- **节奏槽位**：镜头表的运动与时长落成 `[节奏=...]`；只有进入视频阶段才追加时间分段（任何合法时长都逐段下发，`<8s` 不再禁写），静帧阶段仍不写分段。分段时间轴的触发条件与写法见 `drama-motion-video` 的「长镜头分段变体」章节（多 beat 单节点，待真实出片 QC）
 
 ## 阶段五：参考对象绑定
 
@@ -148,7 +162,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 ## 与上下游的交接
 
 - **上游**：剧本 skill 的 IP bible（人物名录、情绪曲线）+ 角色 / 场景 skill 的 bible 与基准图——全部经 `recall_memory` 与画布读工具取，不要求用户重述
-- **下游**：drama-motion-video（镜头表 → motion 提示词 → 图生视频）、drama-audio-design（镜头表的 Audio 列 → `run_audio_generation` 三类音频：voice 配音 / design 多角色台词+音效 / music 配乐 BGM）、drama-qc-review（审片与派发修复）；本 skill 的镜头表（含 Beat / Blocking / 运动 / 连续性锚点）是这三者的共同输入契约
+- **下游**：drama-motion-video（结构化脚本的分镜镜头 / 镜头表 → motion 提示词 → 图生视频；优先消费 `StoryboardScript` 的 `durationSec` / `beats[]` 字段）、drama-audio-design（镜头表的 Audio 列 → `run_audio_generation` 三类音频：voice 配音 / design 多角色台词+音效 / music 配乐 BGM）、drama-qc-review（审片与派发修复）；本 skill 的镜头表（含 Beat / Blocking / 运动 / 连续性锚点）是这三者的共同输入契约
 - 剧本改动后：资产表与受影响镜头需重跑；角色 / 场景基准图变更时，引用它的分镜 ref 需重新绑定
 
 ## 规则与边界
@@ -163,6 +177,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.8.0** (2026-12-31)：**结构化分镜脚本表单口径（流程性变更）**——①阶段三改为优先产出/回填结构化 `StoryboardScript`（七列表单：分镜号｜时长｜剧情描述｜光影氛围｜运镜｜台词/旁白｜音乐音效；术语：分镜 `unit` = 视频节点、分镜镜头 `beat` = 时间线段），11 列镜头表降为确定性派生产物且必须与结构化脚本逐字一致，校验口径统一委托 `@lnkpi/shared`；②新增分镜镜头字段契约：`action` / `lighting` / `camera` 逐段必填、台词/旁白三型动态必填（对白⇒对话对象、独白⇒内心开关、同段 ≥2 非旁白⇒站位、旁白 speaker 可省）、音效闭集 `sfx/bgm/ambience/silence`（silence 独占）与既有三类音频映射；③删除「Σ 分镜时长 = 单集时长」等值校验（单集时长只作规划目标，「＋ 补镜头」= 续号追加、不要求补齐总额、底栏只显示分镜数）；④段密度改为软建议（4–5s 2–3 段、8–10s 3–5 段、每段一条主指令；过密仅警告），并明确形态2 与镜头摄影推理本期不启用；⑤阶段一/四/交接改为直接消费结构化字段、不反向解析 markdown；同步静态门禁 `scripts/verify-storyboard-beat-contract.ts`。依据 spec `2026-12-31-drama-storyboard-structured-script-form-design.md`。
 - **0.7.1** (2026-12-28)：**成片口径按服务端渲染开关统一（文案微调）**——「成片剪辑 / 合成 / 发布不在平台能力面」补渲染开关分档：关闭时按降级口径交付逐镜素材 + timeline 草稿 + 说明单（不得声称已出片）；开启且用户确认后才交付成片节点。依据 spec `2026-12-27-seven-step-creation-chain-architecture-design.md` §3 / 裁决 3。纯文案，零平台代码。
 - **0.7.0** (2026-12-26)：**Beat 时间轴 + 节点分组（形态1 一节点一镜多 beat，流程性变更）**——①阶段三 Beat 列从纯叙事目的升级为「`[t0-t1s]` 时间轴 + 叙事目的」，与 `timeSegments: {startSec,endSec,action}` 一一对应，时长列保持数值供 `duration.max` 与 preset 硬门消费；②Shot ID 支持 `V01·Sxx` 分组前缀，把相邻连续镜归到同一视频节点（裸 `Sxx` 兼容一镜一节点），配语义边界合并判据与 `Σ时长 ≤ duration.max`；③附规范示例 11 列表并接入 `@lnkpi/shared` `validateStoryboardTable` 确定性校验。依据 spec `2026-12-26-storyboard-beat-group-form1-design.md`。纯文案，零平台代码。
 - **0.6.0** (2026-12-08)：**description 补用户入口词（刀 3-lite，文案微调）**——description 头部补「短剧 / 短片 / 剧情片段 / 镜头」等**真实用户入口词**并前置「先看本 skill」：旧文案只以「拆分镜 / 剧本转分镜 / 镜头表」等专业动作为入口，真实用户说的是「做个短剧片段」⇒ skills index 匹配不上 ⇒ 模型从不加载本 skill（load_skill 0/6）。依据 spec `2026-12-08-bible-knife-anchor-and-refslot-design.md` §1.3 根因 A（真实用户气泡「短剧/短片/剧情片段」匹配不上旧 description ⇒ load_skill 0/6 ⇒ A-1 无载体）与 §2 刀 3-lite。 纯文案，零平台代码。

@@ -1,6 +1,6 @@
 ---
 name: drama-motion-video
-version: "0.9.1"
+version: "0.10.0"
 description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提示词设计。用户要「做一段短剧镜头 / 短片镜头 / 剧情片段 / 把镜头做成视频 / 交付一段视频」时**先看本 skill**——哪怕他还没给分镜表、还没给剧本，也要按短剧交付口径（长镜头多 beat、连续不重叠的时间分段、一图一职责的参考声明、anchor phrase 整串逐字复制）来写提示词。也适用于：把分镜变成视频、出动态分镜、做动图、写运镜或动作提示词、首末帧配对、用末帧续接延长镜头。反例划界：广告 / 带货 / UGC 口播 / 企业宣传片 / 产品功能介绍 / 知识科普 / 操作教程 / 门店文旅类视频不是剧情镜头，不走本 skill，走通用媒体生成路径（见 media_tool_policy），不要为它们搭短剧工序链。反向召回：用户明确要把已有短剧 / 剧情镜头素材改造成普通视频、商业广告、UGC 或企业宣传片时，也不走本 skill，改走通用媒体生成路径。只覆盖单镜视频生成与运动提示词；成片剪辑、合成、发布转 video-timeline-editing，不在范围。
 ---
 
@@ -27,7 +27,7 @@ description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提�
 
 ## motion 提示词结构（模板段 + 七段，顺序固定）
 
-**模板段（先 `list_video_prompt_presets` 拿权威清单，再 `set_video_prompt_preset`）**：每次视频生成前，先调 `list_video_prompt_presets` 获取权威 label 清单，再把**逐字精确的 label** 传给 `set_video_prompt_preset`（style/color/composition/rhythm 各一个 label 字符串；相机 body/lens/focal/aperture 各一个白名单值），并让 agent 按工具返回的 blocks 与 markers 写 prompt。marker 逐行写进正文，格式为 `[风格=港风复古风]`、`[配色=复古红绿色调]`、`[构图=三分法构图]`、`[节奏=一镜到底]`、`[相机=Sony Venice+Cooke S4+35mm+f/4]`。label 不得自造或改写（错误提示会给出该维度全部合法 label，按清单改一个字重试即可）。`duration>=8` 且 `continuousTake=true` 时，必须补齐连续、不重叠、覆盖 `[0, duration]` 的时间分段；短镜禁止写时间分段。相机只写视觉意图（景深 / 畸变 / 运动稳定性），不伪造真实拍摄元数据。
+**模板段（先 `list_video_prompt_presets` 拿权威清单，再 `set_video_prompt_preset`）**：每次视频生成前，先调 `list_video_prompt_presets` 获取权威 label 清单，再把**逐字精确的 label** 传给 `set_video_prompt_preset`（style/color/composition/rhythm 各一个 label 字符串；相机 body/lens/focal/aperture 各一个白名单值），并让 agent 按工具返回的 blocks 与 markers 写 prompt。marker 逐行写进正文，格式为 `[风格=港风复古风]`、`[配色=复古红绿色调]`、`[构图=三分法构图]`、`[节奏=一镜到底]`、`[相机=Sony Venice+Cooke S4+35mm+f/4]`。label 不得自造或改写（错误提示会给出该维度全部合法 label，按清单改一个字重试即可）。`duration>=8` 且 `continuousTake=true` 时，必须补齐连续、不重叠、覆盖 `[0, duration]` 的时间分段；**任何合法时长（含 `<8s` 短镜）都逐段下发**时间分段——`<8s` 不再禁写，写了就必须连续、不重叠、覆盖 `[0, duration]`（2026-12-31 起，护栏改为段密度建议：4–5s 建议 2–3 段、8–10s 建议 3–5 段、每段只给一条主指令）。相机只写视觉意图（景深 / 畸变 / 运动稳定性），不伪造真实拍摄元数据。
 
 借鉴 Blyth 五层公式 + aicraft 的 frame lock / subject lock 框架，并接上规格《引用槽位 + 提示词指代》：
 
@@ -65,6 +65,7 @@ description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提�
 - **区分「测试档」与「交付档」**（两阶段默认，A-1）：镜头表给的时长是**交付目标**。**测试档＝短镜**：一镜一信息点、取完成动作的最短时长、中低强度、单 seed，只用于便宜裁决"静帧+prompt 行不行"（工作流 Step 3）。**交付档＝长镜头多 beat 默认**：通过后默认按镜头表时长做**单节点多 beat 连续镜头**（设 `continuousTake=true` + 分段时间轴覆盖 `[0, duration]`），而非把多条短镜拼成一条交付（工作流 Step 4）。禁止把最短测试档短镜直接当成最终交付——那会让 69s 的一场戏缩水成 25s（EP01 会话实测）。镜头表本身要求硬切/多场景时短镜交付仍合法，不强制长镜头
 - **交付时长不得超过模型能力上限**：写镜头表/`set_node_generation_params` 前先 `tool_search` 搜「模型选项」读取工具取目标模型的 `duration.max`（该工具在延迟集，勿直呼其名；能力 SSOT 在 `@lnkpi/shared` video profile）；若镜头表时长超限 → 拆镜或换模型，不允许硬写。参数层虽会 clamp/报错，但** clamp 后的时长 ≠ 镜头表承诺的时长**，必须回修镜头表而不是将就
 - **消费镜头表节点分组（形态1：一节点 = 一镜多 beat 连续镜头）**：先 `tool_search` 搜「读节点」加载节点详情读取工具（延迟集，勿直呼其名），**回读** `drama-storyboard` 的镜头表文本节点与角色/场景基准卡，不凭对话记忆臆测秒数。镜头表 Shot ID 的 `V01·S01 / V01·S02 …` 前缀表示同一视频节点：按行序把各行 Beat 时间轴全局偏移拼接，产出覆盖 `[0, Σ时长]` 的 `timeSegments`，设 `continuousTake=true` 且 `video_duration = Σ时长`（≤ `duration.max`）；裸 `Sxx` 仍按一镜一节点处理。**「一镜 → 一段 motion 描述」保持不变**，多 beat 是同一条 motion prompt 的时间轴变体，不是拆成多条分镜提示词。跨场景硬切/多硬切镜头属形态2，不在本版
+- **优先消费结构化分镜脚本（0.10.0 起，流程性变更）**：若画布分镜脚本来自结构化表单（`data.storyboard.script`，`StoryboardScript`），直接消费其分镜镜头（`unit` = 一个视频节点）：`video_duration = unit.durationSec`；`timeSegments = composeUnitMotionSegments(unit)`（`[t0-t1s] action；运镜：camera；光影：lighting`，**任何时长恒返回分段**，覆盖 `[0, durationSec]`）；提示词正文用 `composeUnitMotionPromptText(unit)`（与分段同源同序）。不再反向解析 markdown 镜头表
 - **时长按运动复杂度取最短（仅测试档）**：4 / 5 / 10 / 15 秒四档；**越长越容易身份与几何漂移**。一个镜头只完成一个信息点，别让一条生成承担整场戏
 - 短剧默认 **9:16 竖屏**；`resolution` 与 `crop` 按项目统一（同剧不要混比例）
 - **运动强度**：低 = 保身份、纪录片感；中 = 商业感；高 = 戏剧但**易毁脸与手部**。默认从中低起步，身份敏感镜（角色特写）用低
@@ -74,9 +75,11 @@ description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提�
 
 这是 motion 提示词的**时间分段变体**，不是新工具、不是新模型、不是新 UI 模式——底座复用已接线的 seedance 2.5 `reference` task type（能力声明与 apimart 路由均已在位）。**测试档默认「一镜一信息点」短镜；交付档默认本变体（长镜头多 beat）**：通过便宜测试后，默认把该场做成单节点多 beat 连续镜头，除非用户明确要硬切拼接或镜头表本身是多场景硬切（A-1 两阶段默认）。
 
-- **触发条件**：交付档默认启用——镜头表一场戏时长 > 单镜合理信息容量、或用户要单镜覆盖多事件 / 给出 `0-1s / 4-7s / 11-12s` 式时间轴，且目标模型 `duration.max` 允许该总时长（遵守 A 项：先 `tool_search` 搜「模型选项」读取工具取 `duration.max`，勿直呼其名；总时长不得超过该上限，超出拆镜或换模型）。只有测试阶段（Phase 1 便宜测）或用户明确要短镜硬切时才不启用。
+- **触发条件**：交付档默认启用——镜头表一场戏时长 > 单镜合理信息容量、或用户要单镜覆盖多事件 / 给出 `0-1s / 4-7s / 11-12s` 式时间轴，且目标模型 `duration.max` 允许该总时长（遵守 A 项：先 `tool_search` 搜「模型选项」读取工具取 `duration.max`，勿直呼其名；总时长不得超过该上限，超出拆镜或换模型）。只有测试阶段（Phase 1 便宜测）或用户明确要短镜硬切时才不启用（`<8s` 短镜同样可写时间分段，不再有 8s 分段门槛）。
 - **语义边界拆段（别硬塞单镜）**：地点变 / 主要说话人变 / 画面需精确文字（价签、招牌）/ 一段超三个独立物理动作 ⇒ 拆一个 beat 或拆镜，不把 30s 塞满一个镜头（校准 1：硬塞会中后段漂移、机位乱切、终态缺失）
 - **写法**：在 motion 提示词的时间轴段写 `[t0-t1s] 事件A；[t1-t2s] 事件B ……`，每段**只写「什么在变」**（沿用上面第 3–6 段的相机 / 主体 / 动作 / 次运动约束），段与段连续、不重叠、覆盖 `[0, duration]`；对象引用段、frame lock、subject lock、prohibitions 全部照旧保留。**每个 beat 逐字重复同一 anchor phrase（见第 0 段），身份一致性靠重复锚定，不靠模型记忆**。分段是 motion 提示词的**变体写法**，不是新工具、不点名延迟工具
+- **形态2（一节点多硬切镜头）本期未启用**：`validateVideoPromptPreset` 不放行快切族 rhythm + `continuousTake` 组合；同一分镜内 `camera` 出现景别/机位跳变 ⇒ 拆成两个分镜（`unit`），或仅作连续镜头的提示词引导
+- **段密度建议（导演口径，非硬门）**：4–5s 建议 2–3 段、8–10s 建议 3–5 段、每段只给一条主指令（一个主要动作或摄影机指令）；平均每段 <1s 由 `validateStoryboardScript` 报 `beat_density_high` 警告，不阻断、不静默删段
 - **铁律保留**：静帧本身不成立的镜头，分段也救不回来（先修静帧）；**每段一个信息点**，一段塞两件事就拆段或拆镜；仍需先便宜测试档验证，通过后**按镜头表时长（在 `duration.max` 内）重出**才算交付（A 项纪律，禁止拿 5s 测试档当分段交付）
 - **一致性风险如实标注**：单节点 12s 多 beat 比 5s 单 beat 更易身份 / 几何漂移。seedance 2.5 `reference` task type 是否接受分段时间轴语义**待真实出片验证，不臆断**——出片通道恢复后按规格阶段二做对比 QC，不过闸就维持现状（一镜一信息点），不强推
 - **音频分工**：分段镜头仍守 B-2 _audio_ 分工——视频 `generateAudio=false`，多角色换声走音色库（见 `drama-audio-design`），不靠视频自带音频
@@ -90,7 +93,7 @@ description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提�
 ## 工作流（先便宜后昂贵）
 
 1. **取上游**：先 `tool_search` 搜「读节点」加载详情读取工具，**回读**镜头表（Shot ID 分组前缀 / Beat 时间轴 / 景别 / 角度 / 运动 / 时长 / Action / Blocking）+ 角色/场景基准卡 + 已获批静帧 + 参考绑定；按 `Vxx` 分组规划视频节点，逐镜核对 `Σ时长 ≤ duration.max`
-2. **写 motion prompt**：按六段结构；相机运动照抄镜头表的运动与动机，保持一致
+2. **写 motion prompt**：按六段结构；相机运动照抄镜头表（或结构化脚本分镜镜头 `camera`）的运动与动机，保持一致；任何合法时长都逐段写时间分段（`<8s` 不再禁写），段密度按 4–5s / 2–3 段、8–10s / 3–5 段
 3. **便宜测试（Phase 1 · 测试档短镜）**：每镜先出**最短时长 + 中低强度 + 单 seed** 的一条，目的只是裁决"这张静帧配这个 prompt 行不行"；漂了就改静帧或改 prompt，别急着加时长。**测试档是短镜，不是交付档**
 4. **批量出 take（Phase 2 · 交付档长镜头默认）**：通过后**默认按镜头表时长（在模型 `duration.max` 内）做单节点多 beat 连续长镜头**（`continuousTake=true` + 分段时间轴），多 seed 出几条；不得以测试档的 5s 短镜直接交付。镜头表本身要求硬切/多场景才走短镜拼接。若镜头表时长超模型上限，回到 `drama-storyboard` 拆镜或换模型
 5. **审看方式**：**全速播放**看，不逐帧看——运动问题只在播放时可见
@@ -153,6 +156,7 @@ description: 短剧/漫剧的镜头视频生成（图生视频）与 motion 提�
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.10.0** (2026-12-31)：**放开 `<8s` 时间分段 + 消费结构化分镜脚本（流程性变更）**——①删「短镜禁止写时间分段」：**任何合法时长（含 4–5s 短镜）都逐段下发**时间分段，写了就必须连续、不重叠、覆盖 `[0, duration]`；`duration>=8 && continuousTake=true` 仍强制要求分段（口径不变）；护栏改为段密度建议「4–5s 建议 2–3 段、8–10s 建议 3–5 段、每段只给一条主指令」（过密仅 `beat_density_high` 警告不阻断）；②新增「优先消费结构化分镜脚本」：直接读 `StoryboardScript` 分镜镜头（`durationSec` / `action` / `lighting` / `camera`），分段与提示词正文用 `@lnkpi/shared` 的确定性函数（恒返回分段），不再反向解析 markdown；③明确形态2（一节点多硬切）本期未启用口径。依据 spec `2026-12-31-drama-storyboard-structured-script-form-design.md` §6.4 / §8.2 / §12.3 Q4。
 - **0.9.1** (2026-12-28)：**成片口径按服务端渲染开关统一（文案微调）**——「成片剪辑 / 合成 / 发布不在本 skill 范围」补渲染开关分档：关闭时按降级口径交付「逐镜素材 + timeline 草稿 + 说明单」且不得声称已出片；开启且用户确认后才交付成片节点。依据 spec `2026-12-27-seven-step-creation-chain-architecture-design.md` §3 / 裁决 3。纯文案，零平台代码。
 - **0.9.0** (2026-12-26)：**消费分镜 Beat 时间轴 + 节点分组（形态1，流程性变更）**——①工作流 Step 1 与时长策略补「先 `tool_search` 搜『读节点』回读镜头表与基准卡」，禁止凭对话记忆臆测秒数（对治 EP01 会话 2–4s 镜头一律设 5s 的事故）；②消费 `drama-storyboard 0.7.0` 的 `V01·Sxx` 分组前缀与 Beat 列时间轴，按行序全局偏移拼接覆盖 `[0, Σ时长]` 的 `timeSegments`，设 `continuousTake=true` 且 `video_duration=Σ时长 ≤ duration.max`，大幅减少视频节点数；③「一镜 → 一段 motion 描述」不变，多 beat 是同一条 motion prompt 的时间轴变体；形态2（一节点多硬切镜头）另立规格。依据 spec `2026-12-26-storyboard-beat-group-form1-design.md`。纯文案，零平台代码。
 - **0.8.0** (2026-12-11)：**description 补题材边界（反例划界 + 反向召回，流程性变更）**——借鉴豆包 creative-video/creative-drama 的互斥判据写法：①反例划界——明确广告 / 带货 / UGC 口播 / 企业宣传 / 产品功能 / 科普教程 / 门店文旅类视频**不是剧情镜头、不走本 skill**，改走通用媒体生成路径（media_tool_policy），避免把它们误搭成短剧工序链；②反向召回——用户要把已有短剧 / 剧情镜头素材**改造成**普通视频 / 广告 / UGC / 企业宣传片时也转通用路径；③成片剪辑 / 合成 / 发布的路由目标写明为 `video-timeline-editing`。对治真机暴露的模型按题材误路由问题（通用视频误进 drama 链）。纯文案，零平台代码。

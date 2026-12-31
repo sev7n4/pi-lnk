@@ -1,6 +1,6 @@
 ---
 name: drama-qc-review
-version: "0.4.0"
+version: "0.4.1"
 description: 短剧/漫剧审片与一致性审计。当用户要求审片、质检、检查角色或风格漂移、跨集一致性核对、交付前复核、找哪几镜要重做，或提到审片、QC、质检报告、一致性、漂移、返工时使用。只做审查与派发修复；不重新生成、不改剧本。
 ---
 
@@ -46,7 +46,7 @@ description: 短剧/漫剧审片与一致性审计。当用户要求审片、质
 | `invalid_mode_or_capability` | refs 数量不足以支撑 `first_last_frame` / `reference_to_video` | 回 drama-motion-video 补参考或切模式；模型能力由 adapter/preflight 继续 fail-closed |
 | `invalid_prompt_preset` | 缺 `videoPromptPreset` / 维度不齐 / label 非法（错误自带合法 label 清单） | 回 drama-motion-video 先 `list_video_prompt_presets` 查权威 label，再 `set_video_prompt_preset` 按清单逐字重传 |
 | `missing_prompt_preset_marker` | prompt 缺 marker、marker 格式错或与 preset 不一致 | 回 drama-motion-video 按工具返回 blocks 补齐 `[风格=...]` / `[配色=...]` / `[构图=...]` / `[节奏=...]` / `[相机=...]` |
-| `invalid_time_segments` | 长镜头缺时间分段，或时间段断裂/重叠/超界（**任何时长**写分段都必须连续覆盖 `[0,duration]`；`<8s` 不再禁写——2026-12-31 起） | 回 drama-motion-video 按 `duration>=8 && continuousTake=true` 补连续分段；分段断裂/重叠按下发规则重写覆盖区间 |
+| `invalid_time_segments` | 缺须有的时间分段（`duration>=8 && continuousTake=true`），或时间段断裂/重叠/不覆盖 `[0,duration]`（**任何时长**写分段都必须连续覆盖 `[0,duration]`；`<8s` 不再禁写——2026-12-31 起；不再有「短镜写了时间段」这种失败） | 回 drama-motion-video 补连续覆盖 `[0,duration]` 的分段（任何合法时长均逐段下发）；分段断裂/重叠按下发规则重写覆盖区间 |
 | `incompatible_preset_combination` | `continuousTake=true` 与快切/交叉剪辑/多景别交替/正反交替冲突 | 回 drama-motion-video 改节奏 preset，或关闭 continuousTake 并拆镜 |
 | `ref_upstream_not_ready` | refKey **已连到本节点**，但上游参考**尚未出图**（连线在、产物没就绪） | 回 drama-motion-video **等上游出图后重提**；**不要重新连线、不要改 refKey** |
 
@@ -125,6 +125,7 @@ L0 只能证明「引用接线、模板结构与 prompt 一致」，不能证明
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.4.1** (2026-12-31)：**`invalid_time_segments` 口径同步 `<8s` 放开（文案微调）**——派发列不再写「按 `duration>=8 && continuousTake=true` 补分段」，改为「任何合法时长均逐段下发、写了就必须连续覆盖 `[0,duration]`」；`duration>=8 && continuousTake=true` 仍强制要求分段（口径不变）。依据 spec `2026-12-31-drama-storyboard-structured-script-form-design.md` §12.3 Q4。纯文案，零平台代码。
 - **0.4.0** (2026-12-28)：**成片口径按服务端渲染开关统一（流程性变更）**——交付说明与规则段的「平台无成片剪辑 / 合成 / 导出能力」改为按服务端单一开关 `VIDEO_TIMELINE_RENDER_ENABLED` 分档：关闭时交付「逐镜素材 + timeline 草稿 + 说明单 + 审片结论」且不得声称已出片；开启且用户确认后才交付成片节点。依据 spec `2026-12-27-seven-step-creation-chain-architecture-design.md` §3 / §5.2 / 裁决 3。纯文案，零平台代码。
 - **0.3.0** (2026-12-08)：**anchor 覆盖可执行审计 + 确认卡诚实性（B 收口刀 · 刀 1/刀 2 文案侧，流程性变更）**——①新增 **anchor 覆盖可执行审计**五步（基准卡取整串 → 切 beat → 逐 beat 整串连续子串检索 → 覆盖矩阵进报告 → 缺格即 REVISE 并指名第 N 拍）；②L0 机器 reason 表补 `ref_upstream_not_ready`（已连线但上游未出图 ≠ 没连线，派发动作是「等出图后重提」而非「重新连线」）；③规则段补**不虚构确认卡**——宣称前先读节点 `status`，`pending_confirm` 才可写。依据 spec `2026-12-08-bible-knife-anchor-and-refslot-design.md` §2。
 - **0.2.1** (2026-12-01)：**专业模板 L0 映射**——登记 `invalid_prompt_preset` / `missing_prompt_preset_marker` / `invalid_time_segments` / `incompatible_preset_combination` 四类机器硬拒与派发目标；L0 仍不替代审美与人工审片。
