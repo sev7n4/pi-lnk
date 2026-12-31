@@ -48,6 +48,7 @@ import {
   type TurnTimeline,
 } from '@/components/agent/turnTimeline'
 import { reportWaitStarted, reportWaitResolved } from '@/components/agent/waitTelemetry'
+import { resolveArtifactNodeTitle } from '@/components/agent/artifactMeta'
 import type { AgentPresentationEnvelope } from '@/components/agent/presentation/types'
 import { useAuthStore } from '@/stores/auth'
 import { randomId } from '@/utils/randomId'
@@ -673,20 +674,20 @@ export const useAgentStore = defineStore('agent', () => {
 
   /**
    * 画布快照 → 节点实况注册表（2026-12-31）。由 AgentSideRail.reconcileFromNodes
-   * 在每次收到画布快照时调用：只登记结构化字段（node.type / node.data.title），
+   * 在每次收到画布快照时调用：只登记结构化字段（node.type / node.data 实况），
    * 供建卡兜底取值链（resolveArtifactNodeMeta）第二段消费。重复调用幂等 upsert。
+   * 标题按统一规则解析（title → label → prompt 摘要 → 类型名，见 artifactMeta），
+   * 空白标题节点登记为类型默认名（如「音频」），不再留空让下游退化「未命名」。
    */
   function registerCanvasNodeMeta(
     rawNodes: Array<{ id: string; type?: string; data?: Record<string, unknown> | null }>,
   ) {
     for (const n of rawNodes || []) {
       if (!n?.id || typeof n.id !== 'string') continue
+      const nodeType = typeof n.type === 'string' && n.type ? n.type : undefined
       canvasNodeMetaById.set(n.id, {
-        nodeType: typeof n.type === 'string' && n.type ? n.type : undefined,
-        title:
-          typeof n.data?.title === 'string' && (n.data.title as string).trim()
-            ? (n.data.title as string)
-            : undefined,
+        nodeType,
+        title: resolveArtifactNodeTitle(nodeType ?? '', n.data),
       })
     }
   }

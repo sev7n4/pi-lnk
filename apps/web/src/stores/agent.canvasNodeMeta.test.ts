@@ -75,7 +75,7 @@ describe('agent store — registerCanvasNodeMeta（画布实况注册表）', ()
     expect(part!.title, '跨回合命中实况 ⇒ 真实标题').toBe('屎壳郎滚球 10s')
   })
 
-  it('注册表未登记（lookup 落空）⇒ 兜底 image/未命名（旧行为不变）', () => {
+  it('注册表未登记（lookup 落空）⇒ 兜底 unknown/产物（不再冒充 image/未命名）', () => {
     const store = useAgentStore()
     store.startAssistantMessage()
     store.feedTimeline({
@@ -87,8 +87,41 @@ describe('agent store — registerCanvasNodeMeta（画布实况注册表）', ()
       data: { status: 'resolved', reason: 'answered', callId: 'c1' },
     } as never)
     const part = artifactOf(store, 0, 'g1')
-    expect(part!.nodeType).toBe('image')
-    expect(part!.title).toBe('未命名')
+    expect(part!.nodeType).toBe('unknown')
+    expect(part!.title).toBe('产物')
+  })
+
+  it('画布节点无标题 ⇒ 注册表按统一命名规则给类型默认名 / prompt 摘要（不再让下游落「未命名」）', () => {
+    const store = useAgentStore()
+    store.registerCanvasNodeMeta([
+      { id: 'a1', type: 'audio', data: { prompt: '' } },
+      { id: 'v1', type: 'video', data: { prompt: '一只屎壳郎在夕阳下滚球' } },
+      { id: 'i1', type: 'image', data: { title: '主视觉', label: '旧label' } },
+      { id: 'x1', type: 'mystery', data: {} },
+    ])
+    expect(store.messages.length).toBe(0)
+    // 通过真实建卡路径验证注册表产出（lookup 第二段）
+    store.startAssistantMessage()
+    for (const [nodeId, nodeType] of [
+      ['a1', 'audio'],
+      ['v1', 'video'],
+      ['i1', 'image'],
+      ['x1', 'mystery'],
+    ] as const) {
+      store.feedTimeline({
+        type: 'waiting_user',
+        data: { status: 'waiting', toolName: 'propose_generation', nodeId, callId: `c-${nodeId}` },
+      } as never)
+      store.feedTimeline({
+        type: 'waiting_user',
+        data: { status: 'resolved', reason: 'answered', callId: `c-${nodeId}` },
+      } as never)
+      expect(artifactOf(store, 0, nodeId)!.nodeType).toBe(nodeType)
+    }
+    expect(artifactOf(store, 0, 'a1')!.title).toBe('音频')
+    expect(artifactOf(store, 0, 'v1')!.title).toBe('一只屎壳郎在夕阳下滚球')
+    expect(artifactOf(store, 0, 'i1')!.title).toBe('主视觉')
+    expect(artifactOf(store, 0, 'x1')!.title).toBe('产物')
   })
 
   it('重复登记幂等 upsert；非法入参静默忽略', () => {

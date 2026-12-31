@@ -2786,6 +2786,18 @@ describe('AgentCanvasToolsService', () => {
       expect(canvas.nodes[0].data.status).toBe('draft')
     })
 
+    it('upsertMediaNode 无 title 且 prompt 为空 ⇒ 标题回落中文类型名（不落英文 token audio）', async () => {
+      const result = await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'audio',
+        prompt: '',
+      })
+      expect(result.nodeId).toBeTruthy()
+      expect(canvas.nodes[0].type).toBe('audio')
+      expect(canvas.nodes[0].data.title).toBe('音频')
+    })
+
     it('upsertMediaNode updates existing media node prompt', async () => {
       canvas = {
         nodes: [

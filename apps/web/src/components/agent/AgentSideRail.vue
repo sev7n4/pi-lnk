@@ -38,6 +38,7 @@ type SubagentTaskPart = Extract<TimelinePart, { kind: 'subagent_task' }>
 import { fetchInterruptionState } from '@/components/agent/interruptionState'
 import { locatableNodeIds, canvasOutputsForMessage as deriveCanvasOutputs } from '@/components/agent/agentCanvasOutputs'
 import { canvasDigestEntry, digestEntryForTurn } from '@/components/agent/deliverySummary'
+import { resolveArtifactNodeTitle } from '@/components/agent/artifactMeta'
 // 双色品牌徽标（黑盘 + 白锚 + 外环）：2026-10-26 用户裁定「composer 定位锚用双色徽标」。
 // 2026-12-31 分工：composer ◎「从画布拾取引用」仍用锚徽标；
 // 「把产物/节点加入 Agent 引用」动作图标已统一换为 Bubble+Plus（CanvasRefTargetIcon）。
@@ -3400,10 +3401,12 @@ function reconcileFromNodes(rawNodes: CanvasNodeLike[]) {
         if (!owned.has(n.id)) continue
         // meta 纠偏独立于状态回填：pending 节点（probe 早退）也可能 type/title 错
         // （跨回合确认建卡兜底），状态没证据 ≠ meta 没证据——node.type 本身就是正据。
+        // 标题按统一命名规则解析（含类型默认名）⇒ 旧「未命名」卡可自愈为「音频」等类型名。
+        const liveType = typeof n.type === 'string' && n.type ? n.type : undefined
         agent.correctTimelineNodeMeta({
           nodeId: n.id,
-          nodeType: typeof n.type === 'string' && n.type ? n.type : undefined,
-          title: typeof n.data?.title === 'string' && n.data.title ? n.data.title : undefined,
+          nodeType: liveType,
+          title: liveType ? resolveArtifactNodeTitle(liveType, n.data) : undefined,
         })
         const probe = mapNodeStatus(n, { id: '', title: '', status: 'pending' })
         if (probe === 'pending') continue
