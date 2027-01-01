@@ -115,6 +115,41 @@ describe('WebTrendingService', () => {
     expect(body.query).toBe('短剧 爆款')
   })
 
+  it('⭐ 方案 B：runtime 传入 searchResults 时 api 零 TAVILY 凭据也可聚合（且零外呼）', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({})) as unknown as typeof fetch
+    const svc = new WebTrendingService({ fetchImpl, now: () => NOW_MS, tavilyApiKey: '' })
+    const res = await svc.trending({
+      query: 'AI 视频',
+      window: 'today',
+      searchResults: [
+        {
+          title: '有日期',
+          url: 'https://site.example/a',
+          published_date: new Date(NOW_MS - 3600_000).toISOString(),
+          api_key: 'must-not-leak',
+        } as never,
+        { title: '无日期', url: 'https://site.example/b' },
+      ],
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(res.sourcesUsed).toEqual(['tavily.search'])
+    expect(res.items.map((i) => i.url)).toEqual(['https://site.example/a', 'https://site.example/b'])
+    expect(res.degraded.some((d) => d.includes('未配置 TAVILY_API_KEY'))).toBe(false)
+    expect(res.degraded.some((d) => d.includes('缺少发布时间'))).toBe(true)
+    expect(JSON.stringify(res)).not.toContain('must-not-leak')
+  })
+
+  it('runtime 检索失败时 searchError 进 degraded，不编造榜单', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({})) as unknown as typeof fetch
+    const svc = new WebTrendingService({ fetchImpl, now: () => NOW_MS, tavilyApiKey: '' })
+    const res = await svc.trending({ query: 'AI 视频', searchError: 'tavily: tavily http 432 usage limit' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(res.items).toEqual([])
+    expect(res.sourcesUsed).toEqual([])
+    expect(res.degraded).toContain('tavily: tavily http 432 usage limit')
+    expect(res.message).toContain('不要凭印象编造榜单')
+  })
+
   it('无 query 且未配 TAVILY 且仅查 douyin：无来源 → message 提示不要编造', async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({})) as unknown as typeof fetch
     const svc = new WebTrendingService({ fetchImpl, now: () => NOW_MS })

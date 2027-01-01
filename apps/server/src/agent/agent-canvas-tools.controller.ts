@@ -1093,6 +1093,29 @@ class FetchWebContentDto {
   addToCanvas?: boolean
 }
 
+/** runtime 侧 Tavily 检索结果项（凭据只在 runtime；DTO 不接收 api_key）。 */
+class TavilySearchResultDto {
+  @IsOptional()
+  @IsString()
+  @Length(0, 300)
+  title?: string
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 2048)
+  url?: string
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 1000)
+  content?: string
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 64)
+  published_date?: string
+}
+
 /** 热度发现（`web_trending`，规格 2027-01-01 §3.2）。 */
 class WebTrendingDto {
   @IsString()
@@ -1116,6 +1139,18 @@ class WebTrendingDto {
   @Min(1)
   @Max(20)
   limit?: number
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => TavilySearchResultDto)
+  searchResults?: TavilySearchResultDto[]
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 500)
+  searchError?: string
 }
 
 class ExportMediaPackageDto {

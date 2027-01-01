@@ -13,6 +13,7 @@ import { Type } from "typebox";
 import type { LnkpiTool, LnkpiToolContext } from "./types.js";
 import type { NestClient } from "./nest-client.js";
 import { extractActions, resultWithActions } from "./result-with-actions.js";
+import { searchTavily } from "./tavily.js";
 
 function setIfPresent(body: Record<string, unknown>, key: string, value: unknown): void {
 	if (value !== undefined && value !== null && value !== "") body[key] = value;
@@ -32,7 +33,10 @@ function webContentResult(data: unknown): ReturnType<typeof resultWithActions> {
 	return resultWithActions(data);
 }
 
-export function buildWebContentTools(client: NestClient): LnkpiTool[] {
+export function buildWebContentTools(
+	client: NestClient,
+	deps: { fetchImpl?: typeof fetch; tavilyEndpoint?: string } = {},
+): LnkpiTool[] {
 	return [
 		{
 			tier: "write_light",
@@ -149,6 +153,20 @@ export function buildWebContentTools(client: NestClient): LnkpiTool[] {
 				setIfPresent(body, "window", p.window);
 				setIfPresent(body, "platform", p.platform);
 				setIfPresent(body, "limit", p.limit);
+				// 方案 B：凭据只在 runtime（Helm Secret），由 runtime 调 Tavily 后把检索结果随
+				// searchResults 交给 api 聚合排序；HTTP body 绝不含 api_key。
+				if (p.query?.trim()) {
+					const limit = Math.min(Math.max(Math.floor(p.limit ?? 10) || 10, 1), 20);
+					const tavily = await searchTavily({
+						query: p.query.trim(),
+						maxResults: Math.min(limit * 2, 20),
+						timeRange: p.window === "today" ? "day" : "week",
+						fetchImpl: deps.fetchImpl,
+						endpoint: deps.tavilyEndpoint,
+					});
+					if (tavily.results.length > 0) body.searchResults = tavily.results;
+					if (tavily.error) body.searchError = "tavily: " + tavily.error;
+				}
 				const data = await client.post("/agent/internal/web-trending", body);
 				return resultWithActions(data);
 			},
