@@ -151,6 +151,8 @@
 | [`superpowers/plans/2027-01-01-per-episode-impact-rerun.md`](./superpowers/plans/2027-01-01-per-episode-impact-rerun.md) | **逐集影响面与重跑实施计划**——M1 shared episode 作用域 → M2 server 校验/preview/confirm/hold（含变异自检）→ M3 web 按集模式 → M4 文档门禁与 PR（合并部署需授权）；含 AC 映射表 | 活资产 —— 实施依据（M1–M3 已完成） |
 | [`superpowers/specs/2027-01-01-p0-skill-references-design.md`](./superpowers/specs/2027-01-01-p0-skill-references-design.md) | **P0-skill 规格已实现**——`drama-script-writing` 重构为「协议 + references」（九文件，照抄 drama-character-turnaround 先例）+ 删付费卡点方法论（免费完播节奏替换）+ 写手协议逐集化 + QA 闸门挂五视角 rubric（只观测不硬拦）；D1–D6 决策、AC-1–6 | 活资产 —— 实施依据（已实现） |
 | [`superpowers/plans/2027-01-01-p0-skill-references.md`](./superpowers/plans/2027-01-01-p0-skill-references.md) | **P0-skill 实施计划**——M1 SKILL.md 0.8.0 → M2 references 九文件 → M3 门禁同步（合并与 runtime 部署需授权） | 活资产 —— 实施依据（已完成） |
+| [`superpowers/specs/2027-01-01-p2d-v1-freeze-upgrade-design.md`](./superpowers/specs/2027-01-01-p2d-v1-freeze-upgrade-design.md) | **P2-d 规格（已裁决：方案 A）**——`lockedVersion=1` 存量（生产 v1×10）升级策略两案：A tick 核验时自愈升级 v2 清单摘要（已拍板）/ B v1 只读保持（未采纳）；含自洽性论证、等价物检索表、AC-1–5 | 活资产 —— 实施依据（方案 A 实现中） |
+| [`superpowers/plans/2027-01-01-p2d-v1-freeze-upgrade.md`](./superpowers/plans/2027-01-01-p2d-v1-freeze-upgrade.md) | **P2-d 实施计划**——M1 升级写点+变异自检 → M2 生产只读统计对照 | 活资产 —— 实施依据（执行中） |
 
 ## 保留的目录
 
