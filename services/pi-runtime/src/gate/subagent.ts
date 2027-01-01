@@ -56,6 +56,16 @@ export const WRITER_TOOL_WHITELIST: ReadonlySet<string> = new Set([
 export const WRITER_TURN_BUDGET = 40;
 export const WRITER_TIMEOUT_MS = 10 * 60_000;
 
+/** per-profile 超时缺省：writer 单集写作预算远大于只读调研；显式 override 恒优先。 */
+export function subagentTimeoutMs(profile: SubagentProfile, override?: number): number {
+	return override ?? (profile === "writer" ? WRITER_TIMEOUT_MS : SUBAGENT_TIMEOUT_MS);
+}
+
+/** per-profile per-entry turn 预算（机制行为由「per-entry 预算 30 生效」用例钉住，writer 复用同路径）。 */
+export function subagentTurnBudget(profile: SubagentProfile): number {
+	return profile === "writer" ? WRITER_TURN_BUDGET : SUBAGENT_TURN_BUDGET;
+}
+
 export function isSubagentTool(name: string, profile: SubagentProfile = "explore"): boolean {
 	return profile === "writer" ? WRITER_TOOL_WHITELIST.has(name) : SUBAGENT_TOOL_WHITELIST.has(name);
 }
@@ -105,6 +115,8 @@ export function applyReportTruncation(raw: string): { report: string; truncated?
 
 /** runSubagent 运行期可选项（评审 I2：主 run「停止」要能传播到子 run）。 */
 export interface SubagentRunOpts {
+	/** 超时覆盖（缺省按 profile：explore=5min / writer=10min，见 subagentTimeoutMs）。 */
+	timeoutMs?: number;
 	/** 外部取消信号（spawn 工具透传 chordCtx.abortSignal）。abort → cancel 子 run → status=failed。 */
 	signal?: AbortSignal;
 	/** 刀A（spec 2026-11-14 §6.2）：block（默认，同步等报告）/ background（立即返回 callId，后台跑，collect 取结果）。 */

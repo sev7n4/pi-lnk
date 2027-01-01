@@ -85,9 +85,13 @@ import { pickActivatedBySearch } from "./gate/toolset-overlay.js";
 import {
 	applyReportTruncation,
 	isSubagentTool,
+	subagentTimeoutMs,
+	subagentTurnBudget,
 	SUBAGENT_TIMEOUT_MS,
 	SUBAGENT_TURN_BUDGET,
 	type SubagentOutcome,
+	type SubagentProfile,
+	type SubagentRunOpts,
 } from "./gate/subagent.js";
 import {
 	createTurnBudgetState,
@@ -904,6 +908,8 @@ export interface CreateOptions {
 	promptInfo?: PromptInfo;
 	/** C4 内部（runSubagent 专用，Nest 入参不透传）：子会话工具表按白名单过滤。 */
 	subagentTools?: boolean;
+	/** P2-c：与 subagentTools 配合的 profile（缺省 explore）。 */
+	subagentProfile?: SubagentProfile;
 	/** C4 内部：per-entry turn 预算覆盖（子代理 = SUBAGENT_TURN_BUDGET）。 */
 	turnBudgetLimit?: number;
 	/**
@@ -1559,9 +1565,10 @@ export class SessionManager {
 
 		// C4：子会话 ensemble 按白名单过滤（tiering 强制 off——白名单全量激活，无 tool_search），
 		// 不走缓存（主会话 ensemble 与子会话 ensemble 是两个不同集合）。
+		const subagentProfile: SubagentProfile = opts.subagentProfile ?? "explore";
 		const toolEnsemble = opts.subagentTools
 			? buildToolEnsemble(
-					this.tools.filter((t) => isSubagentTool(t.name)) as LnkpiTool[],
+					this.tools.filter((t) => isSubagentTool(t.name, subagentProfile)) as LnkpiTool[],
 					false,
 					undefined,
 				)
@@ -3724,7 +3731,7 @@ export class SessionManager {
 	async runSubagent(
 		piSessionKey: string,
 		task: string,
-		opts?: { timeoutMs?: number; signal?: AbortSignal },
+		opts?: SubagentRunOpts,
 	): Promise<SubagentOutcome> {
 		const t0 = Date.now();
 		// 双形态查找：toolContext 传的 piSessionKey 就是 sessions map key（本就是映射产物），
@@ -3746,7 +3753,7 @@ export class SessionManager {
 		const timer = setTimeout(() => {
 			timedOut = true;
 			run.cancel();
-		}, opts?.timeoutMs ?? SUBAGENT_TIMEOUT_MS);
+		}, subagentTimeoutMs(opts?.profile ?? "explore", opts?.timeoutMs));
 		// I2（评审）：主 run「停止」传播——spawn 工具透传 chordCtx.abortSignal，这里联动
 		// run.cancel。用户中止的子 run 归类 failed（诚实语义：非完成非超时非超限）。
 		const onAbort = () => run.cancel();
@@ -3768,7 +3775,8 @@ export class SessionManager {
 						userId: source.userId,
 						thinkingLevel: source.thinkingLevel,
 						subagentTools: true,
-						turnBudgetLimit: SUBAGENT_TURN_BUDGET,
+						subagentProfile: opts?.profile ?? "explore",
+						turnBudgetLimit: subagentTurnBudget(opts?.profile ?? "explore"),
 					},
 					source.models,
 					source.model,

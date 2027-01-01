@@ -15,7 +15,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "
 import { Type } from "typebox";
 import { SessionManager, type EventListener } from "./session-manager.js";
 import { buildTodoTools, resetTodoStoreForTest } from "./tools/todo.js";
-import { isSubagentTool } from "./gate/subagent.js";
+import { isSubagentTool, subagentTimeoutMs, subagentTurnBudget, SUBAGENT_TIMEOUT_MS, SUBAGENT_TURN_BUDGET, WRITER_TIMEOUT_MS, WRITER_TURN_BUDGET } from "./gate/subagent.js";
 import { Metrics } from "./metrics.js";
 import type { LnkpiTool } from "./tools/types.js";
 import type { RuntimeConfig } from "./runtime-config.js";
@@ -266,4 +266,112 @@ test("runSubagent: 子代理不继承 source.basePrompt 的 spawn 委派规则�
 		"子代理 harness systemPrompt 不应继承主会话 spawn 委派规则（P2 工具集已 fail-closed，注入只会诱导 unavailable）",
 	);
 	assert.ok(subSp.includes("只读调研子代理"), "子代理应使用专门的 SUBAGENT_SYSTEM_PROMPT");
+});
+
+// ─── P2-c writer profile（spec 2027-01-01-p2c-writer-subrun-continuity §3.1）───
+
+const fakeWriteTool = (name: string): LnkpiTool => ({
+	name,
+	label: `测试写工具 ${name}`,
+	tier: "write_light",
+	description: "test-only write tool（名字冒充注册面）",
+	parameters: Type.Object({}),
+	async execute() {
+		return { content: [{ type: "text", text: "ok" }], details: undefined };
+	},
+});
+
+test("runSubagent: writer profile——子工具表 = 写手白名单 ∩ 注册面，注册面写族进入而 fake_nop 不进", async () => {
+	resetTodoStoreForTest();
+	const metrics = new Metrics();
+	const writeFace = [fakeWriteTool("set_node_text"), fakeWriteTool("upsert_media_node"), fakeWriteTool("check_continuity")];
+	const faux = fauxProvider();
+	faux.setResponses([
+		fauxAssistantMessage("主对话第一轮", { stopReason: "stop" }),
+		fauxAssistantMessage("写完了：EP01", { stopReason: "stop" }),
+	] as never);
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const captured: Array<{ tools: Array<{ name: string }>; turnBudgetLimit?: number }> = [];
+	const harnessFactory = async (...args: Parameters<typeof AgentHarness.create>) => {
+		const cfg = args[0] as { tools: Array<{ name: string }>; turnBudgetLimit?: number };
+		captured.push({ tools: cfg.tools, turnBudgetLimit: cfg.turnBudgetLimit });
+		return AgentHarness.create(...args);
+	};
+	const sm = new SessionManager(
+		[fakeWriteTool("fake_nop"), ...writeFace, ...buildTodoTools()],
+		"",
+		() => ({ models, model: faux.getModel(), providerId: faux.provider.id }),
+		harnessFactory as never,
+		{},
+		undefined,
+		baseConfig(),
+		undefined,
+		metrics,
+	);
+	const threadKey = "s-p2c-writer";
+	await sm.create(threadKey, { userId: "u1" });
+	await sm.prompt(threadKey, "开始");
+	await waitAgentEnd(sm, threadKey);
+	await waitSourceIdle(sm, threadKey);
+	const mainCalls = captured.length;
+
+	const outcome = await sm.runSubagent(threadKey, "写 EP01", { profile: "writer" });
+	assert.equal(outcome.status, "completed");
+	const sub = captured[captured.length - 1]!;
+	const names = sub.tools.map((t) => t.name);
+	for (const expected of ["set_node_text", "upsert_media_node", "check_continuity", "todo_write"]) {
+		assert.ok(names.includes(expected), `writer 子会话缺 ${expected}`);
+	}
+	assert.ok(!names.includes("fake_nop"), "非白名单工具不得进入 writer 子会话");
+	assert.equal(subagentTurnBudget("writer"), WRITER_TURN_BUDGET, "writer per-entry 预算 = 40（纯函数单测；机制由 30 生效用例钉住）");
+	assert.equal(captured.length, mainCalls + 1);
+});
+
+test("runSubagent: explore 零回归——不传 profile 时写族不进子会话（对照快照）", async () => {
+	resetTodoStoreForTest();
+	const metrics = new Metrics();
+	const writeFace = [fakeWriteTool("set_node_text")];
+	const faux = fauxProvider();
+	faux.setResponses([
+		fauxAssistantMessage("主对话第一轮", { stopReason: "stop" }),
+		fauxAssistantMessage("调研结论", { stopReason: "stop" }),
+	] as never);
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const captured: Array<{ tools: Array<{ name: string }>; turnBudgetLimit?: number }> = [];
+	const harnessFactory = async (...args: Parameters<typeof AgentHarness.create>) => {
+		const cfg = args[0] as { tools: Array<{ name: string }>; turnBudgetLimit?: number };
+		captured.push({ tools: cfg.tools, turnBudgetLimit: cfg.turnBudgetLimit });
+		return AgentHarness.create(...args);
+	};
+	const sm = new SessionManager(
+		[fakeWriteTool("fake_nop"), ...writeFace, ...buildTodoTools()],
+		"",
+		() => ({ models, model: faux.getModel(), providerId: faux.provider.id }),
+		harnessFactory as never,
+		{},
+		undefined,
+		baseConfig(),
+		undefined,
+		metrics,
+	);
+	const threadKey = "s-p2c-explore";
+	await sm.create(threadKey, { userId: "u1" });
+	await sm.prompt(threadKey, "开始");
+	await waitAgentEnd(sm, threadKey);
+	await waitSourceIdle(sm, threadKey);
+
+	const outcome = await sm.runSubagent(threadKey, "调研任务");
+	assert.equal(outcome.status, "completed");
+	const sub = captured[captured.length - 1]!;
+	const names = sub.tools.map((t) => t.name);
+	assert.ok(!names.includes("set_node_text"), "explore 子会话不得含写族");
+	assert.equal(subagentTurnBudget("explore"), SUBAGENT_TURN_BUDGET, "explore 预算不变 = 30");
+});
+
+test("subagentTimeoutMs：writer 10min / explore 5min / 显式覆盖优先", () => {
+	assert.equal(subagentTimeoutMs("writer", undefined), WRITER_TIMEOUT_MS);
+	assert.equal(subagentTimeoutMs("explore", undefined), SUBAGENT_TIMEOUT_MS);
+	assert.equal(subagentTimeoutMs("writer", 1_000), 1_000);
 });
