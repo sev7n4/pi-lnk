@@ -56,7 +56,7 @@ function checkContract(text: string): string[] {
   }
 
   // 版本与 description 硬分流原文
-  expect('version 必须为 "0.8.0"', /^version:\s*"0\.8\.0"\s*$/m)
+  expect('version 必须为 "0.9.0"', /^version:\s*"0\.9\.0"\s*$/m)
   const descLine = text.split(/\r?\n/).find((l) => l.startsWith('description: '))
   if (!descLine) {
     missing.push('找不到 description 行')
@@ -109,6 +109,10 @@ function checkContract(text: string): string[] {
   // ④ 0.8.0（P0-skill）：写手协议 + rubric 只观测声明 + references 引用
   expect('缺少写手协议「写 EPk 前只读三样」', mdPattern('写 EPk 前只读三样'))
   expect('缺少写手协议自评引用 rubric-script-doctor', mdPattern('references/rubric-script-doctor.md'))
+  // ⑥ 0.9.0（P2-c）：写手子 run 派发关键句 + 确定性自检工具名
+  expect('缺少写手子 run 派发关键句（spawn_subagent profile writer）', mdPattern('spawn_subagent'))
+  expect('缺少确定性自检工具引用 check_continuity', mdPattern('check_continuity'))
+  expect('缺少写作单上下文最小集声明', mdPattern('写作单必须内联上下文最小集'))
   expect('缺少「只观测不硬拦」声明（LLM 评分不作硬门）', mdPattern('只观测不硬拦'))
   for (const ref of [
     'method-short-drama.md',
@@ -152,6 +156,7 @@ function checkReferences(): string[] {
     ['rubric-continuity.md', '账本比对清单'],
     ['rubric-compliance.md', '红线'],
     ['rubric-produce.md', '可拍性'],
+    ['role-card-writer.md', 'WRITER_TOOL_WHITELIST'],
   ]
   for (const [file, title] of files) {
     const path = resolve(root, 'skills/drama-script-writing/references', file)
