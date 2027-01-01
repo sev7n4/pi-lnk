@@ -475,3 +475,39 @@ describe('P3-M3 补全 D16 · S1 建链即完成（链从 S2 开始推进）', (
 		}
 	})
 })
+
+describe('CreationChainController · 集内影响面 episode 参数（P2-a，spec 2027-01-01-per-episode-impact-rerun-design.md D1）', () => {
+	it('parse 层：episode 形态非法（0 / 负数 / 非整数 / 非数值串）⇒ 400 episode_invalid，service 未触、runner 未 register', async () => {
+		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		seedChain(h)
+		for (const episode of [0, -1, 1.5, 'abc']) {
+			await expect(h.ctrl.previewChainImpact('chain-1', { fromStage: 'S3', episode }, owner))
+				.rejects.toThrow('episode_invalid')
+		}
+		expect(h.runner.register).not.toHaveBeenCalled()
+		// episode 缺省（undefined / 空串）⇒ 走整段语义，不报错
+		const preview = await h.ctrl.previewChainImpact('chain-1', { fromStage: 'S2' }, owner)
+		expect(preview.episodeScoped).toBeUndefined()
+	})
+
+	it('episode 打在非逐集阶段（S2）⇒ ChainEpisodeError 映射 400 episode_not_scopable（runner 未 register）', async () => {
+		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		seedChain(h)
+		await expect(h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S2', episode: 1 }, owner))
+			.rejects.toThrow('episode_not_scopable')
+		await expect(h.ctrl.previewChainImpact('chain-1', { fromStage: 'S2', episode: 1 }, owner))
+			.rejects.toThrow('episode_not_scopable')
+		expect(h.runner.register).not.toHaveBeenCalled()
+		expect(h.stages.every((x) => x.staleFromStage === null)).toBe(true)
+	})
+
+	it('episode 越界（链无 Story ⇒ episodeCount 0）⇒ 400 episode_out_of_range（runner 未 register）', async () => {
+		const h = makeHarness([{ id: 'session-1', userId: 'owner-1' }])
+		seedChain(h)
+		await expect(h.ctrl.previewChainImpact('chain-1', { fromStage: 'S3', episode: 2 }, owner))
+			.rejects.toThrow('episode_out_of_range')
+		await expect(h.ctrl.confirmChainImpact('chain-1', { fromStage: 'S4', episode: 1 }, owner))
+			.rejects.toThrow('episode_out_of_range')
+		expect(h.runner.register).not.toHaveBeenCalled()
+	})
+})

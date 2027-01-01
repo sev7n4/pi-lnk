@@ -1,6 +1,6 @@
 # 逐集粒度影响面与重跑（P2-a）设计规格：`chainImpact` 加 episode 参数 · 集内 hold 防假完成 · 控制器/API/前端
 
-> 状态：待评审（2027-01-01；实现按里程碑推进，合并/部署需单独授权）
+> 状态：已实现（2027-01-01；M1–M3 代码与测试落地，待合并与部署授权）。§14 D6 披露语义按默认实现（用户未另行裁决）
 > 前置：逐集剧本流水线 P1 已合并上线（`docs/superpowers/specs/2027-01-01-per-episode-script-pipeline-design.md`，squash `2fae7da99`）
 > 决策来源：P1 规格 §12 路线图表（P2-a = 「按集粒度 impact/rerun（`chainImpact` 加 episode 参数、控制器/API/前端）」）；用户 2027-01-01 指令「按建议顺序 1，2，3 依次逐步推进」
 > 实施计划：`docs/superpowers/plans/2027-01-01-per-episode-impact-rerun.md`
@@ -214,3 +214,10 @@ EPk 改动使 S5（分镜，整段产物）的**输入**过期，但 S5 无法�
 ## 14. 待用户确认（一处改变产品语义的建议裁决）
 
 1. **D6 披露语义**：集内回溯不标 S5..S7 stale，只显式披露「下游整段未重算」——是否接受？（替代方案是整段标 stale，会把改一集放大成全量重跑；本规格默认按披露语义实现）
+   > **实现期结论（2027-01-01）**：按披露语义实现（web 披露文案 `未按集重算` + `downstreamUnscopedStages` 字段）；如用户后续要求改为整段标 stale，只需改 `applyEpisodeImpact` 的写库集合并同步 AC-4 判据。
+
+### 实现期校正注记
+
+- 400 reason 闭集在实现中增加 `episode_invalid`（episode 形态非法——非正整数/非数值串），由控制器 `parseEpisode` 层拦；§6 原闭集 4 条为 service 层语义校验，两层合计为完整闭集。
+- 幂等语义精确化（AC-7 实证）：目标行已 `episode_rerun` ⇒ 阶段行零写；链行仅在「有行变化」或「链不在 running（凭证据重入）」时写 ⇒ 全幂等重入 = **零写库**（测试断言 update 调用数不增）。
+- S3/S4 集内 confirm 同时复位 `confirmed=false`：让 S4 完成闸在「批准事实丢失」时也能重新征询（D4 注记，测试 AC-3 断言）。

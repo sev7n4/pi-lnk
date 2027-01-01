@@ -1,6 +1,6 @@
 # 逐集粒度影响面与重跑（P2-a）实施计划
 
-> 状态：随规格（`docs/superpowers/specs/2027-01-01-per-episode-impact-rerun-design.md`）推进；合并/部署需单独授权
+> 状态：M1–M3 已完成（2027-01-01），M4 文档/门禁/PR 完成；合并与部署需单独授权
 > 工作区：`.worktrees/impl-per-episode`，分支从 origin/master `2ade5fac0` 新开 `impl/per-episode-impact-rerun`
 > 纪律：每个里程碑先写判据再实现；vitest 不做类型检查 ⇒ 每里程碑补 `tsc --noEmit`；**判据与实现不一致＝假绿 ⇒ 改判据必须同步改测试**
 

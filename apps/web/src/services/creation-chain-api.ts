@@ -124,6 +124,9 @@ export interface CreationChainImpactView {
   autoRerunStages: CreationChainStageId[]
   manualConfirmStages: CreationChainStageId[]
   requireReconfirm: boolean
+  /** 集内作用域（P2-a spec §5.2/§5.6）：仅 episode 请求返回；downstreamUnscopedStages = 受影响但
+   *  无法按集切割的整段下游（S5..S7），服务端不标 stale、只披露。 */
+  episodeScoped?: { episode: number; downstreamUnscopedStages: CreationChainStageId[] }
 }
 
 /**
@@ -161,14 +164,18 @@ export const creationChainApi = {
 		const res = await api.get<CreationChainView | null>(`/creation-chains/${sessionId}${query}`)
 		return { ...res, data: normalizeChainViewBody(res.data) }
 	},
-  /** 纯只读影响面预览（零写库）；仅允许从 S1..S6 回溯。 */
-  previewImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>) =>
-    api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact/preview`, { fromStage }),
-  /** 用户显式确认后执行回溯标 stale；`evidence` 仅在非 running 态恢复时携带。 */
-  confirmImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>, evidence?: string) =>
+  /** 纯只读影响面预览（零写库）；仅允许从 S1..S6 回溯。`episode` 走集内作用域（P2-a，仅 S3/S4）。 */
+  previewImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>, episode?: number) =>
+    api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact/preview`, {
+      fromStage,
+      ...(episode != null ? { episode } : {}),
+    }),
+  /** 用户显式确认后执行回溯（整段标 stale / 集内 episode_rerun）；`evidence` 仅在非 running 态恢复时携带。 */
+  confirmImpact: (chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>, evidence?: string, episode?: number) =>
     api.post<CreationChainImpactView>(`/creation-chains/${chainId}/impact/confirm`, {
       fromStage,
       ...(evidence ? { evidence } : {}),
+      ...(episode != null ? { episode } : {}),
     }),
   /** S4/S7 硬门显式确认恢复（S4 需冻结批准，S7 需执行确认）。 */
   confirmStage: (chainId: string, stageId: 'S4' | 'S7') =>
