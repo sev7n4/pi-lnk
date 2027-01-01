@@ -99,7 +99,7 @@ interface FakeState {
 	pendingGate: { status: string; expiresAt: Date; updatedAt: Date } | null
 	lastEventAtMs: number | null
 	sessionUpdatedAtMs: number
-	story: { id: string; sessionId: string | null; title: string; episodeCount: number; contentHash: string | null; lockedVersion: number | null } | null
+	story: { id: string; sessionId: string | null; title: string; episodeCount: number; contentHash: string | null; lockedVersion: number | null; lockedAt?: Date | null } | null
 	canvas: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] }
 	stagedActions: string | null
 	sessionUpdates: number
@@ -1348,5 +1348,154 @@ describe('集内影响面与重跑（P2-a，spec 2027-01-01-per-episode-impact-r
 		expect(s4row.status).toBe('done')
 		expect(s4row.detail).toBeNull()
 		expect(s.sessionUpdates).toBe(0)
+	})
+})
+
+/**
+ * P2-d（2027-01-01 用户裁决：方案 A）：v1 存量 Story 冻结**自愈升级 v2**。
+ *
+ * 升级写点 = `executeDiscoveredStage` S4 完成闸事务内、`verifyScriptFreeze` 之前
+ * （收口点早于消耗点）：`lockedVersion===1` && 全集集号 `complete` && `episodeCount>1`
+ * ⇒ 同事务升级 lockedVersion=2 + contentHash=当前全集 manifest（从**当前画布**计算
+ * ⇒ 升级后即刻核验通过，不「升级即判被改」）。
+ *
+ * ⭐ 判据咬点纪律：升级写点打在「v1 存量真实走到 S4 核验」的路径上；
+ *   变异自检（AC-3）：把 `story.lockedVersion === 1` 放开为 `>= 1` ⇒ AC-3 的
+ *   「v2 零写库」用例必红（lockedAt 被刷新）⇒ 证明判据咬得住写点。
+ */
+describe('P2-d 方案 A：v1 存量自愈升级 v2（AC-1–AC-4）', () => {
+	const APPROVED_GATE = {
+		status: 'answered',
+		questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+		answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+	}
+	const EP01 = 'EP01 剧本正文'
+	const EP02 = 'EP02 剧本正文'
+	const EP03 = 'EP03 剧本正文'
+	const THREE_EP_NODES = () => [
+		textNode('node-ep01-script', { title: 'EP01 剧本 · 某剧', content: EP01 }),
+		textNode('node-ep02-script', { title: 'EP02 剧本 · 某剧', content: EP02 }),
+		textNode('node-ep03-script', { title: 'EP03 剧本 · 某剧', content: EP03 }),
+	]
+	const manifestOf = (eps: Array<[number, string]>) =>
+		computeScriptFreezeManifestHash(eps.map(([episode, content]) => ({ episode, content })))
+
+	it('AC-1：v1 + 3 集齐 + episodeCount=3 ⇒ 同事务升级 v2（lockedVersion=2 + manifest + lockedAt）且核验通过 done', async () => {
+		canvasOpOutcomes.length = 0
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 3,
+			gate: APPROVED_GATE,
+			nodes: THREE_EP_NODES(),
+			story: {
+				contentHash: computeScriptFreezeHash(EP01), // v1 旧口径（只锚 EP01）
+				lockedVersion: 1,
+				lockedAt: new Date('2026-12-01T00:00:00Z'),
+			},
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		// 升级后即刻核验通过（从当前画布算 manifest）⇒ S4 done，不是 repair
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		const row = s.stages.find((x) => x.stageId === 'S4')!
+		expect(row.status).toBe('done')
+		expect(row.detail).toBeNull()
+		// 升级事实：lockedVersion=2 + contentHash=全 3 集 manifest（逐字段写死产出方）
+		expect(s.story!.lockedVersion).toBe(2)
+		expect(s.story!.contentHash).toBe(manifestOf([[1, EP01], [2, EP02], [3, EP03]]))
+		expect(s.story!.lockedAt!.getTime()).toBeGreaterThan(new Date('2026-12-01T00:00:00Z').getTime()) // lockedAt 刷新（写点确实写了）
+		expect(prisma.story.update).toHaveBeenCalledTimes(1)
+		// 幂等：第二 tick 升级写点不再触发（===1 条件已不满足）⇒ update 仍恰 1 次
+		await svc.tick('chain-1')
+		expect(prisma.story.update).toHaveBeenCalledTimes(1)
+	})
+
+	it('AC-2a：v1 + 集号 partial（3 集只有 2 集）⇒ hold 不升级、保持 v1', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 3,
+			gate: APPROVED_GATE,
+			nodes: [
+				textNode('node-ep01-script', { title: 'EP01 剧本 · 某剧', content: EP01 }),
+				textNode('node-ep02-script', { title: 'EP02 剧本 · 某剧', content: EP02 }),
+			],
+			story: { contentHash: computeScriptFreezeHash(EP01), lockedVersion: 1 },
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		// 草稿未齐 ⇒ 等待（不问冻结、不 done），且绝不升级
+		expect(decision).toMatchObject({ kind: 'noop' })
+		expect(prisma.story.update).not.toHaveBeenCalled()
+		expect(s.story!.lockedVersion).toBe(1)
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).not.toBe('done')
+	})
+
+	it('AC-2b：v1 + episodeCount<=1（N 未知）⇒ 不升级、走 v1 旧口径核验（匹配 ⇒ done）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			// episodeCount 缺省 =1 ⇒ 无法构造可靠全集口径
+			gate: APPROVED_GATE,
+			nodes: [textNode('node-ep01-script', { title: 'EP01 剧本 · 某剧', content: EP01 })],
+			story: { contentHash: computeScriptFreezeHash(EP01), lockedVersion: 1 },
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		// 零升级写库：v1 旧口径「任一命中即通过」保留
+		expect(prisma.story.update).not.toHaveBeenCalled()
+		expect(s.story!.lockedVersion).toBe(1)
+	})
+
+	it('AC-3：v2 存量核验通过 ⇒ 零写库（升级写点只对 lockedVersion===1 生效；lockedAt 不刷新）', async () => {
+		const lockedAt = new Date('2026-12-01T00:00:00Z')
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 3,
+			gate: APPROVED_GATE,
+			nodes: THREE_EP_NODES(),
+			story: { contentHash: manifestOf([[1, EP01], [2, EP02], [3, EP03]]), lockedVersion: 2, lockedAt },
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		// ⭐ AC-3 变异自检咬点：放开 `===1` 为 `>=1` ⇒ v2 也会走升级写点 ⇒ update 被调用 + lockedAt 变 ⇒ 本断言红
+		expect(prisma.story.update).not.toHaveBeenCalled()
+		expect(s.story!.lockedVersion).toBe(2)
+		expect(s.story!.lockedAt).toBe(lockedAt)
+	})
+
+	it('AC-4：升级后改任一集（EP02）⇒ script_modified_after_freeze（A-3 语义闭合实证）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 3,
+			gate: APPROVED_GATE,
+			nodes: THREE_EP_NODES(),
+			story: { contentHash: computeScriptFreezeHash(EP01), lockedVersion: 1 },
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// 第一 tick：升级 + done
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+		// 改 EP02 一字（v1 旧口径下 EP01 命中仍会假绿；v2 必须报）
+		s.canvas.nodes = THREE_EP_NODES().map((n) =>
+			n.data.title === 'EP02 剧本 · 某剧' ? textNode('node-ep02-script', { title: 'EP02 剧本 · 某剧', content: 'EP02 剧本正文（改）' }) : n,
+		)
+		// S4 重新成为目标阶段（回溯语义；done 的阶段决策不会重跑 S4 核验）
+		const s4row = s.stages.find((x) => x.stageId === 'S4')!
+		s4row.status = 'pending'
+		s4row.detail = null
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_modified_after_freeze' })
+		expect(s.chain.state).toBe('needs_repair')
+		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_modified_after_freeze')
+		// 升级只发生一次（第二 tick 是核验，不是再升级）
+		expect(prisma.story.update).toHaveBeenCalledTimes(1)
 	})
 })
