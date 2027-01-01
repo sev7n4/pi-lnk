@@ -17,11 +17,11 @@
 
 ## 3. 工具面
 
-机器面 = `WRITER_TOOL_WHITELIST`（gate/subagent.ts）：`todo_write` / `get_node` / `set_node_text` / `upsert_media_node` / `check_continuity`。三件套 = `WRITER_TURN_BUDGET`(40) + `WRITER_TIMEOUT_MS`(10min) + 全局并发槽（与 explore 共槽）。付费生成 / 嵌套派发 / ask_user **不在面上**——缺料走失败报告，不反问。
+机器面 SSOT = gate/subagent.ts 的 WRITER_TOOL_WHITELIST 常量（名单以该常量为准，此处不抄录防漂移）：画布定点读 + 剧本/账本文本写 + todo + 确定性连续性自检，共五项。三件套 = `WRITER_TURN_BUDGET`(40) + `WRITER_TIMEOUT_MS`(10min) + 全局并发槽（与 explore 共槽）。付费生成 / 嵌套派发 / ask_user **不在面上**——缺料走失败报告，不反问。
 
 ## 4. 上下文最小集（写作单内联）
 
-① S2 `全剧大纲 · <剧名>` 要点（人物关系 / 反转轮换表 / 留存钩子位置）；② 本集 `EPnn 梗概` 全文；③ EP(k-1) 账本五小节关键行（k=1 缺省）。写作单未覆盖的定点事实用 `get_node` 复查，**不读上一集剧本全文**。
+① S2 `全剧大纲 · <剧名>` 要点（人物关系 / 反转轮换表 / 留存钩子位置）；② 本集 `EPnn 梗概` 全文；③ EP(k-1) 账本五小节关键行（k=1 缺省）。写作单未覆盖的定点事实用子会话工具面的画布定点读工具复查，**不读上一集剧本全文**。
 
 ## 5. 交付契约
 
