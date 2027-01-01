@@ -427,7 +427,7 @@ IP 形象的原型是墨鱼（cuttlefish）。选它不是因为可爱，是因�
 **视觉基准**：`FontSizeSettingsPanel.vue`（字体大小设置面板，暗 / 亮双主题截图已拍板）。
 **规格**：`docs/superpowers/specs/2026-12-31-settings-surface-reference-design.md`。
 **原语**：`apps/web/src/components/ui/`（`AppCard` / `AppSwitch` / `AppSlider` / `AppPillButton` / `AppIconButton`）。
-**守卫**：`apps/web/src/styles/reference-surface.test.ts`（S1–S5）。
+**守卫**：`apps/web/src/styles/reference-surface.test.ts`（S1–S6）。
 
 | 维度 | 值 | 令牌 / 原语 |
 |---|---|---|
@@ -437,10 +437,11 @@ IP 形象的原型是墨鱼（cuttlefish）。选它不是因为可爱，是因�
 | 主操作 | pill `accent` 高 36 / 600 字重；单屏一个 | `AppPillButton` |
 | 图标钮 | 圆形 40，`surface-base` + `border-subtle` | `AppIconButton` |
 | 开关 | 44×26 轨道 / 20 旋钮 / 3 内缩 / 18 行程；ON = `accent`（`tone="warning"` 用于注意力态）；命中热区 58×40（`::after inset:-7px`）；**全站唯一实现**（2027-01-01 起 S3 白名单清零） | `AppSwitch` |
-| 滑槽 | 2px 轨道 / 2×8 刻度 / 24 圆拇指 + `shadow-sm` | `AppSlider` |
+| 滑槽 | 2px 轨道 / 2×8 刻度 / 24 圆**白实心拇指**（`--lnk-text-on-accent`）+ 成对描边 `--lnk-slider-thumb-border` + `shadow-sm` | `AppSlider` |
 
 **适用面**：设置 / 偏好 / 弹层卡片面（先定型，本轮打样 = `SettingsPage` + `ProviderConfigDialog`）。
 2027-01-01 收尾：设置/表单面剩余开关与滑槽（`AutoApprovePanel` / `VideoSettingsSelector` / `AudioVoiceSettingsSelector` / `SkillDiscoverPanel` / `StoriesPage`）已迁到原语；同日 P3 · B1 将最后 9 处画布工具滑槽（笔刷 / 播放进度 / 裁剪微调 / 网格与连线设置）也迁到 `AppSlider` ⇒ **全站滑槽唯一实现 = `AppSlider`（S4 白名单清零）**。
+2027-01-01 拇指对比度修复：原 `surface-base` 填充与所在卡片完全同色（双主题均 1.00:1）⇒ ○ 融进背景，像刻度而非可拖动手柄；改为白实心 + 双主题成对描边（暗 `rgba(255,255,255,.28)`，亮 `rgba(23,25,35,.45)`）后，暗色拇指对卡 17.3:1、亮色描边合成 2.88:1 + `shadow-sm`，与 `AppSwitch` 恒白旋钮同族。因 S4 白名单已清零且零消费方覆写拇指样式，**改 `AppSlider` 一处即全站所有滑槽同步生效**。
 其余页面按批次迁移（P3 单独立项）；**新代码一律消费原语与形状令牌**，禁止手写 `role="switch"` / `type="range"` / 新增圆角字面量（S3–S5 棘轮只减不增）。
 ⚠️ 本节形状值取代 §3.1 按钮表与 §3.3 卡片中的旧值**仅限上述适用面**；全站级替换尚未进行。
 
