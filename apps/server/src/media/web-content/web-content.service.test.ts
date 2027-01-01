@@ -160,6 +160,48 @@ describe('WebContentService', () => {
     expect((persist as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0].kind).toBe('image')
   })
 
+  it('⭐ B 站 <=720p 实际下载：快照宽高取 ffprobe 实测而非 pagelist 标称分辨率', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes('/x/player/pagelist')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: [{ cid: 111, page: 1, part: '高清原片', duration: 185, dimension: { width: 1920, height: 1080 } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/x/player/playurl')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: { quality: 64, accept_quality: [64, 16], durl: [{ url: 'https://cdn.example/v.mp4' }] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(new Uint8Array([0, 0, 0, 8, 102, 116, 121, 112]), {
+        status: 200,
+        headers: { 'content-type': 'video/mp4' },
+      })
+    }) as unknown as typeof fetch
+    const { svc } = makeService({
+      fetchImpl,
+      probeMedia: async () => ({ durationSec: 184.5, width: 1280, height: 720, codec: 'h264' }),
+    })
+    const res = await svc.fetchWebContent({
+      userId: 'u1',
+      url: 'https://www.bilibili.com/video/BV1rv2rzpEYd',
+      quality: '<=720p',
+    })
+    expect(res.probe).toBe(false)
+    if (res.probe !== false) throw new Error('unexpected')
+    expect(res.width).toBe(1280)
+    expect(res.height).toBe(720)
+    expect(res.durationSec).toBe(184.5)
+  })
+
   it('buildFetchedTextCanvasSummary：摘要含来源/字数/全文 URL，不内嵌正文', () => {
     const summary = buildFetchedTextCanvasSummary({
       probe: false,

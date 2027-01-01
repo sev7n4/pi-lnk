@@ -195,8 +195,9 @@ export class BilibiliAdapter implements WebContentAdapter {
             sizeBytes: dl.sizeBytes,
           },
           ...(durationSec !== undefined ? { durationSec } : {}),
-          ...(typeof page.dimension?.width === 'number' ? { width: page.dimension.width } : {}),
-          ...(typeof page.dimension?.height === 'number' ? { height: page.dimension.height } : {}),
+          // ⛔ 不带 `page.dimension`（那是原视频的标称分辨率，不是实际下载文件的分辨率）：
+          //    实际文件宽高统一由 ffprobe 实测（persistMedia 合并），避免「<=720p 实下 1280×720
+          //    却回执 1920×1080」的错报（2027-01-01 生产实测发现）。
         }
       } catch (err) {
         lastErr = err

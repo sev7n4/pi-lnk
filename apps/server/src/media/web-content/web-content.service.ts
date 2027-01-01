@@ -35,7 +35,7 @@ import {
   resolveShortLink,
   sniffContentType,
 } from './web-content-io'
-import { probeMediaFile, type MediaProbeResult } from './probe-media'
+import { mergeProbedMedia, probeMediaFile, type MediaProbeResult } from './probe-media'
 import { BilibiliAdapter } from './adapters/bilibili.adapter'
 import { DouyinAdapter } from './adapters/douyin.adapter'
 import { FanqieAdapter } from './adapters/fanqie.adapter'
@@ -289,9 +289,8 @@ export class WebContentService {
   ): Promise<FetchedContentSuccess> {
     const kind = outcome.kind as Exclude<WebContentKind, 'text'>
     const probed = await this.probeMedia(outcome.file.path)
-    const durationSec = outcome.durationSec ?? probed.durationSec
-    const width = outcome.width ?? probed.width
-    const height = outcome.height ?? probed.height
+    // 实测（ffprobe）优先于适配器自报：避免把原视频标称分辨率当产物事实。
+    const { durationSec, width, height } = mergeProbedMedia(outcome, probed)
     if (durationSec !== undefined && durationSec > WEB_CONTENT_LIMITS.mediaMaxDurationSec) {
       throw new WebContentError(
         'too_large',
