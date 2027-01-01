@@ -197,6 +197,21 @@ describe('AgentCanvasToolsService.fetchWebContent / webTrending', () => {
     const res = await svc.webTrending({ userId: 'u1', query: '短剧', window: 'today', limit: 5 })
     expect(trending).toHaveBeenCalledWith({ query: '短剧', window: 'today', limit: 5 })
     expect(res.sourcesUsed).toEqual(['bilibili.popular'])
+    // 方案 B：runtime 检索结果 / 失败文案逐字透传，不在此处调 Tavily
+    const searchResults = [{ title: 'A', url: 'https://site.example/a' }]
+    await svc.webTrending({
+      userId: 'u1',
+      query: 'AI 视频',
+      window: 'today',
+      searchResults,
+      searchError: 'tavily: http 432',
+    })
+    expect(trending).toHaveBeenLastCalledWith({
+      query: 'AI 视频',
+      window: 'today',
+      searchResults,
+      searchError: 'tavily: http 432',
+    })
     const missing = await svcNoWebContent.webTrending({ userId: 'u1' })
     expect(missing).toMatchObject({ errorCode: 'not_configured', items: [] })
   })

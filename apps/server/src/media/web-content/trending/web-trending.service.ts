@@ -14,11 +14,26 @@ import { WebContentError } from '../web-content.types'
 
 export type WebTrendingPlatform = 'all' | 'bilibili' | 'douyin' | 'fanqie' | 'weibo'
 
+export interface TavilySearchResult {
+  title?: string
+  url?: string
+  content?: string
+  published_date?: string
+}
+
 export interface WebTrendingInput {
   query?: string
   window?: TrendingWindow
   platform?: WebTrendingPlatform
   limit?: number
+  /**
+   * 方案 B：runtime 持有 Tavily 凭据并负责外部检索，把结果随请求带入；
+   * 提供该字段时 api 侧只做确定性聚合排序，不读 api 的 TAVILY_API_KEY。
+   * 缺省（本地开发/单测）保留自检索路径。
+   */
+  searchResults?: TavilySearchResult[]
+  /** runtime 检索失败文案（进 degraded，照实说明，不编造榜单）。 */
+  searchError?: string
 }
 
 export interface WebTrendingResult {
@@ -125,7 +140,10 @@ export class WebTrendingService {
 
     if (platform === 'all' || platform === 'bilibili') {
       if (query) {
-        const tavily = await this.searchTavily(query, window, limit)
+        const tavily =
+          input.searchResults !== undefined || input.searchError !== undefined
+            ? { results: sanitizeTavilyResults(input.searchResults ?? []), error: input.searchError }
+            : await this.searchTavily(query, window, limit)
         if (tavily.error) degraded.push(tavily.error)
         else if (tavily.results.length > 0) {
           sourcesUsed.push('tavily.search')
@@ -228,6 +246,17 @@ export class WebTrendingService {
   }
 }
 
+
+/** 清洗 runtime 传入的检索结果：只保留展示所需四个字符串字段与长度上限，不放大内部 HTTP 载荷。 */
+function sanitizeTavilyResults(results: readonly TavilySearchResult[]): TavilyResult[] {
+  if (!Array.isArray(results)) return []
+  return results.slice(0, 20).filter((r): r is TavilySearchResult => !!r && typeof r === 'object').map((r) => ({
+    ...(typeof r.title === 'string' ? { title: r.title.slice(0, 300) } : {}),
+    ...(typeof r.url === 'string' ? { url: r.url.slice(0, 2048) } : {}),
+    ...(typeof r.content === 'string' ? { content: r.content.slice(0, 1000) } : {}),
+    ...(typeof r.published_date === 'string' ? { published_date: r.published_date.slice(0, 64) } : {}),
+  }))
+}
 
 function tavilyToCandidates(r: TavilyResult): TrendingCandidate[] {
   if (!r || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) return []
