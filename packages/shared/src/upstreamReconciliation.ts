@@ -143,3 +143,36 @@ export function diffCatalogAgainstUpstream(
   missing.sort()
   return { ghosts, missing, matched }
 }
+
+/** 默认模型门禁的最小输入（DEFAULT_MODEL_KEYS + 目录条目天然满足）。 */
+export interface DefaultModelListing {
+  readonly modality: string
+  readonly modelKey: string
+  readonly gatewayModelId?: string | null
+}
+
+/**
+ * 默认模型上架门禁：找出「默认指向、但上游 /v1/models 不在售」的条目。
+ *
+ * 与 diffCatalogAgainstUpstream 同款纪律：
+ * - 比较 gatewayModelId（wire id，大小写不敏感），缺则回落 modelKey；
+ * - `upstreamModelIds === null`（上游不可达）⇒ 返回空数组，绝不把不可达当幽灵；
+ * - 返回已排序的 `modality:modelKey`，供 ops 探针退出码与告警消费。
+ *
+ * 背景（2027-01-01）：agnes-2.5-flash 退役后仍留在 DEFAULT_MODEL_KEYS.text，
+ * 即使目录 diff 通过，只要默认指向幽灵，用户不选模型也必挂。
+ */
+export function findDefaultModelGhosts(
+  defaults: readonly DefaultModelListing[],
+  upstreamModelIds: readonly string[] | null,
+): string[] {
+  if (upstreamModelIds === null) return []
+  const upstreamSet = new Set(upstreamModelIds.map(normalizeId).filter((id) => id !== ''))
+  const ghosts: string[] = []
+  for (const entry of defaults) {
+    const wireId = normalizeId(entry.gatewayModelId ?? entry.modelKey)
+    if (wireId === '' || upstreamSet.has(wireId)) continue
+    ghosts.push(`${entry.modality}:${entry.modelKey}`)
+  }
+  return ghosts.sort()
+}

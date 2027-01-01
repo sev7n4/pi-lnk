@@ -21,8 +21,10 @@ import { assertXConfirm } from './model-catalog.controller'
 import {
   listDefaultAlternatives,
   routeImpact,
+  runOnboardLiveness,
   runOnboardSmoke,
   summarizeRecentTraffic,
+  type LivenessResult,
   type SmokeResult,
 } from './model-ops-shared'
 
@@ -31,6 +33,7 @@ import {
  * plan: docs/superpowers/plans/2026-10-11-model-ops-backend.md §3）——**纯编排，无新存储**：
  *
  * - `POST /api/admin/model-ops/onboard`：凭据存在性 → 路由可达 →（可选）真实冒烟 →
+ *   `/models` 在售清单上架门禁（不可达/盲区披露跳过，确不在清单 409）→
  *   目录事务（复用 catalog create 语义含软删复活）+ 审计 + 版本 bump；任一步硬失败即中止，
  *   响应 `{steps}` 全量披露。
  * - `POST /api/admin/model-ops/offboard`：dryRun 缺省 **true**（默认判定 DB isDefault /
@@ -49,6 +52,7 @@ type OnboardSteps = {
   credential: { status: 'ok' | 'failed'; detail: string }
   route: { status: 'ok' | 'failed'; detail: string }
   smoke: SmokeResult
+  liveness: LivenessResult
   catalog: { status: 'ok' | 'failed' | 'skipped'; detail: string; version?: number }
 }
 
@@ -90,6 +94,7 @@ export class ModelOpsAdminController {
       credential: { status: 'ok', detail: '' },
       route: { status: 'ok', detail: '' },
       smoke: { status: 'skipped', detail: 'smokeTest 未启用' },
+      liveness: { status: 'skipped', detail: '前置步骤未通过' },
       catalog: { status: 'skipped', detail: '前置步骤未通过' },
     }
 
@@ -126,6 +131,12 @@ export class ModelOpsAdminController {
     // step3 冒烟（smokeTest 显式传才发真实请求；skipped/failed 均披露不阻断硬失败项）
     if (smokeTest) {
       steps.smoke = await runOnboardSmoke(upstream, modality, gatewayModelId, process.env)
+    }
+
+    // step3.5 上架门禁：只读 GET /models 校验在售清单（不可达/盲区 skipped，确不在清单则 409）
+    steps.liveness = await runOnboardLiveness(upstream, gatewayModelId, process.env)
+    if (steps.liveness.status === 'failed') {
+      throw new ConflictException({ message: 'onboard 前置校验失败', steps })
     }
 
     // step4 目录事务（复用 catalog create 语义：软删同 key 视为恢复上架）

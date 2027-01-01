@@ -1,8 +1,8 @@
 import { buildHealthSql, rowsToHealth, type RawHealthRow } from '@lnkpi/shared/modelHealth'
+import { UPSTREAM_REGISTRY, upstreamProbeMode, type UpstreamId } from '@lnkpi/shared'
 import { currentUpstreamRoutes } from '../provider/upstream-route-store'
 import { PLATFORM_CHANNEL_ID } from '../provider/provider.service'
 import type { PrismaClient } from '@prisma/client'
-import type { UpstreamId } from '@lnkpi/shared'
 
 /**
  * model-ops 编排的共享判据材料（Task 2）：offboard 的 dryRun 披露与 onboard 的
@@ -195,4 +195,76 @@ const KEY_ENV: Record<UpstreamId, string | undefined> = {
   zhipu: 'ZHIPU_API_KEY',
   voicestudio: 'OMNIVOICE_API_KEY',
   ark: 'ARK_API_KEY',
+}
+
+/** onboard 上架门禁结果（与 runOnboardSmoke 同款披露形状）。 */
+export interface LivenessResult {
+  status: 'ok' | 'failed' | 'skipped'
+  httpStatus?: number | null
+  detail: string
+}
+
+/**
+ * 上架门禁（2027-01-01）：onboard 前对 probeMode='models' 的上游只读 GET /models，
+ * 校验 gatewayModelId 确在售（挡 agnes-3.1-flash 灰度未开 / agnes-2.5-flash 退役等幽灵）。
+ *
+ * 纪律与定时探活对账一致（upstream-probe.service.ts / ops/probe-upstream-models.mjs）：
+ * - probeMode='none'（zhipu / voicestudio）显式 skipped，不造盲区误判；
+ * - 上游不可达 / 402 / 403 / 404 / 非 JSON ⇒ skipped（不可达 ≠ 幽灵），绝不阻断上架；
+ * - 只有 200 且清单确实不含该 id 才 failed ⇒ 控制器 409 阻断。
+ */
+export async function runOnboardLiveness(
+  upstream: UpstreamId,
+  gatewayModelId: string,
+  env: Record<string, string | undefined>,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<LivenessResult> {
+  if (upstreamProbeMode(upstream) === 'none') {
+    return { status: 'skipped', detail: `probeMode=none：${upstream} 无 /models 在售清单，跳过上架门禁` }
+  }
+  const registry = UPSTREAM_REGISTRY[upstream]
+  const baseUrl = env[BASE_URL_ENV[upstream] ?? '']?.trim() || registry.baseUrl || ''
+  const keyNames = [registry.apiKeyEnvName, registry.fallbackApiKeyEnvName].filter((x): x is string => !!x)
+  const apiKey = keyNames.map((name) => env[name]?.trim()).find(Boolean) || ''
+  if (!baseUrl || !apiKey) {
+    return { status: 'skipped', detail: `上架门禁跳过：缺 ${!baseUrl ? (BASE_URL_ENV[upstream] ?? 'baseUrl') : keyNames.join(' / ')}` }
+  }
+  const url = `${baseUrl.replace(/\/+$/, '')}/models`
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!res.ok) {
+      return { status: 'skipped', httpStatus: res.status, detail: `上游 /models HTTP ${res.status}：不可达不判幽灵` }
+    }
+    let body: unknown
+    try {
+      body = await res.json()
+    } catch {
+      return { status: 'skipped', httpStatus: res.status, detail: '上游 /models 响应不是合法 JSON，保守跳过' }
+    }
+    const data = (body as { data?: unknown })?.data
+    if (!Array.isArray(data)) {
+      return { status: 'skipped', httpStatus: res.status, detail: '上游 /models 响应缺少 data 数组，保守跳过' }
+    }
+    const ids = data.map((m) =>
+      typeof (m as { id?: unknown })?.id === 'string' ? (m as { id: string }).id.trim().toLowerCase() : '',
+    )
+    const wireId = gatewayModelId.trim().toLowerCase()
+    if (!ids.includes(wireId)) {
+      return {
+        status: 'failed',
+        httpStatus: res.status,
+        detail: `gatewayModelId=${gatewayModelId} 不在 ${upstream} /v1/models 在售清单（${ids.length} 个），禁止上架`,
+      }
+    }
+    return { status: 'ok', httpStatus: res.status, detail: `/v1/models 命中 ${gatewayModelId}（共 ${ids.length} 个）` }
+  } catch (err) {
+    return {
+      status: 'skipped',
+      detail: `上游 /models 请求异常：${err instanceof Error ? err.message : String(err)}（不可达不判幽灵）`,
+    }
+  }
 }

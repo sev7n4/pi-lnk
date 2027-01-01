@@ -50,7 +50,7 @@ function newProviderService(prisma: PrismaClient): ProviderService {
   )
 }
 
-// 2026-10-10：agnes-2.5-flash 已入种子（文本默认接位），admin 新增 fixture 换真实不存在的 key。
+// 2026-10-10：agnes-3.0-flash 已入种子（文本默认接位），admin 新增 fixture 换真实不存在的 key。
 const NEW_MODEL = {
   modelKey: 'admin-added-model',
   displayName: 'Admin Added Model',
@@ -143,10 +143,10 @@ describe('ModelCatalogAdminController CRUD + 审计 + 版本（S2-1b A2/A5）', 
 
     await expect(controller.create(NEW_MODEL)).rejects.toMatchObject({ status: 409 })
     // 默认模型防呆（model-ops Task 1 升级：判定从常量切 DB isDefault，400 → 409+alternatives）：
-    // text 默认 = agnes-2.5-flash（migration 回填，随 shared DEFAULT_MODEL_KEYS 同步）；
+    // text 默认 = agnes-3.0-flash（migration 回填，随 shared DEFAULT_MODEL_KEYS 同步）；
     // 本文件 harness 走 db push（不跑 migration 回填），此处显式置位模拟回填后状态
     const defaultRow = await prisma.modelCatalogEntry.findUnique({
-      where: { modelKey: 'agnes-2.5-flash' },
+      where: { modelKey: 'agnes-3.0-flash' },
     })
     await prisma.modelCatalogEntry.update({ where: { id: defaultRow!.id }, data: { isDefault: true } })
     const conflict = await controller.remove(defaultRow!.id).catch((e) => e)

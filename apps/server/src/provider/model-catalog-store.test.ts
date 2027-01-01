@@ -191,7 +191,7 @@ describe('seedModelCatalogEntries（insert-if-absent，只插不改）', () => {
     await seedModelCatalogEntries(prisma)
     const created = state.created as Array<{ modelKey: string; isDefault: boolean }>
     const defaults = created.filter((d) => d.isDefault === true).map((d) => d.modelKey).sort()
-    expect(defaults).toEqual(['agnes-2.5-flash', 'agnes-image-2.1-flash', 'agnes-video-2.5-flash', 'minimax-speech-2.8-hd'].sort())
+    expect(defaults).toEqual(['agnes-3.0-flash', 'agnes-image-2.1-flash', 'agnes-video-2.5-flash', 'minimax-speech-2.8-hd'].sort())
     // 其余条目 isDefault=false（显式写，非缺省）
     const nonDefaults = created.filter((d) => d.isDefault === false)
     expect(nonDefaults.length).toBe(created.length - defaults.length)

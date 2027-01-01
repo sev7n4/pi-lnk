@@ -34,7 +34,11 @@ export const PROVIDER_ERROR_PATTERNS: Readonly<Record<ProviderErrorKind, RegExp>
   context_overflow: /context length|maximum context|token.*exceed/i,
   timeout: /timeout|超时|etimedout/i,
   network: /econnrefused|econnreset|enotfound|fetch failed|und_err_connect_timeout|eai_again|network/i,
-  model_unavailable: /model_not_found\b|no available channel|模型.*停用/i,
+  // 2027-01-01 生产取证：Agnes 官方 2026-11-30 下线 agnes-2.5-flash 后返回
+  // `500 {"code":"get_channel_failed","message":"Model agnes-2.5-flash is temporarily
+  // unavailable...","type":"AgnesAI_error"}`（request id 20270101111407873986368WC5Oq7EV）。
+  // 语义与 model_not_found / No available channel 同属「上游无可用渠道」，复用本类。
+  model_unavailable: /model_not_found\b|no available channel|get_channel_failed\b|模型.*停用/i,
   validation: /invalid|validation|参数|校验|expected/i,
 }
 
