@@ -147,6 +147,8 @@
 | [`discussion/2026-12-31-script-writing-skill-benchmark-review-discussion.md`](./discussion/2026-12-31-script-writing-skill-benchmark-review-discussion.md) | **竞品原创剧本写作 Skill 拆解与本项目剧本 Agent 审视**——竞品「工序」逐条裁决「照抄 / 适配 / 拒绝」；本项目产品面 P-1…P-6、架构面 A-1…A-7（含 S4 冻结只锚单节点、写手隔离无等价物）、skill 面缺陷清单（均带代码证据）；行业与学术调研；§9 用户 7 点裁决回执（专家包形态、逐集 just-in-time、C2 + S4 per-episode、A-3 排期修、账本方案、长度档归属、商业模式不进参数卡）；§10 自审（12 处冲突/缺口/错误） | 活资产 —— 决策来源（零代码改动） |
 | [`superpowers/specs/2027-01-01-per-episode-script-pipeline-design.md`](./superpowers/specs/2027-01-01-per-episode-script-pipeline-design.md) | **短剧逐集剧本流水线规格（待评审）**——S3_k/S4_k 逐集 + C2 软检查点 + 冻结清单摘要 v2（A-3 修复）+ 叙事账本独立节点；含 §4 自审 12 项（S4 硬门时机错位、集数核验只比数量、批准事实读法脆弱、账本无写通道、skill 门禁锁死等，逐条带证据）、D1–D11 决策、2 张结构图、AC-1–AC-10 与 3 处待确认裁决 | 活资产 —— 实施依据（待确认后执行） |
 | [`superpowers/plans/2027-01-01-per-episode-script-pipeline.md`](./superpowers/plans/2027-01-01-per-episode-script-pipeline.md) | **逐集剧本流水线实施计划**——M1 shared 纯函数与决策修订 → M2 冻结 v2 → M3 服务端逐集事实与完成闸 → M4 skill 0.7.0 与门禁同改 → M5 web 标签与合并部署（需授权）；每里程碑含变异自检与 AC 映射 | 活资产 —— 实施依据（待执行） |
+| [`superpowers/specs/2027-01-01-per-episode-impact-rerun-design.md`](./superpowers/specs/2027-01-01-per-episode-impact-rerun-design.md) | **逐集粒度影响面与重跑规格（P2-a，待评审）**——`chainImpact` 加 episode 作用域（无 episode 逐字段零回归）+ 集内 confirm `running+episode_rerun`（不标 stale、不放大整段）+ hold 防假完成（内容摘要未变 ⇒ noop）+ S5..S7 披露语义；D1–D8 决策、1 张结构图、AC-1–AC-9、§14 一处待确认裁决 | 活资产 —— 实施依据（待评审） |
+| [`superpowers/plans/2027-01-01-per-episode-impact-rerun.md`](./superpowers/plans/2027-01-01-per-episode-impact-rerun.md) | **逐集影响面与重跑实施计划**——M1 shared episode 作用域 → M2 server 校验/preview/confirm/hold（含变异自检）→ M3 web 按集模式 → M4 文档门禁与 PR（合并部署需授权）；含 AC 映射表 | 活资产 —— 实施依据（待执行） |
 
 ## 保留的目录
 
