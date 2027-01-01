@@ -3843,6 +3843,34 @@ describe('AgentCanvasToolsService', () => {
       expect(sessionUpdate).not.toHaveBeenCalled()
     })
 
+    it('P2-b D8：storyboard.episode 合法（1..99 整数）⇒ 落库顶层 episode（合并写保留既有 meta）；非法 ⇒ 400', async () => {
+      await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '分镜表',
+        content: '正文',
+        storyboard: { modelKey: 'agnes-video-v2.0', episode: 2 },
+      })
+      const node = canvas.nodes.find((n) => n.data?.content === '正文')!
+      expect(node.data.storyboard).toMatchObject({ modelKey: 'agnes-video-v2.0', episode: 2 })
+      const writesAfterValid = (sessionUpdate as { mock: { calls: unknown[] } }).mock.calls.length
+      for (const bad of [0, 100, 1.5, '2', null]) {
+        await expect(() =>
+          svc.upsertMediaNode({
+            sessionId: 's1',
+            userId: 'u1',
+            targetType: 'text',
+            prompt: '分镜表',
+            content: `正文-${JSON.stringify(bad)}`,
+            storyboard: { episode: bad as number },
+          }),
+        ).rejects.toThrow(/episode/)
+      }
+      // 非法 episode 零落库（fail-closed 在写画布之前）
+      expect((sessionUpdate as { mock: { calls: unknown[] } }).mock.calls.length).toBe(writesAfterValid)
+    })
+
     it('AC-2b：storyboard 白名单外键（script/table/assetNodeIds）⇒ fail-closed 400', async () => {
       for (const key of ['script', 'table', 'assetNodeIds', 'nodeBindings']) {
         await expect(() =>

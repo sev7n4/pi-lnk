@@ -20,6 +20,7 @@ import {
 	resolveVideoModelCapabilities,
 	stageArtifactNodeIds,
 	serializeStoryboardScriptToTable,
+	storyboardEpisodeOf,
 	storyboardToClips,
 	validateChainPlan,
 	validateDeliveryPlan,
@@ -529,10 +530,22 @@ export class CreationChainService {
 	 * - 画布只读快照 + 复用 shared 既有 `DISCOVERY_S3_SYNOPSIS_PATTERN` / `DISCOVERY_S4_SCRIPT_PATTERN`
 	 *   把 `artifactNodeIds` 映射到该集节点（E-1；不在本层重写生产匹配）⇒ 映射不到 `episode_node_not_found`。
 	 */
-	private async assertEpisodeScope(chainId: string, impact: ChainImpact): Promise<string[]> {
+	private async assertEpisodeScope(
+		chainId: string,
+		impact: ChainImpact,
+	): Promise<{ nodeIds: string[]; stages: ChainStageId[] }> {
 		const scope = impact.episodeScoped!
 		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
-		for (const stageId of impact.affectedStages) {
+		// P2-b 级联语义校正：级联行集 = 闭包 ∩ {行 done 或 holding}（fromStage = 闭包首元素，恒在集内）。
+		// 未 done 的下游**不级联也不 400**——它本来就会正常推进到新内容，无需标记；
+		// 400 `episode_stage_not_done` 只对 fromStage 本身（目标阶段未完成 ⇒ 请求无效）。
+		const fromStage = impact.affectedStages[0]!
+		const isSettled = (stageId: ChainStageId) => {
+			const row = rows.find((x) => x.stageId === stageId)
+			return row?.status === 'done' || (row?.status === 'running' && row?.detail === 'episode_rerun')
+		}
+		const cascadeStages = impact.affectedStages.filter((s) => s === fromStage || isSettled(s))
+		for (const stageId of cascadeStages) {
 			const row = rows.find((x) => x.stageId === stageId)
 			const done = row?.status === 'done'
 			const holding = row?.status === 'running' && row?.detail === 'episode_rerun'
@@ -549,13 +562,23 @@ export class CreationChainService {
 			S4: DISCOVERY_S4_SCRIPT_PATTERN,
 		}
 		const affectedNodeIds: string[] = []
-		for (const stageId of impact.affectedStages) {
+		for (const stageId of cascadeStages) {
 			const row = rows.find((x) => x.stageId === stageId)
-			const pattern = patterns[stageId]!
 			const ids = parseArtifactNodeIds(row?.artifactNodeIds) ?? []
 			let hit = false
 			for (const nodeId of ids) {
 				const node = snapshot.canvas.nodes.find((n) => n.id === nodeId)
+				if (stageId === 'S5') {
+					// P2-b：S5 集号映射源 = `data.storyboard.script.episode`（唯一口径
+					// `storyboardEpisodeOf`，与画布发现 `discoverS5` 共用——禁双真源）。
+					const episode = storyboardEpisodeOf(node?.data as Record<string, unknown> | undefined)
+					if (episode === scope.episode) {
+						affectedNodeIds.push(nodeId)
+						hit = true
+					}
+					continue
+				}
+				const pattern = patterns[stageId]!
 				const title = node ? discoveryNodeTitle(node) : ''
 				const m = title ? title.match(pattern) : null
 				if (m?.[1] === padded) {
@@ -565,13 +588,14 @@ export class CreationChainService {
 			}
 			if (!hit) throw new ChainEpisodeError('episode_node_not_found')
 		}
-		return affectedNodeIds
+		return { nodeIds: affectedNodeIds, stages: cascadeStages }
 	}
 
-	/** 集内 preview：只列该集节点（AC-8 判别式：恰为该集，不含邻集）。 */
+	/** 集内 preview：只列该集节点（AC-8 判别式：恰为该集，不含邻集）。
+	 *  ⭐ `affectedStages` 返回**实际级联行集**（未 done 下游剔除）——前端披露与 confirm 写行集同口径。 */
 	private async previewEpisodeImpact(chainId: string, impact: ChainImpact): Promise<ChainImpact> {
-		const affectedNodeIds = await this.assertEpisodeScope(chainId, impact)
-		return { ...impact, affectedNodeIds }
+		const { nodeIds, stages } = await this.assertEpisodeScope(chainId, impact)
+		return { ...impact, affectedStages: stages, affectedNodeIds: nodeIds }
 	}
 
 	/** shared `chainImpact` 的集内 tripwire（plain Error）⇒ 服务层契约错误 `ChainEpisodeError` ⇒ 控制器 400。 */
@@ -590,7 +614,7 @@ export class CreationChainService {
 	 * 集内 confirm（spec D4/D5）：目标行 `running + detail='episode_rerun'`，**不**标 stale——
 	 * - 锚点（`artifactNodeId(s)` / `artifactHash`）、`autoRerunCount`、`staleFromStage` 全部不动；
 	 * - `confirmed` 复位 false：让 S4 完成闸在「批准事实丢失」时也能重新征询（冻结场景走 verify/AC-5 闭环）；
-	 * - S3 集内 confirm 同时把 S4 置同款（S4k 依赖 S3k，梗概改了剧本必然要重写）；
+	 * - S3 集内 confirm 同时把 S4、S5（P2-b）置同款（闭包派生行集：梗概改了剧本/分镜必然要重写）；
 	 * - 幂等：目标行已是 `running+episode_rerun` ⇒ 跳过写库；
 	 * - 执行者 = agent 按用户改稿意图重写该集 + 下一 tick（D4 hold 防假完成），非 stale/autoRerun 机制。
 	 */
@@ -605,8 +629,15 @@ export class CreationChainService {
 		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
 		await this.runInTransaction(async (tx) => {
 			const rows = await tx.creationChainStage.findMany({ where: { chainId } })
+			// P2-b 级联语义校正：写行集与 assertEpisodeScope 的级联行集同口径——
+			// 闭包 ∩ {行 done 或 holding}（fromStage 恒在）；未 done 下游不触碰（自然推进）。
+			const isSettled = (stageId: string) => {
+				const row = rows.find((x) => x.stageId === stageId)
+				return row?.status === 'done' || (row?.status === 'running' && row?.detail === 'episode_rerun')
+			}
+			const writeStages = scoped.affectedStages.filter((s) => s === fromStage || isSettled(s))
 			let anyRowUpdated = false
-			for (const stageId of scoped.affectedStages) {
+			for (const stageId of writeStages) {
 				const row = rows.find((x) => x.stageId === stageId)
 				if (!row) continue
 				// 幂等（D5）：目标行已是 running+episode_rerun ⇒ 跳过（返回同一影响面、零行写）
@@ -1148,9 +1179,12 @@ export class CreationChainService {
 			}
 			return { kind: 'noop' }
 		}
-		// ③' 集内重跑 hold（spec 2027-01-01-per-episode-impact-rerun-design.md D4）：阶段 detail=episode_rerun
-		//    且当前内容摘要（E-2：与 done 时同一 `computeArtifactHash` 口径）== 上次 `artifactHash`
-		//    ⇒ **noop hold**（防「确认即假完成」；行不变、链 updatedAt 不刷新）。
+		// ③' 集内重跑 hold（spec 2027-01-01-per-episode-impact-rerun-design.md D4；P2-b 校正注记）：
+		//    阶段 detail=episode_rerun 且当前内容摘要 == 上次 `artifactHash` ⇒ **noop hold**（防「确认即假完成」）。
+		//    ⭐ 口径纪律：摘要必须与 done 时 `artifactHash` **同口径**（该阶段全部产物节点的
+		//    单节点 hash / 多节点排序数组 hash）⇒ S5 集内重跑**不做按集过滤**——按集 hash 与
+		//    done 全集 hash 口径不一致 ⇒ 永不相等 ⇒ hold 防线失效（confirm 后未改内容也会被判「已改」）。
+		//    全集口径天然涵盖集内语义：confirm 未改 ⇒ 相等 ⇒ noop；改了任一集 ⇒ 不等 ⇒ 走既有路径。
 		//    内容已变 ⇒ 不在此清 detail（done / holdPartialStage / markRepair 路径都会覆写 detail）⇒ 走既有路径。
 		{
 			const stageFact = facts.stages.find((x) => x.stageId === stageId)
@@ -1164,14 +1198,19 @@ export class CreationChainService {
 				}
 			}
 		}
-		// ④ 集号集合判定（S3 / S4；2027-01-01 规格 D2/D3）：SSOT = `Story.episodeCount`（既有列，零迁移）。
+		// ④ 集号集合判定（S3 / S4 / S5；2027-01-01 规格 D2/D3 + P2-b D4）：SSOT = `Story.episodeCount`。
 		//    唯一口径 `classifyEpisodeSet`（shared）：`invalid` 才判死；`partial` = 逐集进行中（running）。
 		//    `episodeCount <= 1`（N 未知）⇒ 走旧整段语义（连续前缀非空即 complete，不假红）。
+		//    S5（P2-b）：仅当画布存在结构化分镜节点（带 `script.episode`）才启用逐集判定；
+		//    旧纯 markdown 整段形态（零集号节点）⇒ 跳过 ⇒ 走既有整段语义（零交付语义收紧）。
 		let episodeCount = 0
-		if (stageId === 'S3' || stageId === 'S4') {
+		const s5Episodic = stageId === 'S5' ? discovery.found.filter((f) => f.episode != null) : []
+		const classifyStages = stageId === 'S3' || stageId === 'S4' || (stageId === 'S5' && s5Episodic.length > 0)
+		if (classifyStages) {
 			episodeCount = await this.readEpisodeCount(chainId, sessionId)
+			const episodeInputs = stageId === 'S5' ? s5Episodic : discovery.found
 			const verdict = classifyEpisodeSet(
-				discovery.found.map((f) => ({ episode: f.episode })),
+				episodeInputs.map((f) => ({ episode: f.episode })),
 				episodeCount,
 			)
 			if (verdict.kind === 'invalid') {

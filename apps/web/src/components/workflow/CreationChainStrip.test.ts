@@ -324,8 +324,9 @@ describe('CreationChainStrip · 集内回溯（P2-a，spec 2027-01-01-per-episod
     expect(apiPost).toHaveBeenLastCalledWith('/creation-chains/chain-1/impact/confirm', { fromStage: 'S2', evidence: 'impact_reconfirmed' })
   })
 
-  it('S3/S4 行有「按集回溯」入口；集内面板含集号输入 + 下游整段披露；确认文案区分集内/整段', () => {
+  it('S3/S4/S5（P2-b）行有「按集回溯」入口；集内面板含集号输入 + 下游整段披露；确认文案区分集内/整段', () => {
     expect(COMPONENT).toContain('按集回溯')
+    expect(COMPONENT).toContain("stageId === 'S3' || stageId === 'S4' || stageId === 'S5'")
     expect(COMPONENT).toContain('data-impact-episode-from')
     expect(COMPONENT).toContain('data-testid="creation-chain-impact-episode-input"')
     expect(COMPONENT).toContain('data-testid="creation-chain-impact-episode-preview"')
