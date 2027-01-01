@@ -38,8 +38,26 @@ export const SUBAGENT_TOOL_WHITELIST: ReadonlySet<string> = new Set([
 	"web_fetch",
 ]);
 
-export function isSubagentTool(name: string): boolean {
-	return SUBAGENT_TOOL_WHITELIST.has(name);
+/** P2-c（spec 2027-01-01-p2c-writer-subrun-continuity §3.1）：子代理 profile。
+ *  explore（缺省）= C4 一期只读调研合同；writer = 写面白名单 + 独立三件套。
+ *  C4 §2 将「可写工具/专家团」列为二期预留——本常量组即预留位落地，非扩 explore 白名单。 */
+export type SubagentProfile = "explore" | "writer";
+
+/** writer profile 工具白名单（写手子 run 专用；与 explore 白名单互不包含）。
+ *  写面收敛：只允许剧本/账本文本节点的写与定点读 + 确定性自检；
+ *  付费生成 / 嵌套 spawn / ask_user 永不进（缺料走失败回执，不反问）。 */
+export const WRITER_TOOL_WHITELIST: ReadonlySet<string> = new Set([
+	"todo_write",
+	"get_node", // 账本/梗概定点复查
+	"set_node_text", // 改剧本/账本节点文字
+	"upsert_media_node", // 新建剧本/账本 text 节点（targetType=text）
+	"check_continuity", // P2-c 确定性连续性自检（tools/check-continuity.ts 注册）
+]);
+export const WRITER_TURN_BUDGET = 40;
+export const WRITER_TIMEOUT_MS = 10 * 60_000;
+
+export function isSubagentTool(name: string, profile: SubagentProfile = "explore"): boolean {
+	return profile === "writer" ? WRITER_TOOL_WHITELIST.has(name) : SUBAGENT_TOOL_WHITELIST.has(name);
 }
 
 /** 全局并发信号量（跨会话共享；spec §3.4「第 3 个 spawn fail-soft 报错，不排队不挂起」）。 */
@@ -91,6 +109,8 @@ export interface SubagentRunOpts {
 	signal?: AbortSignal;
 	/** 刀A（spec 2026-11-14 §6.2）：block（默认，同步等报告）/ background（立即返回 callId，后台跑，collect 取结果）。 */
 	mode?: "block" | "background";
+	/** P2-c：子代理 profile——explore（缺省，只读）/ writer（写面白名单 + 独立三件套）。 */
+	profile?: SubagentProfile;
 }
 
 /** collect_subagent_result 的返回形状（spec §6.2/§6.5）。 */

@@ -353,3 +353,21 @@ describe("P1 pending-work：per-session 未收口索引", () => {
 		await (b.ok && b.promise);
 	});
 });
+
+describe("P2-c writer profile（spec 2027-01-01-p2c §3.1）", () => {
+	it("幽灵工具：writer 白名单不含付费生成/嵌套/反问", () => {
+		for (const banned of ["generate_video", "generate_image", "spawn_subagent", "ask_user", "propose_generation"]) {
+			assert.ok(!isSubagentTool(banned, "writer"), `${banned} 不应在 writer 白名单`);
+		}
+	});
+	it("writer 白名单五项全过", () => {
+		for (const allowed of ["todo_write", "get_node", "set_node_text", "upsert_media_node", "check_continuity"]) {
+			assert.ok(isSubagentTool(allowed, "writer"), `${allowed} 应在 writer 白名单`);
+		}
+	});
+	it("explore 缺省零回归：单参调用语义不变", () => {
+		assert.ok(isSubagentTool("get_canvas_summary"));
+		assert.ok(!isSubagentTool("set_node_text"));
+		assert.ok(!isSubagentTool("upsert_media_node"));
+	});
+});
