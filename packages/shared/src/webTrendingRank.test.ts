@@ -119,4 +119,17 @@ describe('rankByPopularity', () => {
     )
     expect(out.every((i) => i.rankReason.trim().length > 0)).toBe(true)
   })
+
+  it('resultKind 透传：topic/media 与缺省保持兼容，不改变排序', () => {
+    const out = rankByPopularity(
+      [
+        candidate({ url: 'https://d/topic', resultKind: 'topic', order: 1 }),
+        candidate({ url: 'https://b/media', resultKind: 'media', order: 2 }),
+        candidate({ url: 'https://w/legacy', order: 3 }),
+      ],
+      { window: 'week', nowMs: NOW },
+    )
+    expect(out.map((i) => i.resultKind)).toEqual(['topic', 'media', undefined])
+    expect(out.map((i) => i.url)).toEqual(['https://d/topic', 'https://b/media', 'https://w/legacy'])
+  })
 })

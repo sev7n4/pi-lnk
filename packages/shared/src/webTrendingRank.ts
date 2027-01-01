@@ -20,6 +20,8 @@ export interface TrendingMetric {
   value: number
 }
 
+export type TrendingResultKind = 'media' | 'topic'
+
 export interface TrendingCandidate {
   title: string
   url: string
@@ -30,6 +32,8 @@ export interface TrendingCandidate {
   metrics?: TrendingMetric[]
   /** 平台榜单原序（1 起；无榜单原始顺序则缺省）。 */
   order?: number
+  /** media = 具体媒体 URL；topic = 话题词与搜索入口（非可下载媒体）。 */
+  resultKind?: TrendingResultKind
 }
 
 export interface RankedTrendingItem {
@@ -41,6 +45,7 @@ export interface RankedTrendingItem {
   publishedAtUnknown: boolean
   metrics: TrendingMetric[]
   rankReason: string
+  resultKind?: TrendingResultKind
 }
 
 export interface RankByPopularityOptions {
@@ -184,6 +189,7 @@ export function rankByPopularity(
       publishedAtUnknown: false,
       metrics: k.metrics,
       rankReason: reasonOf({ ...(k.order !== undefined ? { order: k.order } : {}), metrics: k.metrics, publishedAtUnknown: false }),
+      ...(k.item.resultKind ? { resultKind: k.item.resultKind } : {}),
     })),
     ...unknown.map((u) => ({
       rank: 0,
@@ -193,6 +199,7 @@ export function rankByPopularity(
       publishedAtUnknown: true,
       metrics: u.metrics,
       rankReason: reasonOf({ ...(u.order !== undefined ? { order: u.order } : {}), metrics: u.metrics, publishedAtUnknown: true }),
+      ...(u.item.resultKind ? { resultKind: u.item.resultKind } : {}),
     })),
   ]
   const sliced = limit === undefined ? rows : rows.slice(0, limit)

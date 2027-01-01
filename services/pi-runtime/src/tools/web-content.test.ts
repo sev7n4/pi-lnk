@@ -152,6 +152,9 @@ describe("web-content tools: promptGuidelines 文本契约（ask_user 裁决 / �
 		assert.ok(text.includes("不要凭印象列链接"), "缺：不要凭印象列链接");
 		assert.ok(text.includes("publishedAtUnknown"), "缺：publishedAtUnknown 说明");
 		assert.ok(/不得声称.*时间窗/.test(text), "缺：publishedAtUnknown 不得声称符合时间窗");
+		assert.ok(text.includes("resultKind='topic'") && text.includes("不能把该 URL 直接交给 fetch_web_content"), "缺：话题入口不是可下载媒体");
+		assert.ok(text.includes("第 1 页 20 条"), "缺：站内搜索第 1 页 20 条边界");
+		assert.ok(tool.description?.includes("Douyin/Weibo") && tool.description.includes("Bilibili search p1"), "缺：多源热榜与站内搜索描述");
 		assert.equal(tool.tier, "read");
 	});
 });
