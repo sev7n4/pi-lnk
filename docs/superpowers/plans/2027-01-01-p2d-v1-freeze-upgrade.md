@@ -1,6 +1,6 @@
-# P2-d 实施计划（§14 裁决后执行）
+# P2-d 实施计划（2027-01-01 用户裁决：方案 A）
 
-> 状态：待用户裁决（方案 A 自愈升级 / 方案 B 只读保持）；合并与部署需单独授权
+> 状态：M1 已实现（升级写点 + AC-1–4 + 变异自检实测转红）；M2 部署后执行；合并与部署需单独授权
 
 ## M1（方案 A）：升级写点 + 测试
 1. `executeDiscoveredStage` S4 分支事务内：`lockedVersion===1` && `classifyEpisodeSet(complete)` && `episodeCount>1` ⇒ 升级 v2 + manifest（同一事务，先升级后核验或升级与核验一体）。

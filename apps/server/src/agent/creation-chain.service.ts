@@ -43,7 +43,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
 import { DeliveryExecutionService } from './delivery-execution.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
-import { readScriptFreezeApproval, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
+import { computeScriptFreezeManifestHash, readScriptFreezeApproval, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
 
 /** S1 阶段 id（D16：S1 的完成判据 = Story 行就绪 ⇒ 建链即完成 ⇒ 链从 S2 开始推进）。 */
 const S1_STAGE_ID = 'S1' as const
@@ -1212,7 +1212,33 @@ export class CreationChainService {
 				//    ⛔ 绝不调用 `projectOnTextWrite` 强制再投影（已锁必返 false ⇒ 必然误判死）。
 				//    ⇒ 天然幂等，且顺带获得「冻结后被篡改」检测（script_modified_after_freeze）。
 				if (stageId === plan.gates.hardFreeze) {
-					const story = await tx.story.findFirst({ where: { sessionId } })
+					let story = await tx.story.findFirst({ where: { sessionId } })
+					// ⭐ P2-d（2027-01-01 用户裁决：方案 A）：v1 存量 tick 核验时**自愈升级 v2**。
+					//    `lockedVersion===1` 且全集集号 complete 且 `episodeCount>1` ⇒ 同事务升级：
+					//    lockedVersion=2 + contentHash=当前全集 manifest（从**当前画布**计算
+					//    ⇒ 升级后即刻核验通过，不会「升级即判被改」）。
+					//    语义收紧 = A-3 修复覆盖存量（升级后改任一集 ⇒ script_modified_after_freeze）；
+					//    集号不齐（④ 已挡 partial/invalid）与 `episodeCount<=1`（N 未知，无法构造全集口径）
+					//    ⇒ 不升级、保持 v1 旧行为；单向升级（2 不回 1）；v2 链路零变化（条件 `===1` 硬锚，
+					//    变异自检：放开为 `>=1` ⇒ AC-3 v2 零写用例必红）。
+					if (story && story.lockedVersion === 1 && story.contentHash != null && episodeCount > 1) {
+						const manifestEpisodes = contents
+							.map((c, idx) => ({ episode: discovery.found[idx]?.episode, content: c.content }))
+							.filter((e): e is { episode: number; content: string } => typeof e.episode === 'number')
+						const upgradeVerdict = classifyEpisodeSet(
+							manifestEpisodes.map((e) => ({ episode: e.episode })),
+							episodeCount,
+						)
+						if (upgradeVerdict.kind === 'complete') {
+							const manifestHash = computeScriptFreezeManifestHash(manifestEpisodes)
+							await tx.story.update({
+								where: { id: story.id },
+								data: { lockedVersion: 2, contentHash: manifestHash, lockedAt: new Date(nowMs ?? Date.now()) },
+							})
+							// 升级即生效：本事务内核验按 v2 新指纹比对（值同步，避免再读）。
+							story = { ...story, lockedVersion: 2, contentHash: manifestHash }
+						}
+					}
 					// v2 清单摘要核验：发现集号（discovery.found[].episode）+ N 一起传入（规格 D6）。
 					const failure = verifyScriptFreeze(
 						story,

@@ -1,6 +1,6 @@
 # P2-d 设计规格：`lockedVersion=1` 存量 Story 冻结升级策略
 
-> 状态：**待用户裁决**（§14 两案二选一后实现；合并/部署需单独授权）
+> 状态：**已裁决（2027-01-01 用户拍板：方案 A）**——方案 A 已实现（升级写点 + AC-1–4 测试 + 变异自检）；合并/部署需单独授权
 > 决策来源：路线图 P2-d（P1 规格 §12）；生产 O-1 只读统计（2027-01-01）：Story 20 行 = `lockedVersion` v1×10、null×10，**v2 零存量**；`episodeCount` 1×14、3×6
 > 前置：P1（v2 清单摘要 + v1 存量旧行为保留）、P2-a（#1226 按集回溯）
 > 实施计划：`docs/superpowers/plans/2027-01-01-p2d-v1-freeze-upgrade.md`
@@ -10,9 +10,9 @@
 
 v1 冻结语义 = 「任一集正文 hash 命中即通过」（`verifyScriptFreeze` v1 分支）——改 EP02 后 EP01 命中仍算未改（A-3 的洞在 v1 存量上继续存在）。v2 清单摘要已修洞，但**只对新冻结生效**；生产 10 条 v1 存量永远停留在洞口径。
 
-## 2. 两案（§14 待裁决）
+## 2. 两案（2027-01-01 已裁决：方案 A；方案 B 未采纳留档）
 
-### 方案 A：tick 核验时自愈升级（推荐）
+### 方案 A：tick 核验时自愈升级（✅ 已采纳并实现）
 
 S4 完成闸核验路径（`executeDiscoveredStage` 的 S4 分支，收口点早于消耗点）发现 `lockedVersion===1` 且画布集号 `classifyEpisodeSet` 判 `complete`（N = `Story.episodeCount`）⇒ 同事务内升级：`lockedVersion=2`、`contentHash = computeScriptFreezeManifestHash(当前全集)`、`lockedAt` 刷新；下一 tick 起走 v2 核验。
 
@@ -22,7 +22,7 @@ S4 完成闸核验路径（`executeDiscoveredStage` 的 S4 分支，收口点早
 - `episodeCount<=1`（N 未知）⇒ 不升级（无法构造可靠全集口径，保持 v1）。
 - **语义变化**：升级后改任何一集都会判 `script_modified_after_freeze`（这正是 A-3 修复语义）；升级前用户若有 v1 期望（只锚一集），行为会收紧 ⇒ **需要用户点头**。
 
-### 方案 B：v1 只读保持
+### 方案 B：v1 只读保持（⛔ 未采纳）
 
 不做升级；补一份只读统计门（升级前后 O-1 对照）与文档说明，v1 永远旧口径。零语义变化，但 A-3 的洞在 10 条存量上永久存在，且 v2 迁移路径关闭。
 
