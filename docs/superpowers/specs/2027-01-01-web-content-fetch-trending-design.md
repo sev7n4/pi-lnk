@@ -372,6 +372,7 @@ flowchart TD
 - `window='today'`：取平台**当日榜单快照**（如 B 站热门 `popular`、抖音热榜），并用 `pubdate` 当日过滤（平台给就当即可）；`window='week'`：Tavily 检索可带时间范围（Tavily 接口有 `time_range` / `days`，实现时接入，属**接线既有供应方能力**），平台侧按 `publishedAt` ≥ now-7d 过滤。
 - 无 `query` 时只走平台榜单；有 `query` 时两端并用：Tavily 候选 URL → 对可识别平台 URL 调 `fetch_web_content(dry_run=true)` 补 `stats`（B 站 yt-dlp metadata 含 `view_count/like_count/upload_date`）→ 再进 `rankByPopularity`。补齐字段的次数受 `limit` 限制（最多补 2×limit 个候选，防放大请求）。
 - 平台可用性（M0 实测，见 §2.1）：B 站 ✅（带 UA/Referer；`ranking/v2` 返回 `-352` 风控 ⇒ 只用 `popular`）；抖音 ❌ 需登录（`needs_login`）；微博 ❌（403）；番茄榜 ⏳ 未过实测 ⇒ 无 query 时只走 B 站 `popular`，其余来源写入 `degraded` 明示，不冒充有数据。
+- **Tavily 凭据单一真相（上线取证后收敛，v1.3）**：`TAVILY_API_KEY` 只存在于 pi-runtime 的 Helm Secret，与 `web_search` 共用 `services/pi-runtime/src/tools/tavily.ts` 的检索函数（`time_range: day|week` 接线供应方原生窗口、432 透传 detail、错误文案脱敏）。`web_trending` 在 runtime 侧完成检索，把清洗后的结果经内部 DTO 的 `searchResults` / 失败文案 `searchError` 传给 api；api 侧只做候选转换与 `rankByPopularity` 排序，**不读 api 容器的 `TAVILY_API_KEY`**，也不在请求体里传密钥。缺省 `searchResults`/`searchError` 的本地开发/单测路径保留 api 自检索能力。
 
 ### 7.3 提示词指引（写进工具描述 `description`/`promptGuidelines`，不新增 prompt 规则文件）
 
@@ -478,3 +479,4 @@ flowchart TD
 | 2027-01-01 | v1 草稿 | 首版：并入用户三点裁决（ask_user 定画布节点 / 文本小说纳入 / 热度优先）+ 工程修正（方案 B part 为两分支共用载体） |
 | 2027-01-01 | v1.1 | 实施期回写：新增 §2.1 M0 实测表并据此裁剪承诺面（B 站公开 API 替代 yt-dlp、抖音 `needs_login`、红果 P2、番茄仅书信息+目录、热度仅 B 站 popular）；§6.1/§7.2/§8/§13 同步；§9/§10.3 补实施实况（虚拟节点工具文件、A5 展示注册、schema 预算瘦身后 15992/16000） |
 | 2027-01-01 | v1.2 | 上线取证发现的回执失真修正：B 站适配器不再回传 `page.dimension`（原视频标称 1920×1080），`persistMedia` 合并元数据改为 **ffprobe 实测优先**（`mergeProbedMedia`），使 `<=720p` 实下 1280×720 的快照如实回执；补服务/适配器/纯函数三层判据与变异自检 |
+| 2027-01-01 | v1.3 | 两套配置面漂移收敛（方案 B）：抽出 runtime 共用 `searchTavily` 供 `web_search`/`web_trending` 使用；`web_trending` 带 query 时由 runtime 检索并传 `searchResults`/`searchError` 给 api，api 不再依赖自身 `TAVILY_API_KEY`（§7.2）；补 runtime/api 三层判据与双侧变异自检 |

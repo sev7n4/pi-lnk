@@ -106,7 +106,7 @@ import { assertLockApplied, CharacterCardLockService, type CharacterCardLockPatc
 import { resolveAutoApproveTier, type AutoApproveReason } from './generation-approval'
 import { PLATFORM_CHANNEL_ID, ProviderService } from '../provider/provider.service'
 import { buildFetchedTextCanvasSummary, WebContentService } from '../media/web-content/web-content.service'
-import { WebTrendingService, type WebTrendingPlatform, type WebTrendingResult } from '../media/web-content/trending/web-trending.service'
+import { WebTrendingService, type TavilySearchResult, type WebTrendingPlatform, type WebTrendingResult } from '../media/web-content/trending/web-trending.service'
 import {
   errorPayload,
   isErrorPayload,
@@ -5036,6 +5036,8 @@ export class AgentCanvasToolsService {
     window?: 'today' | 'week'
     platform?: WebTrendingPlatform
     limit?: number
+    searchResults?: TavilySearchResult[]
+    searchError?: string
   }): Promise<WebTrendingResult> {
     if (!this.webTrendingService) {
       return {
@@ -5052,6 +5054,8 @@ export class AgentCanvasToolsService {
       ...(input.window !== undefined ? { window: input.window } : {}),
       ...(input.platform !== undefined ? { platform: input.platform } : {}),
       ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.searchResults !== undefined ? { searchResults: input.searchResults } : {}),
+      ...(input.searchError !== undefined ? { searchError: input.searchError } : {}),
     })
   }
 

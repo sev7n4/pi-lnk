@@ -683,7 +683,7 @@ onUnmounted(() => {
   top: calc(100% + 6px);
   z-index: 50;
   transform: translateX(-50%);
-  border-radius: 10px;
+  border-radius: var(--lnk-radius-bubble);
   padding: 6px;
   box-shadow: var(--lnk-shadow-md);
 }

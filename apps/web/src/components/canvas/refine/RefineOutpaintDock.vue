@@ -165,7 +165,7 @@ function selectModel(key: string) {
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--neo-border);
-  border-radius: 14px;
+  border-radius: var(--lnk-radius-bubble);
   background: var(--neo-surface, #17181d);
   box-shadow: var(--lnk-shadow-lg);
   pointer-events: auto;
@@ -186,7 +186,7 @@ function selectModel(key: string) {
 .outpaint-dock__model { position: relative; }
 .outpaint-dock__model-menu {
   position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 50; min-width: 160px;
-  padding: 4px; border: 1px solid var(--neo-border); border-radius: 10px;
+  padding: 4px; border: 1px solid var(--neo-border); border-radius: var(--lnk-radius-bubble);
   background: var(--neo-surface, #111); box-shadow: var(--lnk-shadow-md);
 }
 .outpaint-dock__model-item {

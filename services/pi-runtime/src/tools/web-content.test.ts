@@ -1,5 +1,5 @@
 /** fetch_web_content / web_trending 工具契约测试（规格 2027-01-01 §3 / §10.1）。 */
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildWebContentTools } from "./web-content.js";
 import type { LnkpiToolContext } from "./types.js";
@@ -70,12 +70,15 @@ describe("web-content tools: body 形态", () => {
 		});
 	});
 
-	it("web_trending：走 /agent/internal/web-trending，query/window/platform/limit 条件发", async () => {
+	it("web_trending：无 query 走 /agent/internal/web-trending，window/platform/limit 条件发且不调 Tavily", async () => {
 		const { client, calls } = makeClient({ window: "today", items: [], sourcesUsed: [], degraded: [] });
-		const tools = buildWebContentTools(client);
-		await run(findTool(tools, "web_trending"), { query: "短剧", window: "today", platform: "bilibili", limit: 5 });
+		const fetchImpl = (async () => {
+			throw new Error("Tavily must not be called without query");
+		}) as typeof fetch;
+		const tools = buildWebContentTools(client, { fetchImpl });
+		await run(findTool(tools, "web_trending"), { window: "today", platform: "bilibili", limit: 5 });
 		assert.equal(calls[0]!.path, "/agent/internal/web-trending");
-		assert.deepEqual(calls[0]!.body, { userId: "u1", query: "短剧", window: "today", platform: "bilibili", limit: 5 });
+		assert.deepEqual(calls[0]!.body, { userId: "u1", window: "today", platform: "bilibili", limit: 5 });
 		await run(findTool(tools, "web_trending"), {});
 		assert.deepEqual(calls[1]!.body, { userId: "u1" });
 	});
@@ -150,6 +153,77 @@ describe("web-content tools: promptGuidelines 文本契约（ask_user 裁决 / �
 		assert.ok(text.includes("publishedAtUnknown"), "缺：publishedAtUnknown 说明");
 		assert.ok(/不得声称.*时间窗/.test(text), "缺：publishedAtUnknown 不得声称符合时间窗");
 		assert.equal(tool.tier, "read");
+	});
+});
+
+describe("web-content tools: web_trending 查询走 runtime Tavily（方案 B 单一凭据面）", () => {
+	const prevKey = process.env.TAVILY_API_KEY;
+
+	function mockTavily(body: unknown) {
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			calls.push({ url: String(input), init });
+			return {
+				ok: true,
+				status: 200,
+				text: async () => JSON.stringify(body),
+				json: async () => body,
+			} as unknown as Response;
+		}) as typeof fetch;
+		return { fetchImpl, calls };
+	}
+
+	afterEach(() => {
+		if (prevKey === undefined) delete process.env.TAVILY_API_KEY;
+		else process.env.TAVILY_API_KEY = prevKey;
+	});
+
+	it("有 query ⇒ runtime 调 Tavily（time_range=day）并把 results 放入 searchResults；body 不含 api_key", async () => {
+		process.env.TAVILY_API_KEY = "runtime-secret";
+		const results = [
+			{ title: "热点 A", url: "https://site.example/a", published_date: "2027-01-01T10:00:00Z" },
+		];
+		const { fetchImpl, calls } = mockTavily({ results });
+		const { client, calls: apiCalls } = makeClient({ window: "today", items: [], sourcesUsed: ["tavily.search"], degraded: [] });
+		const tools = buildWebContentTools(client, { fetchImpl });
+		await run(findTool(tools, "web_trending"), { query: "AI 视频", window: "today", limit: 5 });
+
+		assert.equal(calls.length, 1, "runtime 应直接调 Tavily");
+		const tavilyBody = JSON.parse(String(calls[0]!.init!.body)) as Record<string, unknown>;
+		assert.equal(tavilyBody.api_key, "runtime-secret");
+		assert.equal(tavilyBody.time_range, "day");
+		assert.equal(tavilyBody.max_results, 10);
+
+		assert.equal(apiCalls[0]!.path, "/agent/internal/web-trending");
+		assert.equal(apiCalls[0]!.body.searchResults, results);
+		assert.equal(apiCalls[0]!.body.searchError, undefined);
+		assert.ok(!JSON.stringify(apiCalls[0]!.body).includes("runtime-secret"), "api body 绝不含凭据");
+	});
+
+	it("week 窗口 ⇒ time_range=week；Tavily 失败 ⇒ 带 searchError 且仍调 api（不抛裸异常）", async () => {
+		process.env.TAVILY_API_KEY = "runtime-secret";
+		const fetchImpl = (async () => ({
+			ok: false,
+			status: 432,
+			text: async () => '{"detail":{"error":"usage limit"}}',
+		})) as unknown as typeof fetch;
+		const { client, calls } = makeClient({ window: "week", items: [], sourcesUsed: [], degraded: ["tavily: ..."] });
+		const tools = buildWebContentTools(client, { fetchImpl });
+		await run(findTool(tools, "web_trending"), { query: "短剧", window: "week" });
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.body.searchResults, undefined);
+		assert.ok(String(calls[0]!.body.searchError).includes("tavily: tavily http 432"));
+		assert.ok(String(calls[0]!.body.searchError).includes("usage limit"));
+		assert.ok(!JSON.stringify(calls[0]!.body).includes("runtime-secret"));
+	});
+
+	it("runtime 无凭据 ⇒ searchError 明确，api 侧照实 degraded 而非静默空榜", async () => {
+		delete process.env.TAVILY_API_KEY;
+		const { client, calls } = makeClient({ window: "week", items: [], sourcesUsed: [], degraded: [] });
+		const tools = buildWebContentTools(client);
+		await run(findTool(tools, "web_trending"), { query: "AI 视频" });
+		assert.equal(calls[0]!.body.searchError, "tavily: TAVILY_API_KEY missing");
+		assert.equal(calls[0]!.body.searchResults, undefined);
 	});
 });
 

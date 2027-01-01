@@ -10,11 +10,11 @@ import { JSDOM } from "jsdom";
 import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 import type { LnkpiTool } from "./types.js";
+import { searchTavily } from "./tavily.js";
 
 /** 单字符上限：web_fetch 单次返回窗口（MCP fetch 模式，超出用 start_index 续读）。 */
 export const FETCH_MAX_CHARS = 20_000;
 
-const SEARCH_TIMEOUT_MS = 15_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const FETCH_MAX_BYTES = 2_000_000;
 const EXCERPT_MAX_CHARS = 1_000;
@@ -23,12 +23,6 @@ const CACHE_TTL_MS = 15 * 60 * 1000;
 
 function textResult(data: unknown): { content: [{ type: "text"; text: string }]; details: undefined } {
 	return { content: [{ type: "text", text: JSON.stringify({ ok: true, data }) }], details: undefined };
-}
-
-interface TavilyResult {
-	title?: string;
-	url?: string;
-	content?: string;
 }
 
 function isPrivateIPv4(ip: string): boolean {
@@ -157,39 +151,11 @@ export function buildWebTools(deps: { fetchImpl?: typeof fetch; now?: () => numb
 				}
 				if (!p.query || !p.query.trim()) throw new Error("web_search requires a non-empty query");
 				const maxResults = Math.min(Math.max(Math.floor(p.max_results ?? 5) || 5, 1), 10);
-				let payload: { results?: TavilyResult[] };
-				try {
-					const res = await fetchImpl("https://api.tavily.com/search", {
-						method: "POST",
-						headers: { "content-type": "application/json" },
-						body: JSON.stringify({
-							api_key: apiKey,
-							query: p.query,
-							max_results: maxResults,
-							search_depth: "basic",
-							include_raw_content: false,
-						}),
-						signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-					});
-					if (!res.ok) {
-						// E2E 2026-11-17 生产实证：432（套餐用量超限）时丢弃 body 导致模型只看到
-						// 「tavily http 432」+ invalid_params 标注，盲改参数重试 12 次。透传
-						// 响应体 detail（tavily 错误语义自解释），模型一次即可判定不可重试。
-						let detail = "";
-						try {
-							detail = (await res.text()).trim().slice(0, 300);
-						} catch {
-							// body 读取失败不掩盖原始状态码
-						}
-						throw new Error("tavily http " + res.status + (detail ? " " + detail : ""));
-					}
-					payload = (await res.json()) as { results?: TavilyResult[] };
-				} catch (err) {
-					throw new Error("web_search failed: " + (err instanceof Error ? err.message : String(err)));
-				}
+				const tavily = await searchTavily({ query: p.query, maxResults, fetchImpl, apiKey });
+				if (tavily.error) throw new Error("web_search failed: " + tavily.error);
 				const blocks: string[] = [];
 				let used = 0;
-				for (const r of payload.results ?? []) {
+				for (const r of tavily.results) {
 					const block =
 						(r.title ?? "(untitled)") +
 						"\n" +
