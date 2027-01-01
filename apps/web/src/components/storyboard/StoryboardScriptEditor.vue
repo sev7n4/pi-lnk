@@ -15,8 +15,11 @@
  */
 import { computed, ref } from 'vue'
 import { CHAIN_LENGTH_PROFILES, type StoryboardDialogueLine, type StoryboardSoundKind } from '@lnkpi/shared'
+import { listModels } from '@/constants/studioModels'
 import {
   appendStoryboardUnit,
+  initStoryboardScript,
+  isPristineStoryboardScript,
   useStoryboardScript,
   type CanvasPatchFn,
   type StoryboardMetaLike,
@@ -24,7 +27,8 @@ import {
 
 const props = defineProps<{
   sessionId: string
-  nodeId: string
+  /** 缺省 / 空串 = 新建模式（保存时 add_node，2027-01-01 规格 §2 A） */
+  nodeId?: string
   meta?: StoryboardMetaLike | null
   modelKey?: string
   gatewayModelId?: string
@@ -34,20 +38,52 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  saved: [payload: { content: string; storyboard: StoryboardMetaLike }]
+  saved: [payload: { content: string; storyboard: StoryboardMetaLike; nodeId?: string; created?: boolean }]
   close: []
 }>()
 
+// 2027-01-01 规格 §2 C：目标视频模型可选（选项 = 与 /provider/bootstrap、list_model_options 同一目录真源）。
+const modelKeyRef = ref(props.modelKey ?? props.meta?.modelKey ?? '')
+const gatewayRef = ref<string | undefined>(props.gatewayModelId ?? props.meta?.gatewayModelId)
+
+const modelOptions = computed(() => {
+  const entries = listModels('video').map((m) => ({ modelKey: m.modelKey, displayName: m.displayName }))
+  if (modelKeyRef.value && !entries.some((e) => e.modelKey === modelKeyRef.value)) {
+    entries.unshift({ modelKey: modelKeyRef.value, displayName: modelKeyRef.value })
+  }
+  return entries
+})
+
 const { script, capabilities, validation, canSave, saving, save } = useStoryboardScript({
   sessionId: props.sessionId,
-  nodeId: props.nodeId,
+  nodeId: props.nodeId ?? null,
   meta: props.meta,
-  modelKey: props.modelKey,
-  gatewayModelId: props.gatewayModelId,
+  modelKey: modelKeyRef,
+  gatewayModelId: gatewayRef,
   episode: props.episode,
   recommendedDurationSec: props.recommendedDurationSec,
   patch: props.patch,
 })
+
+/**
+ * 模型切换：更新 modelKey / gatewayModelId（能力与校验随 ref 重算）。
+ * 从「未选模型」切到具体模型时，若表单仍是空壳（无任何编辑），按新模型能力重排默认分镜方案；
+ * ⛔ 只要用户已编辑过任何内容就不重排（不覆盖用户输入）。
+ */
+function onModelChange(raw: string) {
+  const entry = listModels('video').find((m) => m.modelKey === raw)
+  modelKeyRef.value = entry?.modelKey ?? raw
+  gatewayRef.value = entry?.gatewayModelId ?? undefined
+  if (isPristineStoryboardScript(script.value)) {
+    script.value = initStoryboardScript({
+      storyboard: props.meta,
+      episode: props.episode,
+      recommendedDurationSec: props.recommendedDurationSec,
+      modelKey: modelKeyRef.value,
+      gatewayModelId: gatewayRef.value,
+    })
+  }
+}
 
 const recommended = computed(() => CHAIN_LENGTH_PROFILES.drama_short?.episodeDurationSec ?? null)
 const durationHint = computed(() => {
@@ -139,7 +175,12 @@ async function onSave() {
   const result = await save()
   if (result.ok) {
     savedNotice.value = '已保存，资产拆分由资产管理继续'
-    emit('saved', { content: result.content ?? '', storyboard: result.storyboard ?? {} })
+    emit('saved', {
+      content: result.content ?? '',
+      storyboard: result.storyboard ?? {},
+      nodeId: result.nodeId,
+      created: result.created,
+    })
   } else {
     saveError.value = result.message ?? '保存失败'
   }
@@ -174,9 +215,22 @@ async function onSave() {
         <span>音乐风格</span>
         <input v-model="script.musicStyle" type="text" data-testid="music-style" />
       </label>
+      <label class="storyboard-editor__field">
+        <span>目标视频模型</span>
+        <select
+          :value="modelKeyRef"
+          data-testid="target-model"
+          @change="onModelChange(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">选择视频模型…</option>
+          <option v-for="option in modelOptions" :key="option.modelKey" :value="option.modelKey">
+            {{ option.displayName }}
+          </option>
+        </select>
+      </label>
       <p class="storyboard-editor__model" data-testid="model-hint">
         <template v-if="capabilities">
-          目标模型：{{ modelKey ?? meta?.modelKey }} · 单镜最长 {{ capabilities.maxDuration }}s
+          目标模型：{{ modelKeyRef }} · 单镜最长 {{ capabilities.maxDuration }}s
         </template>
         <template v-else>未选目标视频模型（保存已禁用）</template>
       </p>

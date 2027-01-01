@@ -349,14 +349,17 @@ watch(() => props.sessionId, () => {
           :data-locate-node-id="stage.artifactNodeId"
           @click="locate(stage.artifactNodeId)"
         >定位产物</button>
-        <!-- S5 产物（分镜脚本节点）的编辑入口（spec §9.1）：不新增阶段，只挂既有产物节点。 -->
+        <!-- S5 产物（分镜脚本节点）的编辑入口（spec §9.1 / 2027-01-01 规格 §2 A）：
+             常驻渲染（有无 artifactNodeId 均渲染）——表单是 data.storyboard 的唯一写者，
+             若入口反过来依赖「已发现 data.storyboard 产物」就是死锁。无锚点时 emit ''，
+             页面以「新建 S5 节点」模式打开表单（保存时 add_node）。 -->
         <button
-          v-if="stage.stageId === 'S5' && stage.artifactNodeId"
+          v-if="stage.stageId === 'S5'"
           type="button"
           class="creation-chain-strip__link"
           data-testid="edit-storyboard"
-          :data-edit-storyboard-node-id="stage.artifactNodeId"
-          @click="emit('edit-storyboard', stage.artifactNodeId)"
+          :data-edit-storyboard-node-id="stage.artifactNodeId ?? ''"
+          @click="emit('edit-storyboard', stage.artifactNodeId ?? '')"
         >编辑分镜脚本</button>
         <button
           v-for="nodeId in stage.artifactNodeIds"

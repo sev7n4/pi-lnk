@@ -66,6 +66,33 @@ describe("canvas-write: body 形态与条件字段", () => {
 		});
 	});
 
+	it("upsert_media_node 带 storyboard ⇒ body 透传 { modelKey, gatewayModelId }；白名单外键回喂报错（2027-01-01 规格 §2 B）", async () => {
+		const { client, calls } = makeClient();
+		const tools = createCanvasWriteTools(client);
+		await run(findTool(tools, "upsert_media_node"), {
+			target_type: "text",
+			prompt: "分镜表 · 杯盏之间",
+			content: "表正文",
+			storyboard: { model_key: "agnes-video-2.5-flash", gateway_model_id: "gw-1" },
+		});
+		assert.deepEqual(calls[0].body.storyboard, {
+			modelKey: "agnes-video-2.5-flash",
+			gatewayModelId: "gw-1",
+		});
+		// 不带 storyboard ⇒ body 里没有这个键（存量语义不变）
+		await run(findTool(tools, "upsert_media_node"), { target_type: "text", prompt: "t2", content: "c2" });
+		assert.equal("storyboard" in calls[1].body, false);
+		// 白名单外键（script / table / assetNodeIds）在 runtime 层就报错回喂，不静默丢弃
+		await assert.rejects(
+			run(findTool(tools, "upsert_media_node"), {
+				target_type: "text",
+				prompt: "分镜表",
+				storyboard: { model_key: "agnes-video-2.5-flash", script: {} },
+			}),
+			/unsupported storyboard field/,
+		);
+	});
+
 	it("set_node_text 只传 prompt → set-node-prompt（不带 userId，对齐老 client）", async () => {
 		const { client, calls } = makeClient();
 		const tools = createCanvasWriteTools(client);

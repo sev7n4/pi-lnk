@@ -311,10 +311,18 @@ describe('S5 分镜脚本编辑入口', () => {
     expect(editButtons).toHaveLength(1)
   })
 
-  it('S5 无产物锚点时（未出产物）不渲染编辑入口', async () => {
+  it('S5 无产物锚点时（未出产物）仍渲染编辑入口，点击 emit 空串（新建模式，2027-01-01 规格 §2 A）', async () => {
     apiGet.mockResolvedValue({ data: CHAIN })
     const wrapper = mountStrip()
     await flushPromises()
-    expect(wrapper.find('[data-testid="edit-storyboard"]').exists()).toBe(false)
+    const s5 = wrapper.find('[data-stage-id="S5"]')
+    const edit = s5.find('[data-testid="edit-storyboard"]')
+    expect(edit.exists()).toBe(true)
+    expect(edit.attributes('data-edit-storyboard-node-id')).toBe('')
+    expect(edit.text()).toBe('编辑分镜脚本')
+    await edit.trigger('click')
+    expect(wrapper.emitted('edit-storyboard')).toEqual([['']])
+    // 非 S5 阶段不得渲染编辑分镜脚本入口（常驻只发生在 S5 行）
+    expect(wrapper.findAll('[data-testid="edit-storyboard"]')).toHaveLength(1)
   })
 })

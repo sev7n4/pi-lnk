@@ -395,10 +395,13 @@ const activeRepairEntry = computed(
 )
 
 /**
- * ⭐ S5 分镜脚本编辑面板（规格 2026-12-31 §9.1）：从链路条的 S5 产物入口打开；
- * 保存由表单自己走既有 `PATCH /sessions/:id/canvas`（update_node），这里只做
- * 本地节点态回填 + 关闭浮层（不再二次落库，避免重复写）。
+ * ⭐ S5 分镜脚本编辑面板（规格 2026-12-31 §9.1 + 2027-01-01 §2 A）：从链路条的 S5 入口打开；
+ * 保存由表单自己走既有 `PATCH /sessions/:id/canvas`（有节点 update_node / 无节点 add_node），
+ * 这里只做本地节点态回填 + 关闭浮层（新建模式 save 后回拉画布拿服务端 SSOT 节点）。
+ * ⚠️ 浮层由 `storyboardEditorOpen` 驱动（**不再**要求节点存在）——入口常驻于链路条 S5 行，
+ *    无产物锚点时以「新建 S5 节点」模式打开（解 D-1 入口死锁）。
  */
+const storyboardEditorOpen = ref(false)
 const storyboardEditorNodeId = ref<string | null>(null)
 const storyboardEditorNode = computed(() =>
   storyboardEditorNodeId.value ? nodes.value.find((n) => n.id === storyboardEditorNodeId.value) : undefined,
@@ -414,19 +417,30 @@ const storyboardEditorEpisode = computed(() => {
 })
 
 function openStoryboardEditor(nodeId: string) {
-  if (!nodeId) return
-  storyboardEditorNodeId.value = nodeId
+  storyboardEditorNodeId.value = nodeId || null
+  storyboardEditorOpen.value = true
 }
 
 function closeStoryboardEditor() {
+  storyboardEditorOpen.value = false
   storyboardEditorNodeId.value = null
 }
 
-/** 表单保存成功 ⇒ 本地节点态同步（服务端已由表单 PATCH 落库）。 */
-function onStoryboardSaved(payload: { content: string; storyboard: StoryboardMetaLike }) {
+/** 表单保存成功 ⇒ 有节点时分同步本地节点态；新建节点（add_node 已落库）⇒ 回拉画布 SSOT。 */
+function onStoryboardSaved(payload: {
+  content: string
+  storyboard: StoryboardMetaLike
+  nodeId?: string
+  created?: boolean
+}) {
   const id = storyboardEditorNodeId.value
-  if (id) patchNodeData(id, { content: payload.content, storyboard: payload.storyboard })
+  storyboardEditorOpen.value = false
   storyboardEditorNodeId.value = null
+  if (payload.created) {
+    void loadSession()
+    return
+  }
+  if (id) patchNodeData(id, { content: payload.content, storyboard: payload.storyboard })
 }
 
 /**
@@ -6936,16 +6950,16 @@ onUnmounted(() => {
           />
         </div>
 
-        <!-- S5 分镜脚本编辑浮层（规格 §9.1；保存走既有 PATCH 通道由表单自己完成）。 -->
+        <!-- S5 分镜脚本编辑浮层（规格 §9.1；2027-01-01 §2 A：常驻入口，无节点时新建模式）。 -->
         <div
-          v-if="storyboardEditorNodeId && storyboardEditorNode"
+          v-if="storyboardEditorOpen"
           class="fixed inset-0 z-[80] flex items-start justify-center overflow-auto p-4"
           style="background: var(--lnk-scrim);"
           data-test="storyboard-editor-overlay"
         >
           <StoryboardScriptEditor
             :session-id="sessionId ?? ''"
-            :node-id="storyboardEditorNodeId"
+            :node-id="storyboardEditorNodeId ?? undefined"
             :meta="storyboardEditorMeta"
             :model-key="storyboardEditorModelKey"
             :episode="storyboardEditorEpisode"
