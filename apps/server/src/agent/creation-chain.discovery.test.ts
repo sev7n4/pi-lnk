@@ -1136,3 +1136,217 @@ describe('逐集剧本流水线（per-episode）：集号判定 / S4 完成闸 /
 		expect(s.stages.find((x) => x.stageId === 'S3')?.detail).toBe('stage_artifact_stalled')
 	})
 })
+
+
+/** detail 写点审计（spec §11 风险 1）：`episode_rerun` 的唯一写点 = applyEpisodeImpact（L616 附近）；
+ *  清空/覆写点 = 阶段 done upsert（detail:null）、holdPartialStage（partial）、markRepair / updateStageDetail
+ *  （repair/handoff reason）、confirmHardStage（pending 复位）——全部都是「内容已变/状态显式推进」语义，
+ *  无「无条件清 detail」路径 ⇒ hold 判据不会被旁路静默失效（变异自检：删 hold ⇒ AC-5 hold 用例转红）。 */
+describe('集内影响面与重跑（P2-a，spec 2027-01-01-per-episode-impact-rerun-design.md）', () => {
+	const synNode = (ep: number, body = `EP0${ep} 梗概正文`) =>
+		textNode(`node-ep0${ep}-syn`, { title: `EP0${ep} 梗概 · 某剧`, content: body })
+	const scriptNode = (ep: number, body = `EP0${ep} 剧本正文`) =>
+		textNode(`node-ep0${ep}-script`, { title: `EP0${ep} 剧本 · 某剧`, content: body })
+	const APPROVED_GATE = {
+		status: 'answered',
+		questionsJson: JSON.stringify([{ intent: 'script_freeze' }]),
+		answerJson: JSON.stringify({ plan_confirm: ['execute'] }),
+	}
+	const SYN_IDS = ['node-ep01-syn', 'node-ep02-syn', 'node-ep03-syn']
+	const SCRIPT_IDS = ['node-ep01-script', 'node-ep02-script', 'node-ep03-script']
+
+	function anchorMultiRows(s: FakeState) {
+		for (const row of s.stages) {
+			if (row.stageId === 'S3') row.artifactNodeIds = JSON.stringify(SYN_IDS)
+			if (row.stageId === 'S4') row.artifactNodeIds = JSON.stringify(SCRIPT_IDS)
+		}
+	}
+
+	it('AC-3/AC-8：applyImpact(S3, episode=2) ⇒ 返回 episodeScoped + affectedNodeIds 恰为 [EP02 梗概, EP02 剧本]；S3+S4 = running+episode_rerun；锚点/计数/stale 不动；chain→running currentStage=S3', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			episodeCount: 3,
+			nodes: [synNode(1), synNode(2), synNode(3), scriptNode(1), scriptNode(2), scriptNode(3)],
+		})
+		anchorMultiRows(s)
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const impact = await svc.applyImpact('chain-1', plan, 'S3', { episode: 2 })
+		expect(impact.episodeScoped).toEqual({ episode: 2, downstreamUnscopedStages: ['S5', 'S6', 'S7'] })
+		// AC-8 判别式：恰为该集两节点，不含 EP01/EP03
+		expect(impact.affectedNodeIds).toEqual(['node-ep02-syn', 'node-ep02-script'])
+		for (const stageId of ['S3', 'S4'] as const) {
+			const row = s.stages.find((x) => x.stageId === stageId)!
+			expect(row.status).toBe('running')
+			expect(row.detail).toBe('episode_rerun')
+			expect(row.confirmed).toBe(false)
+			// 锚点 / 计数 / stale 不动（D4：不走 stale/autoRerun 机制）
+			expect(row.artifactHash).toBe(`hash-${stageId}`)
+			expect(row.autoRerunCount).toBe(0)
+			expect(row.staleFromStage).toBeNull()
+		}
+		// S5..S7 零写库（doneThrough('S5') 只做到 S4；S5 保持 pending = 未被触碰的直接证据）
+		expect(s.stages.find((x) => x.stageId === 'S5')?.status).toBe('pending')
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S3')
+		expect(tx.creationChainStage.update).toHaveBeenCalledTimes(2)
+	})
+
+	it('AC-8：preview(S4, episode=2) 零写库，affectedNodeIds 恰为 EP02 剧本节点（不含 EP01/EP03 与梗概）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			episodeCount: 3,
+			nodes: [synNode(1), synNode(2), synNode(3), scriptNode(1), scriptNode(2), scriptNode(3)],
+		})
+		anchorMultiRows(s)
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const impact = await svc.previewImpact('chain-1', plan, 'S4', { episode: 2 })
+		expect(impact.affectedStages).toEqual(['S4'])
+		expect(impact.affectedNodeIds).toEqual(['node-ep02-script'])
+		expect(s.stages.find((x) => x.stageId === 'S4')?.status).toBe('done')
+	})
+
+	it('AC-7：幂等 —— 目标行已 episode_rerun ⇒ 二次 confirm 零写库、返回同一影响面', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			episodeCount: 3,
+			nodes: [synNode(1), synNode(2), synNode(3), scriptNode(1), scriptNode(2), scriptNode(3)],
+		})
+		anchorMultiRows(s)
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.applyImpact('chain-1', plan, 'S3', { episode: 2 })
+		const writes = tx.creationChainStage.update.mock.calls.length
+		const chainWrites = tx.creationChain.update.mock.calls.length
+		const impact2 = await svc.applyImpact('chain-1', plan, 'S3', { episode: 2 })
+		expect(impact2.affectedNodeIds).toEqual(['node-ep02-syn', 'node-ep02-script'])
+		expect(tx.creationChainStage.update.mock.calls.length).toBe(writes)
+		expect(tx.creationChain.update.mock.calls.length).toBe(chainWrites)
+	})
+
+	it('AC-2：400 reason 闭集 —— 非逐集阶段 / 越界 / 阶段未 done / 节点映射不到，各抛精确 reason', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'),
+			episodeCount: 3,
+			nodes: [synNode(1), synNode(2), synNode(3), scriptNode(1), scriptNode(2), scriptNode(3)],
+		})
+		anchorMultiRows(s)
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await expect(svc.applyImpact('chain-1', plan, 'S2', { episode: 1 }))
+			.rejects.toMatchObject({ reason: 'episode_not_scopable' })
+		await expect(svc.previewImpact('chain-1', plan, 'S3', { episode: 4 }))
+			.rejects.toMatchObject({ reason: 'episode_out_of_range' })
+		// 阶段未 done：S4 从未 done ⇒ preview(S4, ep) 先拒（与 confirm 同款前置，防「预览可看、确认必拒」）
+		const s2 = makeState({ stageStatus: doneThrough('S4'), episodeCount: 3, nodes: [synNode(1), synNode(2), synNode(3)] })
+		anchorMultiRows(s2)
+		const { prisma: p2 } = makeFakePrisma(s2)
+		const svc2 = new CreationChainService(p2 as never)
+		await expect(svc2.previewImpact('chain-1', plan, 'S4', { episode: 1 }))
+			.rejects.toMatchObject({ reason: 'episode_stage_not_done' })
+		// 节点映射不到：锚点指向画布不存在的 id
+		const s3 = makeState({
+			stageStatus: doneThrough('S5'),
+			episodeCount: 3,
+			nodes: [synNode(1), synNode(2), synNode(3), scriptNode(1), scriptNode(2), scriptNode(3)],
+		})
+		anchorMultiRows(s3)
+		s3.stages.find((x) => x.stageId === 'S4')!.artifactNodeIds = JSON.stringify(['ghost-ep02-script'])
+		const { prisma: p3 } = makeFakePrisma(s3)
+		const svc3 = new CreationChainService(p3 as never)
+		await expect(svc3.previewImpact('chain-1', plan, 'S4', { episode: 2 }))
+			.rejects.toMatchObject({ reason: 'episode_node_not_found' })
+	})
+
+	it('AC-5 hold（S3 路径）：confirm 后未改内容 ⇒ tick noop、行不变、链 updatedAt 不刷新；改 EP02 ⇒ 下一 tick done + detail 清空', async () => {
+		const s = makeState({
+			stageStatus: { ...doneThrough('S3') },
+			episodeCount: 3,
+			nodes: [synNode(1), synNode(2), synNode(3)],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// Phase 1：S3 发现 ⇒ done（写真实 artifactHash，与服务同口径）
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S3' })
+		const s3row = s.stages.find((x) => x.stageId === 'S3')!
+		expect(s3row.status).toBe('done')
+		const frozenHash = s3row.artifactHash
+		expect(frozenHash).toBeTruthy()
+		// Phase 2：模拟 applyEpisodeImpact 落行（running + episode_rerun + confirmed=false，锚点不动）
+		s3row.status = 'running'
+		s3row.detail = 'episode_rerun'
+		s3row.confirmed = false
+		const updatedAtBefore = s.chain.updatedAt.getTime()
+		expect(await svc.tick('chain-1')).toEqual({ kind: 'noop' })
+		expect(s3row.status).toBe('running')
+		expect(s3row.detail).toBe('episode_rerun')
+		expect(s.chain.updatedAt.getTime()).toBe(updatedAtBefore)
+		// Phase 3：用户/agent 重写 EP02 ⇒ 下一 tick 走既有路径 done + detail 清空 + hash 更新
+		const ep2 = s.canvas.nodes.find((n) => n.id === 'node-ep02-syn')!
+		ep2.data = { ...ep2.data, content: 'EP02 梗概正文（已按用户意见重写）' }
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S3' })
+		expect(s3row.status).toBe('done')
+		expect(s3row.detail).toBeNull()
+		expect(s3row.artifactHash).not.toBe(frozenHash)
+	})
+
+	it('AC-5 hold 变异对照（S3 无产物）：发现不到 ⇒ 走既有 stalled/liveness 路径，不进 hold', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S3'),
+			episodeCount: 3,
+			nodes: [],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		s.stages.find((x) => x.stageId === 'S3')!.detail = 'episode_rerun'
+		s.stages.find((x) => x.stageId === 'S3')!.status = 'running'
+		// 最近有活动 ⇒ 等待（noop），而不是 repair
+		expect(await svc.tick('chain-1')).toEqual({ kind: 'noop' })
+		expect(s.stages.find((x) => x.stageId === 'S3')?.detail).toBe('episode_rerun')
+	})
+
+	it('AC-6：S4 已冻结 + 集内重写 EP02 ⇒ repair script_modified_after_freeze（复用 AC-5 闭环，零新 reason）⇒ 重批准+重写 ⇒ done + detail 清空', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S4'),
+			episodeCount: 3,
+			gate: APPROVED_GATE,
+			nodes: [synNode(1), synNode(2), synNode(3), scriptNode(1), scriptNode(2), scriptNode(3)],
+			story: {
+				contentHash: computeScriptFreezeManifestHash([
+					{ episode: 1, content: 'EP01 剧本正文' },
+					{ episode: 2, content: 'EP02 剧本正文' },
+					{ episode: 3, content: 'EP03 剧本正文' },
+				]),
+				lockedVersion: 2,
+			},
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// Phase 1：S4 核验 done（只读，零写）
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		const s4row = s.stages.find((x) => x.stageId === 'S4')!
+		expect(s4row.status).toBe('done')
+		// Phase 2：模拟集内 confirm + 用户重写 EP02
+		s4row.status = 'running'
+		s4row.detail = 'episode_rerun'
+		s4row.confirmed = false
+		const ep2 = s.canvas.nodes.find((n) => n.id === 'node-ep02-script')!
+		ep2.data = { ...ep2.data, content: 'EP02 剧本正文（按用户意见重写）' }
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'repair', stageId: 'S4', reason: 'script_modified_after_freeze' })
+		expect(s4row.detail).toBe('script_modified_after_freeze')
+		// Phase 3：重冻结闭环（新门批准 + 定稿投影写回摘要）⇒ done + detail 清空
+		s.story!.contentHash = computeScriptFreezeManifestHash([
+			{ episode: 1, content: 'EP01 剧本正文' },
+			{ episode: 2, content: 'EP02 剧本正文（按用户意见重写）' },
+			{ episode: 3, content: 'EP03 剧本正文' },
+		])
+		s.chain.state = 'running'
+		s4row.status = 'running'
+		s4row.detail = null
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S4' })
+		expect(s4row.status).toBe('done')
+		expect(s4row.detail).toBeNull()
+		expect(s.sessionUpdates).toBe(0)
+	})
+})
