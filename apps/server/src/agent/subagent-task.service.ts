@@ -74,6 +74,7 @@ export class SubagentTaskService implements OnModuleInit {
         runId: ctx.runId,
         parentSessionKey: ctx.parentSessionKey,
         taskPreview: typeof args.task === 'string' ? args.task.slice(0, PREVIEW_MAX) : null,
+        profile: args.profile === 'writer' || args.profile === 'explore' ? args.profile : null,
       })
       return
     }
@@ -100,6 +101,8 @@ export class SubagentTaskService implements OnModuleInit {
     runId?: string | null
     parentSessionKey?: string | null
     taskPreview?: string | null
+    /** P2-c：子代理 profile（explore/writer）；缺省/非法帧落 null。 */
+    profile?: string | null
     startedAt?: number
   }): Promise<void> {
     if (!input.threadId || !input.callId) return
@@ -117,6 +120,7 @@ export class SubagentTaskService implements OnModuleInit {
           runId: input.runId ?? null,
           parentSessionKey: input.parentSessionKey ?? null,
           taskPreview: input.taskPreview ?? null,
+          profile: input.profile ?? null,
           status: 'spawned',
           expiresAt: new Date(now + SUBAGENT_TASK_TTL_MS),
           startedAt: new Date(now),
