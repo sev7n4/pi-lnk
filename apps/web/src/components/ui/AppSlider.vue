@@ -2,7 +2,7 @@
 /**
  * AppSlider —— 全站唯一滑槽原语（type="range"）。
  *
- * 规格：轨道 2px / 刻度 2×8 / 拇指 24 圆（surface-base + border-strong + shadow-sm）。
+ * 规格：轨道 2px / 刻度 2×8 / 拇指 24 白实心（--lnk-text-on-accent + --lnk-slider-thumb-border + shadow-sm）。
  * ticks：均匀刻度数量（≥2 时渲染）；label：跟随拇指的当前值标签（可选）。
  * aria-* 与 data-testid 等 attrs 透传到内部 <input type="range">（inheritAttrs:false）。
  */
@@ -136,9 +136,9 @@ function onInput(e: Event) {
   width: var(--lnk-slider-thumb);
   height: var(--lnk-slider-thumb);
   margin-top: 2px;
-  border: 1px solid var(--lnk-border-strong);
+  border: 1px solid var(--lnk-slider-thumb-border);
   border-radius: 50%;
-  background: var(--lnk-surface-base);
+  background: var(--lnk-text-on-accent);
   box-shadow: var(--lnk-shadow-sm);
   cursor: pointer;
 }
@@ -150,9 +150,9 @@ function onInput(e: Event) {
   width: var(--lnk-slider-thumb);
   height: var(--lnk-slider-thumb);
   box-sizing: border-box;
-  border: 1px solid var(--lnk-border-strong);
+  border: 1px solid var(--lnk-slider-thumb-border);
   border-radius: 50%;
-  background: var(--lnk-surface-base);
+  background: var(--lnk-text-on-accent);
   box-shadow: var(--lnk-shadow-sm);
   cursor: pointer;
 }

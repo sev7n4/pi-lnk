@@ -8,6 +8,7 @@
  *   S3 开关唯一性棘轮：role="switch" 只许出现在 AppSwitch 与存量白名单（只减不增）
  *   S4 滑槽唯一性棘轮：type="range" 只许出现在 AppSlider（2027-01-01 B1 白名单清零）
  *   S5 圆角字面量棘轮：border-radius:<n>px 全仓计数 ≤ 基线（只减不增）
+ *   S6 滑槽拇指对比度：白实心 + 双主题成对描边，不得回退与卡片同色的 surface-base
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -60,11 +61,46 @@ describe('参考表面 · 形状令牌（S1）', () => {
     ['--lnk-circle-control', /--lnk-circle-control:\s*40px/],
     ['--lnk-slider-thumb', /--lnk-slider-thumb:\s*24px/],
     ['--lnk-slider-track', /--lnk-slider-track:\s*2px/],
+    ['--lnk-slider-thumb-border', /--lnk-slider-thumb-border:\s*rgba\(/],
   ]
   it('形状令牌全部定义且取值等于参考表面', () => {
     for (const [name, re] of expected) {
       expect(TOKENS, `${name} 未定义或取值漂移`).toMatch(re)
     }
+  })
+})
+
+describe('参考表面 · 滑槽拇指对比度（S6）', () => {
+  const SLIDER = readFileSync(join(SRC, 'components', 'ui', 'AppSlider.vue'), 'utf8')
+
+  it('webkit / moz 双引擎拇指均为白实心 + 专用描边 + shadow-sm，不得回退 surface-base', () => {
+    for (const engine of ['webkit', 'moz'] as const) {
+      const block = SLIDER.match(new RegExp(`::-${engine}-[a-z-]*thumb\\s*\\{([\\s\\S]*?)\\}`))?.[1]
+      expect(block, `AppSlider 缺少 ::-${engine}-thumb 规则块`).toBeTruthy()
+      expect(block, `${engine} 拇指必须填充 --lnk-text-on-accent（白实心），不得与卡片 surface-base 同色`).toMatch(
+        /background:\s*var\(--lnk-text-on-accent\)/,
+      )
+      expect(block, `${engine} 拇指必须使用 --lnk-slider-thumb-border 描边`).toMatch(
+        /border:\s*1px solid var\(--lnk-slider-thumb-border\)/,
+      )
+      expect(block, `${engine} 拇指必须保留 --lnk-shadow-sm`).toMatch(/box-shadow:\s*var\(--lnk-shadow-sm\)/)
+      expect(block, `${engine} 拇指不得回退到与卡片同色的 --lnk-surface-base`).not.toContain('--lnk-surface-base')
+    }
+  })
+
+  it('--lnk-slider-thumb-border 深浅成对且亮色足够实，--lnk-text-on-accent 双主题恒白', () => {
+    const borders = [...TOKENS.matchAll(/--lnk-slider-thumb-border:\s*rgba\([^)]*,\s*([\d.]+)\s*\)/g)].map(
+      (m) => Number(m[1]),
+    )
+    expect(borders, '令牌须在深色块与浅色块成对定义（各一次）').toHaveLength(2)
+    expect(borders[0], '深色拇指描边 alpha 不足').toBeGreaterThanOrEqual(0.25)
+    expect(borders[1], '浅色白拇指压白卡，描边 alpha 必须 ≥0.40 才可与卡片分离').toBeGreaterThanOrEqual(0.4)
+
+    const onAccent = [...TOKENS.matchAll(/--lnk-text-on-accent:\s*(#[0-9a-fA-F]{6})/g)].map((m) =>
+      m[1]!.toLowerCase(),
+    )
+    expect(onAccent, '--lnk-text-on-accent 须双主题成对定义').toHaveLength(2)
+    expect(onAccent, '拇指白实心须双主题恒白，与 AppSwitch 旋钮同族').toEqual(['#ffffff', '#ffffff'])
   })
 })
 

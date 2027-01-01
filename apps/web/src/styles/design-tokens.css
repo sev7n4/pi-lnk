@@ -276,6 +276,8 @@
   --lnk-border-default: rgba(255, 255, 255, 0.12);
   --lnk-border-strong: rgba(255, 255, 255, 0.18);
   --lnk-border-focus: var(--lnk-purple-400);
+  /* 参考表面 · 滑槽白拇指边缘定义（白实心压 #1a1a21 已 17.3:1，描边只勾勒轮廓） */
+  --lnk-slider-thumb-border: rgba(255, 255, 255, 0.28);
 
   /* 画布连线（SP-F Q1）：移动端 ≤767px 兜底用的强一档边色（桌面默认仍走 --neo-edge） */
   --lnk-canvas-edge-strong: rgba(148, 151, 180, 0.62);
@@ -426,6 +428,8 @@
   --lnk-border-default: rgba(23, 25, 35, 0.14);
   --lnk-border-strong: rgba(23, 25, 35, 0.22);
   --lnk-border-focus: var(--lnk-purple-600);
+  /* 参考表面 · 白拇指压白卡（1.00:1）须靠更实描边分离：合成对比 2.88:1 + --lnk-shadow-sm */
+  --lnk-slider-thumb-border: rgba(23, 25, 35, 0.45);
 
   /* 画布连线（SP-F Q1）：移动端 ≤767px 兜底用的强一档边色（桌面默认仍走 --neo-edge） */
   --lnk-canvas-edge-strong: rgba(23, 25, 35, 0.5);
