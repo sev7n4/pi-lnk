@@ -1,6 +1,6 @@
 # P3 · 参考表面全站推平（Surface Rollout）设计规格
 
-> 2027-01-01。状态：**已立项，待排期**（用户 2026-12-31 裁决「同意 P3 单独立项」）。
+> 2027-01-01。状态：**B0 / B1 / B3 已完成，B2 待用户逐类拍板**（用户 2026-12-31 裁决「同意 P3 单独立项」，2027-01-01 裁决推进 B3 次级 pill 与 B2 对照清单）。
 > 前置：`docs/superpowers/specs/2026-12-31-settings-surface-reference-design.md`（参考表面定义与 P0–P2 已上线）。
 > 基准页 / 原语 / 守卫：`FontSizeSettingsPanel.vue` · `apps/web/src/components/ui/` · `apps/web/src/styles/reference-surface.test.ts`。
 
@@ -25,6 +25,7 @@
 | 圆角 | 卡片 20 · 气泡 14 · 胶囊 `radius-full` · 圆钮 50% | `--lnk-radius-card` / `--lnk-radius-bubble` |
 | 密度 | 卡内边距 16（宽松 24）· 卡间 12–14 | `--lnk-card-pad` / `--lnk-card-gap` |
 | 主操作 | pill `accent` 高 36 / 600 字重；单屏一个 | `AppPillButton` |
+| 次操作 | pill `plain` 高 24（`size="sm"` 对齐 `el-button size="small"`）：`--lnk-accent-subtle` 浅底 + `--lnk-accent-border` 描边 + `--lnk-accent-text` 文字；零新颜色令牌 | `AppPillButton` |
 | 图标钮 | 圆形 40，`surface-base` + `border-subtle` | `AppIconButton` |
 | 开关 | 44×26 / 20 旋钮 / 3 内缩 / 18 行程；热区 58×40；全站唯一实现 | `AppSwitch` |
 | 滑槽 | 2px 轨道 / 2×8 刻度 / 24 圆拇指 + `shadow-sm` | `AppSlider` |
@@ -36,13 +37,13 @@
 | **B0**（已完成） | 设置 / 偏好 / 弹层卡片面：`SettingsPage`、`ProviderConfigDialog`、`FontSizeSettingsPanel`、`ProfilePane`、`AutoApprovePanel`、`VideoSettingsSelector`、`AudioVoiceSettingsSelector`、`SkillDiscoverPanel`、`StoriesPage` 的开关与设置滑槽 | 已合并（#1217 + 收尾 PR）；S3 白名单 0 项；S4 白名单 9 项 |
 | **B1** 画布工具滑槽（✅ 已完成，2027-01-01） | `style/reference-surface.test.ts` S4 白名单剩余 9 处：笔刷大小（`AnnotateOverlay` / `NodeElementEditOverlay` / `NodeInpaintOverlay` / `InpaintPanel` / `RefineSelectionPanel`）、缩放 / 播放进度（`CanvasBottomLeftControls` / `VideoTimelineCard` / `NodeViewerView`）、裁剪微调（`CropToolPanel`）——已全部迁到 `AppSlider`（含 11 个 input 实例） | 9 处全部消费 `AppSlider`；S4 白名单 0 项；画布交互无回归（移动端缩放/选点手势不受 `touch-action: pan-y` 影响） |
 | **B2** 普通内容卡片圆角 | 画布节点卡片、列表中项、媒体瓦片、面板容器等**非设置面**的卡片圆角（12/16 → 20 需逐类拍板） | 每类卡片先出「迁移前 / 后双主题截图对照」并经用户拍板；同意迁移的类目改为 `AppCard` 或 `var(--lnk-radius-card)`，并下调 S5 基线 |
-| **B3** 弹层主操作 | 设置类弹层/表单中剩余的 `el-button type="primary"`（如 `ProviderConfigDialog` 渠道行「保存」）→ `AppPillButton`；次操作形制（取消/保存为次）如需统一，先补 `AppPillButton` 次级变体规格再落 | 设置/偏好/弹层面的 `type="primary"` 不再以方角出现；行为测试不回归 |
+| **B3** 弹层次级 pill（✅ 已完成，2027-01-01） | 先定次级形制：原 `el-button type="primary" plain` 实为浅底描边次级操作，非 accent 实心主操作 ⇒ `AppPillButton` 增 `tone="plain"` + `size="sm"`（复用 `--lnk-accent-subtle` / `--lnk-accent-border` / `--lnk-accent-text`，新增形状令牌 `--lnk-pill-height-sm:24px` / `--lnk-pill-pad-x-sm:12px`）；`ProviderConfigDialog` 渠道行「保存」（`tone="plain" size="sm"`）与 `StoriesPage` 新建故事弹层「创建并进入画布」（`tone="accent"`）两处收口（设置/弹层面 `type="primary"` 清零） | 设置面 9 文件 `type="primary"` 0 命中（S7）；弹层仍单屏一个 accent 主操作；行为测试不回归 |
 
 **不做**：Element Plus 基础组件的主题重皮（`el-input` / `el-tabs` 等）另立规格；不改信息架构与文案；不改颜色令牌（P0 已守护对比度）。
 
 ## 5. 每批验收判据
 
-1. `reference-surface.test.ts` S1–S5 全绿；本批减少的字面量/白名单**同步下调**（只减不增，禁止改高基线）。
+1. `reference-surface.test.ts` S1–S7 全绿；本批减少的字面量/白名单**同步下调**（只减不增，禁止改高基线）。
 2. `design-token.test.ts` 全绿（不新增令牌，故不得出现成对性/阶梯回归）。
 3. 受影响组件既有测试 + 新增/更新契约测试全绿；`vue-tsc -b` 退出 0。
 4. 视觉变化批次必须给出**双主题**（dark / light）DOM 只读取证，至少断言：
@@ -62,4 +63,4 @@
 
 ## 7. 排期建议
 
-1. ~~B1（9 处滑槽，机械迁移 + 契约测试，独立 PR）~~ ✅ 2027-01-01 已完成（S4 白名单清零；接口保持：`@change` 语义的裁剪微调仍走原生 `change`、播放/笔刷走 `update:modelValue`）→ 2. B2（需用户逐类拍板的视觉改版，按页面批次拆 PR）→ 3. B3（弹层主操作，需先定次级按钮形制）。
+1. ~~B1（9 处滑槽，机械迁移 + 契约测试，独立 PR）~~ ✅ 2027-01-01 已完成（S4 白名单清零；接口保持：`@change` 语义的裁剪微调仍走原生 `change`、播放/笔刷走 `update:modelValue`）→ 2. ~~B3（弹层次级 pill 变体，设置面唯一 `type="primary"` 收口）~~ ✅ 2027-01-01 已完成（S7）→ 3. B2（需用户逐类拍板的视觉改版，按页面批次拆 PR，先产出双主题对照清单）。

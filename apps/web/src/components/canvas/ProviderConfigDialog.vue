@@ -685,15 +685,14 @@ function apiKeyPlaceholder(draft: ChannelDraft) {
                   <div class="mt-1 text-xs text-fg-3">已保存 {{ draft.modelNames.length }} 个模型</div>
                 </div>
                 <div class="flex shrink-0 gap-2">
-                  <el-button
+                  <AppPillButton
                     v-if="!draft.readOnly"
-                    size="small"
-                    type="primary"
-                    plain
+                    tone="plain"
+                    size="sm"
                     @click="saveChannel(draft)"
                   >
                     保存
-                  </el-button>
+                  </AppPillButton>
                   <el-button
                     size="small"
                     :loading="pullingId === draft.id"

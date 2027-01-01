@@ -75,6 +75,7 @@
 | S4 滑槽唯一性（棘轮） | 全仓 `type="range"` 只允许出现在 `ui/AppSlider.vue` 与白名单文件（只减不增） |
 | S5 圆角字面量棘轮 | `border-radius:\s*\d+px` 全仓计数 ≤ 基线（只减不增） |
 | S6 滑槽拇指对比度（2027-01-01） | `AppSlider` 的 webkit / moz 拇指必须白实心 `--lnk-text-on-accent` + `--lnk-slider-thumb-border` + `shadow-sm`，不得回退 `surface-base`；描边令牌深浅成对且亮色 alpha ≥0.40 |
+| S7 弹层次级 pill（2027-01-01 P3 · B3） | 设置面 9 文件不出现 `type="primary"`；`AppPillButton` 的 `tone="plain"` 复用 `--lnk-accent-subtle` / `--lnk-accent-border` / `--lnk-accent-text`，无字面量颜色；`ProviderConfigDialog` 渠道行「保存」消费 `tone="plain" size="sm"` |
 
 ## 7. 迁移（P2）
 

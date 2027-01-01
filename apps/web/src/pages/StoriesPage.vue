@@ -8,7 +8,7 @@ import {
   type CreationChainStageId,
 } from '@/services/creation-chain-api'
 import { useAuthStore } from '@/stores/auth'
-import AppSlider from '@/components/ui/AppSlider.vue'
+import { AppPillButton, AppSlider } from '@/components/ui'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -159,7 +159,7 @@ onMounted(load)
         </div>
         <div class="flex justify-end gap-2">
           <el-button @click="showCreate = false">取消</el-button>
-          <el-button type="primary" @click="createStory">创建并进入画布</el-button>
+          <AppPillButton @click="createStory">创建并进入画布</AppPillButton>
         </div>
       </div>
     </el-dialog>

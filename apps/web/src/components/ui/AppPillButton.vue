@@ -1,17 +1,22 @@
 <script setup lang="ts">
 /**
- * AppPillButton —— 参考表面主操作按钮（pill accent，高 36）。
+ * AppPillButton —— 参考表面 pill 按钮原语。
  *
- * 单屏最多一个主操作。loading 时禁用交互（aria-busy）并保留标签。
- * @click 等 attrs 透传到根 <button>。
+ * tone="accent"（默认）：主操作，高 36，单屏最多一个。
+ * tone="plain"：次级操作（浅底 + accent 描边 + accent 文字），承接原
+ *   `el-button type="primary" plain` 形制，不新增颜色令牌。
+ * size="sm"：24px 高，对齐同排 `el-button size="small"`。
+ * loading 时禁用交互（aria-busy）并保留标签；@click 等 attrs 透传到根 <button>。
  */
 withDefaults(
   defineProps<{
     loading?: boolean
     disabled?: boolean
     type?: 'button' | 'submit'
+    tone?: 'accent' | 'plain'
+    size?: 'md' | 'sm'
   }>(),
-  { loading: false, disabled: false, type: 'button' },
+  { loading: false, disabled: false, type: 'button', tone: 'accent', size: 'md' },
 )
 </script>
 
@@ -19,6 +24,8 @@ withDefaults(
   <button
     :type="type"
     class="app-pill-button"
+    :data-tone="tone"
+    :data-size="size"
     :disabled="disabled || loading"
     :aria-busy="loading ? 'true' : undefined"
   >
@@ -63,6 +70,28 @@ withDefaults(
 .app-pill-button:disabled {
   cursor: not-allowed;
   background: var(--lnk-accent-subtle);
+  color: var(--lnk-text-disabled);
+}
+.app-pill-button[data-size='sm'] {
+  height: var(--lnk-pill-height-sm);
+  padding: 0 var(--lnk-pill-pad-x-sm);
+  font-size: var(--lnk-text-xs);
+  line-height: var(--lnk-lh-xs);
+}
+.app-pill-button[data-tone='plain'] {
+  border: 1px solid var(--lnk-accent-border);
+  background: var(--lnk-accent-subtle);
+  color: var(--lnk-accent-text);
+}
+.app-pill-button[data-tone='plain']:hover:not(:disabled) {
+  border-color: var(--lnk-accent-hover);
+}
+.app-pill-button[data-tone='plain']:active:not(:disabled) {
+  background: var(--lnk-accent-border);
+}
+.app-pill-button[data-tone='plain']:disabled {
+  border-color: var(--lnk-border-subtle);
+  background: var(--lnk-surface-sunken);
   color: var(--lnk-text-disabled);
 }
 .app-pill-spinner {
