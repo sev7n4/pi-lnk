@@ -56,7 +56,7 @@ const checks: Array<[string, string, string[]]> = [
     'skills/drama-storyboard/SKILL.md',
     storyboard,
     [
-      'version: "0.8.0"',
+      'version: "0.9.0"',
       '时间轴 + 叙事目的',
       '节点分组前缀',
       'Σ(beat 区间) == 时长列数值',

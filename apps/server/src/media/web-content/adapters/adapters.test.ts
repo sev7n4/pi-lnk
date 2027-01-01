@@ -167,6 +167,37 @@ describe('BilibiliAdapter', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
+  it('⭐ 实际下载不回传 page.dimension（标称分辨率），宽高只由 ffprobe 实测给出', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes('/x/player/pagelist')) {
+        return jsonResponse({
+          code: 0,
+          data: [{ cid: 111, page: 1, part: '测试视频标题', duration: 185, dimension: { width: 1920, height: 1080 } }],
+        })
+      }
+      if (url.includes('/x/player/playurl')) {
+        return jsonResponse({
+          code: 0,
+          data: { quality: 64, accept_quality: [64, 16], durl: [{ url: 'https://cdn.example/v.mp4' }] },
+        })
+      }
+      return new Response(new Uint8Array([0, 0, 0, 8, 102, 116, 121, 112]), {
+        status: 200,
+        headers: { 'content-type': 'video/mp4' },
+      })
+    }) as unknown as typeof fetch
+    const adapter = new BilibiliAdapter()
+    const out = await adapter.run(
+      makeCtx({ url: 'https://www.bilibili.com/video/BV1rv2rzpEYd', quality: '<=720p', fetchImpl }),
+    )
+    expect(out.probe).toBe(false)
+    if (out.probe !== false || out.kind === 'text') throw new Error('unexpected')
+    expect(out.durationSec).toBe(185)
+    expect('width' in out).toBe(false)
+    expect('height' in out).toBe(false)
+  })
+
   it('非视频 kind 明确拒绝（unsupported_site）', async () => {
     const adapter = new BilibiliAdapter()
     await expect(

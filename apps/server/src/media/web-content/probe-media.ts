@@ -14,6 +14,40 @@ export interface MediaProbeResult {
   codec?: string
 }
 
+export interface AdapterMediaMeta {
+  durationSec?: number
+  width?: number
+  height?: number
+}
+
+/**
+ * 合并「适配器自报」与「ffprobe 实测」：**实测优先**，探测不到才退回自报。
+ * ⛔ 不得反过来（自报优先会把原视频标称分辨率/平台时长当产物事实 —— 2027-01-01 生产实测：
+ *    B 站 `<=720p` 实下 1280×720，却因 `page.dimension` 回执 1920×1080）。
+ */
+export function mergeProbedMedia(
+  outcome: AdapterMediaMeta,
+  probed: MediaProbeResult,
+): { durationSec?: number; width?: number; height?: number } {
+  return {
+    ...(probed.durationSec !== undefined
+      ? { durationSec: probed.durationSec }
+      : outcome.durationSec !== undefined
+        ? { durationSec: outcome.durationSec }
+        : {}),
+    ...(probed.width !== undefined
+      ? { width: probed.width }
+      : outcome.width !== undefined
+        ? { width: outcome.width }
+        : {}),
+    ...(probed.height !== undefined
+      ? { height: probed.height }
+      : outcome.height !== undefined
+        ? { height: outcome.height }
+        : {}),
+  }
+}
+
 export type ExecFileLike = (
   file: string,
   args: readonly string[],

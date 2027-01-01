@@ -136,9 +136,11 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(COMPONENT).toContain('artifactNodeId')
     expect(COMPONENT).toMatch(/defineEmits<\{ 'locate-node': \[nodeId: string\]; 'edit-storyboard': \[nodeId: string\] \}>\(\)/)
     expect(COMPONENT).toContain("emit('locate-node', nodeId)")
-    // S5 产物「编辑分镜脚本」入口（spec §9.1）：仅 S5 且存在真实产物锚点时渲染，点击 emit 节点 id 给页面开浮层
-    expect(COMPONENT).toContain("stage.stageId === 'S5' && stage.artifactNodeId")
-    expect(COMPONENT).toContain("emit('edit-storyboard', stage.artifactNodeId)")
+    // S5「编辑分镜脚本」入口（spec §9.1 + 2027-01-01 规格 §2 A）：S5 行常驻渲染（不再依赖 artifactNodeId——
+    // 表单是 data.storyboard 的唯一写者，入口依赖已发现产物就是死锁）；无锚点 emit ''（新建模式），有锚点 emit 节点 id
+    expect(COMPONENT).toContain("v-if=\"stage.stageId === 'S5'\"")
+    expect(COMPONENT).toContain("emit('edit-storyboard', stage.artifactNodeId ?? '')")
+    expect(COMPONENT).toContain(':data-edit-storyboard-node-id="stage.artifactNodeId ?? \'\'"')
     expect(COMPONENT).toContain('编辑分镜脚本')
     expect(COMPONENT).toContain('creationChainApi.previewImpact')
     expect(COMPONENT).toContain('creationChainApi.confirmImpact')
@@ -300,5 +302,47 @@ describe('页面接线', () => {
     expect(COMPONENT).not.toMatch(/opacity:\s*\d/)
     expect(COMPONENT).toContain('var(--lnk-text-muted)')
     expect(COMPONENT).toContain('var(--lnk-surface-sunken)')
+  })
+})
+
+describe('CreationChainStrip · 集内回溯（P2-a，spec 2027-01-01-per-episode-impact-rerun-design.md D8 / AC-9）', () => {
+  it('api 客户端：previewImpact/confirmImpact 携带可选 episode，ImpactView 类型含 episodeScoped', () => {
+    expect(API_CLIENT).toMatch(/previewImpact: \(chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>, episode\?: number\)/)
+    expect(API_CLIENT).toMatch(/confirmImpact: \(chainId: string, fromStage: Exclude<CreationChainStageId, 'S7'>, evidence\?: string, episode\?: number\)/)
+    expect(API_CLIENT).toContain('episodeScoped?:')
+  })
+
+  it('api 运行时契约：episode 透传请求体；无 episode 时不出现该键（整段语义零变化）', () => {
+    apiPost.mockClear()
+    creationChainApi.previewImpact('chain-1', 'S3', 2)
+    expect(apiPost).toHaveBeenLastCalledWith('/creation-chains/chain-1/impact/preview', { fromStage: 'S3', episode: 2 })
+    creationChainApi.confirmImpact('chain-1', 'S4', undefined, 3)
+    expect(apiPost).toHaveBeenLastCalledWith('/creation-chains/chain-1/impact/confirm', { fromStage: 'S4', episode: 3 })
+    creationChainApi.previewImpact('chain-1', 'S2')
+    expect(apiPost).toHaveBeenLastCalledWith('/creation-chains/chain-1/impact/preview', { fromStage: 'S2' })
+    creationChainApi.confirmImpact('chain-1', 'S2', 'impact_reconfirmed')
+    expect(apiPost).toHaveBeenLastCalledWith('/creation-chains/chain-1/impact/confirm', { fromStage: 'S2', evidence: 'impact_reconfirmed' })
+  })
+
+  it('S3/S4 行有「按集回溯」入口；集内面板含集号输入 + 下游整段披露；确认文案区分集内/整段', () => {
+    expect(COMPONENT).toContain('按集回溯')
+    expect(COMPONENT).toContain('data-impact-episode-from')
+    expect(COMPONENT).toContain('data-testid="creation-chain-impact-episode-input"')
+    expect(COMPONENT).toContain('data-testid="creation-chain-impact-episode-preview"')
+    expect(COMPONENT).toContain('data-testid="creation-chain-impact-episode-scoped"')
+    expect(COMPONENT).toContain('未按集重算')
+    expect(COMPONENT).toContain('确认仅重写第')
+    // 整段入口与文案原样保留（默认路径零变化）
+    expect(COMPONENT).toContain('data-impact-from')
+    expect(COMPONENT).toContain('确认执行回溯')
+  })
+
+  it('服务端契约对齐：controller 有 parseEpisode + episode_invalid；shared episode 作用域在 server 侧转换 ChainEpisodeError', () => {
+    expect(CONTROLLER).toContain('parseEpisode')
+    expect(CONTROLLER).toContain('episode_invalid')
+    const service = stripComments(readFileSync(join(WEB_SRC, '..', '..', 'server', 'src', 'agent', 'creation-chain.service.ts'), 'utf8'))
+    for (const reason of ['episode_not_scopable', 'episode_out_of_range', 'episode_stage_not_done', 'episode_node_not_found']) {
+      expect(service).toContain(reason)
+    }
   })
 })

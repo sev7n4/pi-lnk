@@ -79,6 +79,9 @@ const impactBusy = ref(false)
 const impactError = ref<string | null>(null)
 const impactPreview = ref<CreationChainImpactView | null>(null)
 const impactFromStage = ref<Exclude<CreationChainStageId, 'S7'> | null>(null)
+/** 集内回溯模式（P2-a spec D8）：S3/S4 行可按集预览/确认；整段入口保持默认不变。 */
+const episodeMode = ref(false)
+const episodeInput = ref<number | null>(null)
 
 /** chainId 为空时由 GET 响应给出权威 id；非空时优先用服务端 id。 */
 const resolvedChainId = computed(() => chainView.value?.id || props.chainId)
@@ -173,6 +176,8 @@ async function previewImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
   if (isTerminal.value || !resolvedChainId.value) return
   impactBusy.value = true
   impactError.value = null
+  episodeMode.value = false
+  episodeInput.value = null
   try {
     const { data } = await creationChainApi.previewImpact(resolvedChainId.value, stageId)
     impactFromStage.value = stageId
@@ -186,8 +191,42 @@ async function previewImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
   }
 }
 
+/** 逐集层阶段闭集来自 shared（S3/S4），不在此重写。 */
+function isPerEpisodeStage(stageId: CreationChainStageId) {
+  return stageId === 'S3' || stageId === 'S4'
+}
+
+/** 打开集内回溯面板（只选模式，不发请求；预览/确认都在面板里显式点击）。 */
+function openEpisodeImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
+  if (isTerminal.value || !resolvedChainId.value) return
+  impactFromStage.value = stageId
+  impactPreview.value = null
+  impactError.value = null
+  episodeMode.value = true
+  episodeInput.value = null
+}
+
+/** 集内只读预览：只列该集节点 + 下游整段披露；确认仍需用户显式点击。 */
+async function previewEpisodeImpact() {
+  const stageId = impactFromStage.value
+  const episode = episodeInput.value
+  if (!stageId || !resolvedChainId.value || impactBusy.value || episode == null || episode < 1) return
+  impactBusy.value = true
+  impactError.value = null
+  try {
+    const { data } = await creationChainApi.previewImpact(resolvedChainId.value, stageId, episode)
+    impactPreview.value = data
+  } catch {
+    impactPreview.value = null
+    impactError.value = '按集影响面预览失败（检查集号是否在 1..总集数、该集是否已产出）'
+  } finally {
+    impactBusy.value = false
+  }
+}
+
 async function confirmImpact() {
   if (!impactFromStage.value || !resolvedChainId.value || impactBusy.value) return
+  const episode = episodeMode.value ? (episodeInput.value ?? undefined) : undefined
   impactBusy.value = true
   impactError.value = null
   try {
@@ -197,9 +236,11 @@ async function confirmImpact() {
     const evidence = state === 'awaiting_user' || state === 'needs_repair'
       ? CHAIN_REENTRY_PRECONDITIONS[0]
       : undefined
-    await creationChainApi.confirmImpact(resolvedChainId.value, impactFromStage.value, evidence)
+    await creationChainApi.confirmImpact(resolvedChainId.value, impactFromStage.value, evidence, episode)
     impactPreview.value = null
     impactFromStage.value = null
+    episodeMode.value = false
+    episodeInput.value = null
     await load()
   } catch {
     impactError.value = '确认执行回溯失败'
@@ -308,14 +349,17 @@ watch(() => props.sessionId, () => {
           :data-locate-node-id="stage.artifactNodeId"
           @click="locate(stage.artifactNodeId)"
         >定位产物</button>
-        <!-- S5 产物（分镜脚本节点）的编辑入口（spec §9.1）：不新增阶段，只挂既有产物节点。 -->
+        <!-- S5 产物（分镜脚本节点）的编辑入口（spec §9.1 / 2027-01-01 规格 §2 A）：
+             常驻渲染（有无 artifactNodeId 均渲染）——表单是 data.storyboard 的唯一写者，
+             若入口反过来依赖「已发现 data.storyboard 产物」就是死锁。无锚点时 emit ''，
+             页面以「新建 S5 节点」模式打开表单（保存时 add_node）。 -->
         <button
-          v-if="stage.stageId === 'S5' && stage.artifactNodeId"
+          v-if="stage.stageId === 'S5'"
           type="button"
           class="creation-chain-strip__link"
           data-testid="edit-storyboard"
-          :data-edit-storyboard-node-id="stage.artifactNodeId"
-          @click="emit('edit-storyboard', stage.artifactNodeId)"
+          :data-edit-storyboard-node-id="stage.artifactNodeId ?? ''"
+          @click="emit('edit-storyboard', stage.artifactNodeId ?? '')"
         >编辑分镜脚本</button>
         <button
           v-for="nodeId in stage.artifactNodeIds"
@@ -333,10 +377,38 @@ watch(() => props.sessionId, () => {
           :data-impact-from="stage.stageId"
           @click="previewImpact(stage.stageId as Exclude<CreationChainStageId, 'S7'>)"
         >回溯影响面</button>
+        <button
+          v-if="isPerEpisodeStage(stage.stageId) && stage.canPreviewImpact && resolvedChainId"
+          type="button"
+          class="creation-chain-strip__link"
+          :disabled="impactBusy || isTerminal"
+          :data-impact-episode-from="stage.stageId"
+          @click="openEpisodeImpact(stage.stageId as Exclude<CreationChainStageId, 'S7'>)"
+        >按集回溯</button>
       </li>
     </ol>
 
     <p v-if="impactError" class="creation-chain-strip__error" role="alert">{{ impactError }}</p>
+    <div v-if="episodeMode && !impactPreview" class="creation-chain-strip__preview" data-testid="creation-chain-impact-episode">
+      <p>按集回溯（仅作用于所选一集，不整段重跑）：</p>
+      <label>
+        集号
+        <input
+          v-model.number="episodeInput"
+          type="number"
+          min="1"
+          step="1"
+          data-testid="creation-chain-impact-episode-input"
+        >
+      </label>
+      <button
+        type="button"
+        class="creation-chain-strip__link"
+        data-testid="creation-chain-impact-episode-preview"
+        :disabled="impactBusy || !episodeInput || episodeInput < 1"
+        @click="previewEpisodeImpact"
+      >预览该集影响面</button>
+    </div>
     <div v-if="impactPreview" class="creation-chain-strip__preview" data-testid="creation-chain-impact-preview">
       <p>
         回溯影响面：受影响阶段 {{ impactPreview.affectedStages.join('、') || '无' }}
@@ -347,13 +419,23 @@ watch(() => props.sessionId, () => {
       <p v-if="impactPreview.affectedNodeIds.length">
         受影响产物节点：{{ impactPreview.affectedNodeIds.join('、') }}
       </p>
+      <p v-if="impactPreview.episodeScoped" data-testid="creation-chain-impact-episode-scoped">
+        仅第 {{ impactPreview.episodeScoped.episode }} 集：重跑执行者是该集重写 + 下一轮自动推进，不整段标过期。
+      </p>
+      <p
+        v-if="impactPreview.episodeScoped && impactPreview.episodeScoped.downstreamUnscopedStages.length"
+        data-testid="creation-chain-impact-episode-disclosure"
+      >
+        注意：下游整段阶段（{{ impactPreview.episodeScoped.downstreamUnscopedStages.join('、') }}）未按集重算；
+        待该集重写并重新冻结后，如需更新下游可对对应阶段做整段回溯。
+      </p>
       <button
         type="button"
         class="creation-chain-strip__link"
         data-testid="creation-chain-impact-confirm"
         :disabled="impactBusy"
         @click="confirmImpact"
-      >确认执行回溯</button>
+      >{{ impactPreview.episodeScoped ? `确认仅重写第 ${impactPreview.episodeScoped.episode} 集` : '确认执行回溯' }}</button>
     </div>
   </section>
 </template>

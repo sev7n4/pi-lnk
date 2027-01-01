@@ -83,12 +83,24 @@ export interface ChainExecutionFacts {
 	pendingScriptFreezeApproved: boolean
 }
 
+/** 逐集层阶段闭集（spec 2027-01-01-per-episode-impact-rerun-design.md §5.2）：
+ *  S3/S4 一集一节点（`EPnn 梗概` / `EPnn 剧本`），支持按集作用域；S1/S2/S5/S6/S7 无逐集载体。 */
+export const CHAIN_PER_EPISODE_STAGES: readonly ChainStageId[] = ['S3', 'S4']
+
+/** 集内作用域附加字段（spec §5.2 / §5.6）：episode 请求专属；`downstreamUnscopedStages`
+ *  是「受影响但无法按集切割」的整段下游（S5..S7），服务端**不**标 stale，只显式披露（D6）。 */
+export interface ChainEpisodeScope {
+	episode: number
+	downstreamUnscopedStages: ChainStageId[]
+}
+
 export interface ChainImpact {
 	affectedStages: ChainStageId[]
 	affectedNodeIds: string[]
 	autoRerunStages: ChainStageId[]
 	manualConfirmStages: ChainStageId[]
 	requireReconfirm: boolean
+	episodeScoped?: ChainEpisodeScope
 }
 
 export const CHAIN_AUTO_RERUN_MAX = 3
@@ -249,8 +261,12 @@ export function validateChainPlan(raw: unknown): { ok: true; plan: ChainPlan } |
 	return errors.length ? { ok: false, errors } : { ok: true, plan: p as ChainPlan }
 }
 
-/** spec §6.2 / §8.4：沿 ChainPlan.dependsOn 反向边做传递闭包 BFS（不假设阶段线性）。 */
-export function chainImpact(plan: ChainPlan, fromStage: ChainStageId): ChainImpact {
+/** spec §6.2 / §8.4：沿 ChainPlan.dependsOn 反向边做传递闭包 BFS（不假设阶段线性）。
+ *  spec 2027-01-01-per-episode-impact-rerun-design.md §5.2：`opts.episode` 走集内作用域（D2）——
+ *  只作用于逐集层闭包（S3k→S4k），执行者是「agent 重写该集 + 下一 tick」，不走 stale/autoRerun；
+ *  无 episode 时行为与原实现逐字段相同（回归面为零）。episode 范围校验在服务端（§5.1 D1）。 */
+export function chainImpact(plan: ChainPlan, fromStage: ChainStageId, opts?: { episode?: number }): ChainImpact {
+	if (opts?.episode != null) return chainEpisodeImpact(plan, fromStage, opts.episode)
 	const dependents = new Map<ChainStageId, ChainStageId[]>()
 	for (const contract of plan.stages) {
 		for (const dep of contract.dependsOn) {
@@ -282,5 +298,27 @@ export function chainImpact(plan: ChainPlan, fromStage: ChainStageId): ChainImpa
 		autoRerunStages,
 		manualConfirmStages,
 		requireReconfirm: manualConfirmStages.includes('S4') || manualConfirmStages.includes('S7'),
+	}
+}
+
+/** 集内作用域（spec §5.2 D2）：逐集层闭包 = 整段闭包 ∩ CHAIN_PER_EPISODE_STAGES ∪ {fromStage}。
+ *  `downstreamUnscopedStages` 从整段闭包**派生**（不是硬编码 ['S5','S6','S7']），
+ *  P2-b 把 S5 逐集化后本函数自动收窄。fromStage 不在逐集层 ⇒ 防御性 tripwire
+ *  （服务端 D1 校验应先拦 400 `episode_not_scopable`，走到这里是契约破损）。 */
+function chainEpisodeImpact(plan: ChainPlan, fromStage: ChainStageId, episode: number): ChainImpact {
+	if (!(CHAIN_PER_EPISODE_STAGES as readonly string[]).includes(fromStage)) {
+		throw new Error('episode_not_scopable')
+	}
+	const whole = chainImpact(plan, fromStage)
+	const perEpisode = new Set<string>(CHAIN_PER_EPISODE_STAGES)
+	const affectedStages = [fromStage, ...whole.affectedStages.filter((s) => perEpisode.has(s) && s !== fromStage)]
+	const downstreamUnscopedStages = whole.affectedStages.filter((s) => !affectedStages.includes(s))
+	return {
+		affectedStages,
+		affectedNodeIds: [],
+		autoRerunStages: [],
+		manualConfirmStages: [],
+		requireReconfirm: fromStage === 'S4',
+		episodeScoped: { episode, downstreamUnscopedStages },
 	}
 }
