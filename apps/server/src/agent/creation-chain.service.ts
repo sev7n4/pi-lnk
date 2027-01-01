@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/commo
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import {
+	CHAIN_PER_EPISODE_STAGES,
 	CHAIN_REENTRY_PRECONDITIONS,
 	CHAIN_STAGE_IDS,
 	chainImpact,
@@ -11,7 +12,10 @@ import {
 	compileChainPlan,
 	decideChainStep,
 	deliveryPlanDigest,
+	DISCOVERY_S3_SYNOPSIS_PATTERN,
+	DISCOVERY_S4_SCRIPT_PATTERN,
 	discoverStageArtifacts,
+	discoveryNodeTitle,
 	isVideoTimelineRenderEnabled,
 	resolveVideoModelCapabilities,
 	stageArtifactNodeIds,
@@ -214,6 +218,15 @@ export class ChainStateEvidenceError extends Error {
 export class ChainReentryEvidenceError extends Error {
 	constructor(readonly evidence: string) {
 		super('chain_reentry_evidence_invalid')
+	}
+}
+
+/** 集内影响面校验失败（spec 2027-01-01-per-episode-impact-rerun-design.md §6 reason 闭集）。
+ *  控制器映射为 `BadRequestException(reason)`；reason ∈ episode_not_scopable / episode_out_of_range /
+ *  episode_stage_not_done / episode_node_not_found（episode_invalid 在控制器 parse 层拦）。 */
+export class ChainEpisodeError extends Error {
+	constructor(public readonly reason: string) {
+		super(reason)
 	}
 }
 
@@ -475,9 +488,19 @@ export class CreationChainService {
 		}
 	}
 
-	/** 纯只读影响面预览：零写库，映射所有受影响阶段的 artifactNodeId + artifactNodeIds。 */
-	async previewImpact(chainId: string, plan: ChainPlan, fromStage: ChainStageId): Promise<ChainImpact> {
-		const impact = chainImpact(plan, fromStage)
+	/** 纯只读影响面预览：零写库，映射所有受影响阶段的 artifactNodeId + artifactNodeIds。
+	 *  spec 2027-01-01-per-episode-impact-rerun-design.md §5.1 D1 / §5.3 D3：
+	 *  `opts.episode` 走集内分支（范围/阶段校验与 confirm 完全同款 ⇒ 预览可看 ⇒ 确认必可行）。 */
+	async previewImpact(
+		chainId: string,
+		plan: ChainPlan,
+		fromStage: ChainStageId,
+		opts?: { episode?: number },
+	): Promise<ChainImpact> {
+		const impact = opts?.episode != null
+			? this.episodeScopedImpact(plan, fromStage, opts.episode)
+			: chainImpact(plan, fromStage)
+		if (impact.episodeScoped) return this.previewEpisodeImpact(chainId, impact)
 		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
 		const affectedNodeIds: string[] = []
 		const seen = new Set<string>()
@@ -500,6 +523,113 @@ export class CreationChainService {
 	}
 
 	/**
+	 * 集内 preview / confirm 共用的前置校验 + 节点映射（spec D3）：
+	 * - 每个目标阶段行必须 `done` 或已处于 `running+episode_rerun`（幂等重入）⇒ 否则 `episode_stage_not_done`；
+	 * - episode 范围锚 `Story.episodeCount`（E-3 权威值）⇒ 越界 `episode_out_of_range`；
+	 * - 画布只读快照 + 复用 shared 既有 `DISCOVERY_S3_SYNOPSIS_PATTERN` / `DISCOVERY_S4_SCRIPT_PATTERN`
+	 *   把 `artifactNodeIds` 映射到该集节点（E-1；不在本层重写生产匹配）⇒ 映射不到 `episode_node_not_found`。
+	 */
+	private async assertEpisodeScope(chainId: string, impact: ChainImpact): Promise<string[]> {
+		const scope = impact.episodeScoped!
+		const rows = (await this.prisma.creationChainStage?.findMany?.({ where: { chainId } })) ?? []
+		for (const stageId of impact.affectedStages) {
+			const row = rows.find((x) => x.stageId === stageId)
+			const done = row?.status === 'done'
+			const holding = row?.status === 'running' && row?.detail === 'episode_rerun'
+			if (!done && !holding) throw new ChainEpisodeError('episode_stage_not_done')
+		}
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		const episodeCount = await this.readEpisodeCount(chainId, chain?.sessionId ?? '')
+		if (episodeCount <= 0 || scope.episode > episodeCount) throw new ChainEpisodeError('episode_out_of_range')
+		const snapshot = await this.readCanvasSnapshot(chain?.sessionId ?? '')
+		if (snapshot.outcome !== 'ok') throw new ChainEpisodeError('episode_node_not_found')
+		const padded = String(scope.episode).padStart(2, '0')
+		const patterns: Partial<Record<ChainStageId, RegExp>> = {
+			S3: DISCOVERY_S3_SYNOPSIS_PATTERN,
+			S4: DISCOVERY_S4_SCRIPT_PATTERN,
+		}
+		const affectedNodeIds: string[] = []
+		for (const stageId of impact.affectedStages) {
+			const row = rows.find((x) => x.stageId === stageId)
+			const pattern = patterns[stageId]!
+			const ids = parseArtifactNodeIds(row?.artifactNodeIds) ?? []
+			let hit = false
+			for (const nodeId of ids) {
+				const node = snapshot.canvas.nodes.find((n) => n.id === nodeId)
+				const title = node ? discoveryNodeTitle(node) : ''
+				const m = title ? title.match(pattern) : null
+				if (m?.[1] === padded) {
+					affectedNodeIds.push(nodeId)
+					hit = true
+				}
+			}
+			if (!hit) throw new ChainEpisodeError('episode_node_not_found')
+		}
+		return affectedNodeIds
+	}
+
+	/** 集内 preview：只列该集节点（AC-8 判别式：恰为该集，不含邻集）。 */
+	private async previewEpisodeImpact(chainId: string, impact: ChainImpact): Promise<ChainImpact> {
+		const affectedNodeIds = await this.assertEpisodeScope(chainId, impact)
+		return { ...impact, affectedNodeIds }
+	}
+
+	/** shared `chainImpact` 的集内 tripwire（plain Error）⇒ 服务层契约错误 `ChainEpisodeError` ⇒ 控制器 400。 */
+	private episodeScopedImpact(plan: ChainPlan, fromStage: ChainStageId, episode: number): ChainImpact {
+		try {
+			return chainImpact(plan, fromStage, { episode })
+		} catch (err) {
+			if (err instanceof Error && err.message === 'episode_not_scopable') {
+				throw new ChainEpisodeError('episode_not_scopable')
+			}
+			throw err
+		}
+	}
+
+	/**
+	 * 集内 confirm（spec D4/D5）：目标行 `running + detail='episode_rerun'`，**不**标 stale——
+	 * - 锚点（`artifactNodeId(s)` / `artifactHash`）、`autoRerunCount`、`staleFromStage` 全部不动；
+	 * - `confirmed` 复位 false：让 S4 完成闸在「批准事实丢失」时也能重新征询（冻结场景走 verify/AC-5 闭环）；
+	 * - S3 集内 confirm 同时把 S4 置同款（S4k 依赖 S3k，梗概改了剧本必然要重写）；
+	 * - 幂等：目标行已是 `running+episode_rerun` ⇒ 跳过写库；
+	 * - 执行者 = agent 按用户改稿意图重写该集 + 下一 tick（D4 hold 防假完成），非 stale/autoRerun 机制。
+	 */
+	private async applyEpisodeImpact(
+		chainId: string,
+		plan: ChainPlan,
+		fromStage: ChainStageId,
+		episode: number,
+	): Promise<ChainImpact> {
+		const scoped = this.episodeScopedImpact(plan, fromStage, episode)
+		const preview = await this.previewEpisodeImpact(chainId, scoped)
+		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
+		await this.runInTransaction(async (tx) => {
+			const rows = await tx.creationChainStage.findMany({ where: { chainId } })
+			let anyRowUpdated = false
+			for (const stageId of scoped.affectedStages) {
+				const row = rows.find((x) => x.stageId === stageId)
+				if (!row) continue
+				// 幂等（D5）：目标行已是 running+episode_rerun ⇒ 跳过（返回同一影响面、零行写）
+				if (row.status === 'running' && row.detail === 'episode_rerun') continue
+				await tx.creationChainStage.update({
+					where: { id: row.id },
+					data: { status: 'running', detail: 'episode_rerun', confirmed: false },
+				})
+				anyRowUpdated = true
+			}
+			// 链行只在「确有行变化」或「链不在 running（awaiting_user/needs_repair 凭证据重入）」时写
+			// ⇒ 全幂等重入 = 零写库（AC-7）；非 running 态下即便行未变也要拉回 running（点了要有反应）。
+			if (anyRowUpdated || chain?.state !== 'running') {
+				await tx.creationChain.update({
+					where: { id: chainId },
+					data: { state: 'running', currentStage: scoped.affectedStages[0] ?? 'S1' },
+				})
+			}
+		})
+		return preview
+	}
+
+	/**
 	 * 用户确认影响面后把受影响阶段标 stale（含真实受影响节点清单）。
 	 * ⚠️ 计数裁决：本方法**不**递增 `autoRerunCount`；仅在 tick 实际派发 autoRerun 时事务级递增。
 	 * ⚠️ 状态纪律：非 `running` 态拒绝无证据重置；`awaiting_user` / `needs_repair` 凭**合法前置条件名**
@@ -510,7 +640,7 @@ export class CreationChainService {
 		chainId: string,
 		plan: ChainPlan,
 		fromStage: ChainStageId,
-		opts?: { evidence?: string },
+		opts?: { evidence?: string; episode?: number },
 	): Promise<ChainImpact> {
 		const chain = await this.prisma.creationChain?.findUnique?.({ where: { id: chainId } })
 		const reentry = chain?.state === 'needs_repair'
@@ -525,6 +655,7 @@ export class CreationChainService {
 				throw new ChainStateEvidenceError(chain.state)
 			}
 		}
+		if (opts?.episode != null) return this.applyEpisodeImpact(chainId, plan, fromStage, opts.episode)
 		const preview = await this.previewImpact(chainId, plan, fromStage)
 		await this.runInTransaction(async (tx) => {
 			const rows = await tx.creationChainStage.findMany({ where: { chainId } })
@@ -1016,6 +1147,22 @@ export class CreationChainService {
 				return { kind: 'handoff', stageId, reason: 'stage_artifact_stalled' }
 			}
 			return { kind: 'noop' }
+		}
+		// ③' 集内重跑 hold（spec 2027-01-01-per-episode-impact-rerun-design.md D4）：阶段 detail=episode_rerun
+		//    且当前内容摘要（E-2：与 done 时同一 `computeArtifactHash` 口径）== 上次 `artifactHash`
+		//    ⇒ **noop hold**（防「确认即假完成」；行不变、链 updatedAt 不刷新）。
+		//    内容已变 ⇒ 不在此清 detail（done / holdPartialStage / markRepair 路径都会覆写 detail）⇒ 走既有路径。
+		{
+			const stageFact = facts.stages.find((x) => x.stageId === stageId)
+			if (stageFact?.detail === 'episode_rerun') {
+				const sorted = [...discovery.found].sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+				const currentHash = sorted.length === 1
+					? this.computeArtifactHash(sorted[0]!.content)
+					: this.computeArtifactHash(JSON.stringify(sorted.map((f) => [f.nodeId, f.content])))
+				if (stageFact.artifactHash && currentHash === stageFact.artifactHash) {
+					return { kind: 'noop' }
+				}
+			}
 		}
 		// ④ 集号集合判定（S3 / S4；2027-01-01 规格 D2/D3）：SSOT = `Story.episodeCount`（既有列，零迁移）。
 		//    唯一口径 `classifyEpisodeSet`（shared）：`invalid` 才判死；`partial` = 逐集进行中（running）。

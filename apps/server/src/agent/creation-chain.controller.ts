@@ -3,7 +3,8 @@ import { CHAIN_STAGE_IDS, type ChainFormat, type ChainImpact, type ChainStageId 
 import { chainPlanDigest } from '@lnkpi/shared/creationChain.server'
 import { AuthGuard } from '../auth/auth.guard'
 import { PrismaService } from '../prisma/prisma.service'
-import { ChainConfirmError, ChainReentryEvidenceError, ChainStateEvidenceError, CreationChainService, storyProjectGateError } from './creation-chain.service'
+import { ChainConfirmError, ChainReentryEvidenceError, ChainEpisodeError,
+	ChainStateEvidenceError, CreationChainService, storyProjectGateError } from './creation-chain.service'
 import { CreationChainRunner } from './creation-chain.runner'
 
 /** POST impact/preview|confirm 仅允许从 S1..S6 回溯（S7 为终态，无下游）。 */
@@ -137,19 +138,40 @@ export class CreationChainController {
 
 	private async runPreviewImpact(
 		chainId: string,
-		body: { fromStage?: unknown },
+		body: { fromStage?: unknown; episode?: unknown },
 		userId: string,
 	): Promise<ChainImpact> {
 		const { chain, fromStage } = await this.assertImpactRequest(chainId, body, userId)
+		const episode = this.parseEpisode(body)
 		const plan = this.service.compilePlan(chain.format as 'drama_short' | 'drama_long')
-		return this.service.previewImpact(chainId, plan, fromStage)
+		try {
+			return await this.service.previewImpact(chainId, plan, fromStage, { episode })
+		} catch (err) {
+			if (err instanceof ChainEpisodeError) throw new BadRequestException(err.reason)
+			throw err
+		}
+	}
+
+	/** spec 2027-01-01-per-episode-impact-rerun-design.md D1：episode 可选正整数；
+	 *  形态非法 ⇒ 400 `episode_invalid`；范围/阶段/节点校验在 service（锚 `Story.episodeCount` 与画布）。 */
+	private parseEpisode(body: { episode?: unknown }): number | undefined {
+		const raw = body?.episode
+		if (raw == null || raw === '') return undefined
+		const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw !== '' ? Number(raw) : Number.NaN
+		if (!Number.isInteger(n) || n < 1) {
+			throw new BadRequestException({
+				reason: 'episode_invalid',
+				message: 'episode_invalid：episode 必须是正整数',
+			})
+		}
+		return n
 	}
 
 	/** 用户显式确认影响面后才真正标 stale，并立即纳入 runner 活跃集合（G-3 ≤5s）。 */
 	@Post(':chainId/impact/confirm')
 	async confirmChainImpact(
 		@Param('chainId') chainId: string,
-		@Body() body: { fromStage?: unknown; evidence?: unknown },
+		@Body() body: { fromStage?: unknown; evidence?: unknown; episode?: unknown },
 		@Req() req: { user: { sub: string } },
 	): Promise<ChainImpact> {
 		const { chain, fromStage } = await this.assertImpactRequest(chainId, body, req.user.sub)
@@ -157,14 +179,16 @@ export class CreationChainController {
 			throw new BadRequestException('chain is terminal')
 		}
 		const evidence = typeof body?.evidence === 'string' ? body.evidence : undefined
+		const episode = this.parseEpisode(body)
 		const plan = this.service.compilePlan(chain.format as 'drama_short' | 'drama_long')
 		try {
-			const impact = await this.service.applyImpact(chainId, plan, fromStage, { evidence })
+			const impact = await this.service.applyImpact(chainId, plan, fromStage, { evidence, episode })
 			this.runner?.register(chain.id)
 			return impact
 		} catch (err) {
 			if (err instanceof ChainStateEvidenceError) throw new BadRequestException(err.message)
 			if (err instanceof ChainReentryEvidenceError) throw new BadRequestException(err.message)
+			if (err instanceof ChainEpisodeError) throw new BadRequestException(err.reason)
 			throw err
 		}
 	}
