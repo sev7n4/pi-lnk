@@ -10,6 +10,7 @@
  *   S5 圆角字面量棘轮：border-radius:<n>px 全仓计数 ≤ 基线（只减不增）
  *   S6 滑槽拇指对比度：白实心 + 双主题成对描边，不得回退与卡片同色的 surface-base
  *   S7 弹层次级 pill：设置面不再出现方角 el-button type="primary"，收敛到 AppPillButton tone="plain"
+ *   S8 B2 B/C/D 卡片与气泡面圆角：消费 --lnk-radius-card / --lnk-radius-bubble，不得回退字面量
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -44,8 +45,8 @@ const SWITCH_ALLOWLIST: string[] = []
  */
 const SLIDER_ALLOWLIST: string[] = []
 
-/** 圆角字面量基线（2026-12-31 实测 256 → 2027-01-01 实测 255，只减不增）。 */
-const RADIUS_LITERAL_BASELINE = 255
+/** 圆角字面量基线（2026-12-31 实测 256 → 2027-01-01 B3 实测 255 → B2 B/C/D 实测 236，只减不增）。 */
+const RADIUS_LITERAL_BASELINE = 236
 
 describe('参考表面 · 形状令牌（S1）', () => {
   const expected: Array<[string, RegExp]> = [
@@ -211,5 +212,45 @@ describe('参考表面 · 弹层次级 pill（S7）', () => {
 
   it('渠道行「保存」消费 tone="plain" size="sm" 次级 pill', () => {
     expect(DIALOG).toMatch(/<AppPillButton[\s\S]{0,160}tone="plain"[\s\S]{0,160}size="sm"[\s\S]{0,120}保存/)
+  })
+})
+
+describe('参考表面 · B2 B/C/D 卡片与气泡面圆角（S8）', () => {
+  /** 用户 2027-01-01 拍板「先做 B、C、D」（A 类画布节点卡暂不动）。 */
+  const CONTRACTS: Array<[string, string, string]> = [
+    // B 类 · 侧栏 / 抽屉内容卡 → 20px 卡片口径
+    ['components/agent/AgentSideRail.vue', '.connector-sheet-card', 'var(--lnk-radius-card)'],
+    ['components/agent/AgentSideRail.vue', '.agent-panel-floating', 'var(--lnk-radius-card)'],
+    ['components/agent/AgentSideRail.vue', '.thread-history-sheet', 'var(--lnk-radius-card)'],
+    ['components/agent/AgentSideRail.vue', '.thread-history-item', 'var(--lnk-radius-card)'],
+    ['components/agent/AgentSideRail.vue', '.agent-input-dock', 'var(--lnk-radius-card)'],
+    ['components/agent/AgentSideRail.vue', '.attach-card', 'var(--lnk-radius-card) var(--lnk-radius-card) 0 0'],
+    ['components/media/MediaInspectorDrawer.vue', '.media-inspector-preview', 'var(--lnk-radius-card)'],
+    ['components/media/MediaInspectorDrawer.vue', '.media-inspector-l2', 'var(--lnk-radius-card)'],
+    ['components/media/MediaInspectorDrawer.vue', '.media-inspector-diag-tech', 'var(--lnk-radius-card)'],
+    // C 类 · 移动端发现页卡片 → 20px 卡片口径
+    ['components/mobile/DiscoverPane.vue', '.skeleton-card', 'var(--lnk-radius-card)'],
+    ['components/mobile/DiscoverPane.vue', '.row-item', 'var(--lnk-radius-card)'],
+    // 用户气泡 + D 类 · 通知 / 气泡小面 → 14px 气泡口径
+    ['components/agent/AgentSideRail.vue', '.agent-bubble-user', 'var(--lnk-radius-bubble)'],
+    ['components/notice/DockNoticeLayer.vue', '.dock-notice-card', 'var(--lnk-radius-bubble)'],
+    ['components/canvas/MultiSelectToolbar.vue', '.group-color-dropdown', 'var(--lnk-radius-bubble)'],
+    ['components/canvas/refine/RefineDock.vue', '.refine-dock__select-menu', 'var(--lnk-radius-bubble)'],
+    ['components/canvas/refine/RefineOutpaintDock.vue', '.outpaint-dock', 'var(--lnk-radius-bubble)'],
+    ['components/canvas/refine/RefineOutpaintDock.vue', '.outpaint-dock__model-menu', 'var(--lnk-radius-bubble)'],
+    ['components/canvas/dock-studio/shared/GuidePickerPopover.vue', '.guide-picker-popover', 'var(--lnk-radius-bubble)'],
+    ['components/canvas/refine/RefineToolRail.vue', '.refine-rail__fly', 'var(--lnk-radius-bubble)'],
+  ]
+
+  it.each(CONTRACTS)('%s %s 消费 %s，无圆角字面量回退', (rel, selector, expected) => {
+    const src = readFileSync(join(SRC, rel), 'utf8')
+    const re = new RegExp(
+      `^[ \\t]*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^{}]*)\\}`,
+      'gm',
+    )
+    const blocks = [...src.matchAll(re)].filter((m) => /border-radius\s*:/.test(m[1] ?? ''))
+    expect(blocks, `${rel} 缺少含 border-radius 的 ${selector} 规则块`).toHaveLength(1)
+    const decl = blocks[0]![1]!.match(/border-radius\s*:\s*([^;]+);/)?.[1]?.trim()
+    expect(decl, `${rel} ${selector} 圆角漂移`).toBe(expected)
   })
 })

@@ -287,7 +287,7 @@ function onEscape(event: KeyboardEvent) {
   z-index: 50;
   width: min(288px, calc(100vw - 24px));
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: var(--lnk-radius-bubble);
 }
 
 .guide-picker-popover--below-end {

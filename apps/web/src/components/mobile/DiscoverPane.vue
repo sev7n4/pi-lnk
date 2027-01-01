@@ -314,7 +314,7 @@ onMounted(fetchWorks)
 
 .skeleton-card {
   aspect-ratio: 3 / 4;
-  border-radius: 16px;
+  border-radius: var(--lnk-radius-card);
   background: var(--lnk-surface-raised);
 }
 
@@ -350,7 +350,7 @@ onMounted(fetchWorks)
   align-items: center;
   gap: 12px;
   border: 0.5px solid var(--lnk-border-subtle);
-  border-radius: 14px;
+  border-radius: var(--lnk-radius-card);
   padding: 15px 14px;
   background: var(--lnk-surface-raised);
   color: var(--lnk-text-primary);
