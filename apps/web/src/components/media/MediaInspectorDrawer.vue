@@ -1126,7 +1126,7 @@ async function copyValue(text: string) {
 
 .media-inspector-preview {
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--lnk-radius-card);
   border: 1px solid var(--neo-border);
   background: rgba(0, 0, 0, 0.25);
 }
@@ -1227,7 +1227,7 @@ async function copyValue(text: string) {
 
 .media-inspector-l2 {
   border: 1px solid var(--neo-border);
-  border-radius: 10px;
+  border-radius: var(--lnk-radius-card);
   padding: 8px 10px;
 }
 
@@ -1323,7 +1323,7 @@ async function copyValue(text: string) {
 
 .media-inspector-diag-tech {
   border: 1px solid var(--neo-border);
-  border-radius: 10px;
+  border-radius: var(--lnk-radius-card);
   padding: 8px 10px;
 }
 

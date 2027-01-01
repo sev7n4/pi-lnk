@@ -5089,7 +5089,7 @@ defineExpose({
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  border-radius: var(--lnk-radius-card);
 }
 
 .agent-side-rail {
@@ -5136,7 +5136,7 @@ defineExpose({
   height: min(680px, calc(100vh - 72px));
   max-width: calc(100vw - 32px);
   border: 1px solid var(--lnk-border-default);
-  border-radius: 20px;
+  border-radius: var(--lnk-radius-card);
   background: var(--lnk-surface-overlay);
   box-shadow: var(--lnk-shadow-lg);
   backdrop-filter: blur(28px) saturate(1.4);
@@ -5520,7 +5520,7 @@ defineExpose({
   overflow-y: auto;
   padding: 12px;
   border: 0.5px solid var(--lnk-border-subtle);
-  border-radius: 12px;
+  border-radius: var(--lnk-radius-card);
   background: var(--lnk-surface-canvas);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
 }
@@ -5536,7 +5536,7 @@ defineExpose({
   width: 100%;
   padding: 10px 12px;
   border: 0.5px solid transparent;
-  border-radius: 12px;
+  border-radius: var(--lnk-radius-card);
   background: transparent;
   color: var(--lnk-text-primary);
   text-align: left;
@@ -5818,7 +5818,7 @@ defineExpose({
      长 URL / 宽表格 token 会把卡片撑出容器（页面整体横移的推手之一） */
   min-width: 0;
   border: 1px solid var(--agent-user-border);
-  border-radius: 16px;
+  border-radius: var(--lnk-radius-bubble);
   background: var(--agent-user-bg);
   color: var(--agent-user-text);
   box-shadow: var(--agent-user-shadow);
@@ -6153,7 +6153,7 @@ defineExpose({
   padding: 10px 12px;
   overflow: visible;
   border: 1px solid var(--lnk-border-default);
-  border-radius: 18px;
+  border-radius: var(--lnk-radius-card);
   background: var(--lnk-surface-glass);
   backdrop-filter: blur(var(--lnk-glass-blur)) saturate(1.5);
   -webkit-backdrop-filter: blur(var(--lnk-glass-blur)) saturate(1.5);
@@ -6445,7 +6445,7 @@ defineExpose({
     bottom: 0;
     width: auto;
     z-index: 90;
-    border-radius: 16px 16px 0 0;
+    border-radius: var(--lnk-radius-card) var(--lnk-radius-card) 0 0;
     padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   }
 }

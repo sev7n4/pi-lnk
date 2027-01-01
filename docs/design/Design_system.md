@@ -427,7 +427,7 @@ IP 形象的原型是墨鱼（cuttlefish）。选它不是因为可爱，是因�
 **视觉基准**：`FontSizeSettingsPanel.vue`（字体大小设置面板，暗 / 亮双主题截图已拍板）。
 **规格**：`docs/superpowers/specs/2026-12-31-settings-surface-reference-design.md`。
 **原语**：`apps/web/src/components/ui/`（`AppCard` / `AppSwitch` / `AppSlider` / `AppPillButton` / `AppIconButton`）。
-**守卫**：`apps/web/src/styles/reference-surface.test.ts`（S1–S7）。
+**守卫**：`apps/web/src/styles/reference-surface.test.ts`（S1–S8）。
 
 | 维度 | 值 | 令牌 / 原语 |
 |---|---|---|
@@ -444,8 +444,9 @@ IP 形象的原型是墨鱼（cuttlefish）。选它不是因为可爱，是因�
 2027-01-01 收尾：设置/表单面剩余开关与滑槽（`AutoApprovePanel` / `VideoSettingsSelector` / `AudioVoiceSettingsSelector` / `SkillDiscoverPanel` / `StoriesPage`）已迁到原语；同日 P3 · B1 将最后 9 处画布工具滑槽（笔刷 / 播放进度 / 裁剪微调 / 网格与连线设置）也迁到 `AppSlider` ⇒ **全站滑槽唯一实现 = `AppSlider`（S4 白名单清零）**。
 2027-01-01 拇指对比度修复：原 `surface-base` 填充与所在卡片完全同色（双主题均 1.00:1）⇒ ○ 融进背景，像刻度而非可拖动手柄；改为白实心 + 双主题成对描边（暗 `rgba(255,255,255,.28)`，亮 `rgba(23,25,35,.45)`）后，暗色拇指对卡 17.3:1、亮色描边合成 2.88:1 + `shadow-sm`，与 `AppSwitch` 恒白旋钮同族。因 S4 白名单已清零且零消费方覆写拇指样式，**改 `AppSlider` 一处即全站所有滑槽同步生效**。
 2027-01-01 P3 · B3 收尾：设置/弹层面两处 `el-button type="primary"` 全部收敛到 `AppPillButton`——`ProviderConfigDialog` 渠道行「保存」→ `tone="plain" size="sm"`（次操作沿用既有 accent 令牌、零新颜色），`StoriesPage` 新建故事弹层「创建并进入画布」→ `tone="accent"`（单屏一个 accent 主操作）；S7 白名单清零。
+2027-01-01 P3 · B2（B/C/D 类，用户拍板「先做 B、C、D」，A 类画布节点卡暂缓）：19 处卡片面 / 气泡面圆角字面量收敛到成对令牌——B 侧栏/抽屉内容卡（`AgentSideRail`、`MediaInspectorDrawer`）与 C 移动端发现卡（`DiscoverPane`）→ `var(--lnk-radius-card)`（20px），用户气泡 `.agent-bubble-user` 与 D 通知/下拉气泡面（`DockNoticeLayer`、`MultiSelectToolbar`、`RefineDock`、`RefineOutpaintDock`、`GuidePickerPopover`、`RefineToolRail`）→ `var(--lnk-radius-bubble)`（14px）；面板内小按钮/色块/输入框与 A 类 `.neo-node` 均保持现状。S5 字面量基线 255 → 236；新增 S8 逐选择器钉死 19 处接线。
 其余页面按批次迁移（P3 单独立项）；**新代码一律消费原语与形状令牌**，禁止手写 `role="switch"` / `type="range"` / 新增圆角字面量（S3–S5 棘轮只减不增）。
-⚠️ 本节形状值取代 §3.1 按钮表与 §3.3 卡片中的旧值**仅限上述适用面**；全站级替换尚未进行。
+⚠️ 本节形状值取代 §3.1 按钮表与 §3.3 卡片中的旧值**仅限上述适用面与已迁移的 B/C/D 类**；A 类画布节点卡及全站级替换尚未进行。
 
 ---
 

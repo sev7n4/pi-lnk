@@ -81,7 +81,7 @@ function onClose(n: DockNotice) {
   display: flex;
   background: #ffffff;
   border: 1px solid rgba(17, 24, 39, 0.08);
-  border-radius: 12px;
+  border-radius: var(--lnk-radius-bubble);
   box-shadow: 0 10px 30px rgba(17, 24, 39, 0.16);
   overflow: hidden;
   color: #1f2329;
