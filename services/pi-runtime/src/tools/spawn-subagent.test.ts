@@ -294,3 +294,42 @@ describe("spawn_subagent mode 分支 + collect_subagent_result", () => {
 		assert.equal(SUBAGENT_TOOL_WHITELIST.has("collect_subagent_result"), false);
 	});
 });
+
+describe("P2-c spawn profile 参数（spec §3.1）", () => {
+	it("profile=writer 透传 coordinator（runner 捕获 opts.profile）", async () => {
+		const c = new SubagentCoordinator();
+		let capturedProfile: unknown;
+		c.attach({
+			runSubagent: async (_k: string, _t: string, opts?: { profile?: unknown }) => {
+				capturedProfile = opts?.profile;
+				return { report: "写完", turns: 2, durationMs: 5, status: "completed" as const };
+			},
+		});
+		const tool = createSpawnSubagentTool(c, new Metrics());
+		const res = await tool.execute("c1", { task: "写 EP01", profile: "writer" } as never, noopUpdate, { piSessionKey: "k" } as never, invocation as never, chordCtx as never);
+		assert.equal(textOf(res).ok, true);
+		assert.equal(capturedProfile, "writer");
+	});
+	it("不传 profile ⇒ 显式注入 explore（可观测缺省）", async () => {
+		const c = new SubagentCoordinator();
+		let capturedProfile: unknown = "unset";
+		c.attach({
+			runSubagent: async (_k: string, _t: string, opts?: { profile?: unknown }) => {
+				capturedProfile = opts?.profile;
+				return { report: "ok", turns: 1, durationMs: 1, status: "completed" as const };
+			},
+		});
+		const tool = createSpawnSubagentTool(c, new Metrics());
+		await tool.execute("c2", { task: "调研" } as never, noopUpdate, { piSessionKey: "k" } as never, invocation as never, chordCtx as never);
+		assert.equal(capturedProfile, "explore", "工具层显式注入缺省（runSubagent 侧仍兜底）");
+	});
+	it("schema：parameters 含 profile 枚举且非法值不在 union 内（fail-closed 面）", () => {
+		const tool = createSpawnSubagentTool(new SubagentCoordinator(), new Metrics());
+		const params = tool.parameters as { properties: { profile?: { anyOf?: unknown[]; enum?: string[] } } };
+		const prof = params.properties.profile;
+		assert.ok(prof, "profile 参数存在");
+		const literals = JSON.stringify(prof);
+		assert.ok(literals.includes("writer") && literals.includes("explore"), "枚举含 explore/writer");
+		assert.ok(!literals.includes("boss"), "非法值不在 schema");
+	});
+});

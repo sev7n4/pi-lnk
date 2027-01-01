@@ -16,6 +16,7 @@ export const TOOL_PRESENTATION: Record<string, ToolPresentation> = {
   get_generation_status: { icon: '⏱', verb: '查看生成状态' },
   get_generation_diagnostic: { icon: '🩺', verb: '诊断生成问题' },
   get_canvas_layout: { icon: '🗺', verb: '查看画布布局' },
+  check_continuity: { icon: '🩹', verb: '连续性自检' },
   list_generation_tasks: { icon: '📋', verb: '查看生成任务' },
   list_user_assets: { icon: '📁', verb: '查看素材库' },
   // write（创作/编辑）

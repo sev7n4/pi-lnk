@@ -1659,6 +1659,16 @@ export class AgentCanvasToolsController {
     return { code: 0, message: 'ok', data }
   }
 
+  /** P2-c 层①：确定性连续性自检（缺料 = ok:false 合法判定；episode 形态非法才 400）。 */
+  @Post('check-continuity')
+  async checkContinuity(@Body() dto: { sessionId?: string; episode?: number }) {
+    const data = await this.tools.checkContinuity({
+      sessionId: String(dto?.sessionId ?? ''),
+      episode: dto?.episode as number,
+    })
+    return { code: 0, message: 'ok', data }
+  }
+
   // VISP S-7：read_media 取图（无状态透传取图加载器，uploads 唯一取图点）
   @Post('read-media')
   async readMedia(@Body() dto: ReadMediaDto) {

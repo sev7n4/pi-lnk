@@ -440,3 +440,4 @@ export * from './connectors/manifest.js'
 // 网页内容抓取路由与热度排序纯函数（spec 2027-01-01-web-content-fetch-trending）。
 export * from './webContentRoute'
 export * from './webTrendingRank'
+export * from "./continuity-check.js"

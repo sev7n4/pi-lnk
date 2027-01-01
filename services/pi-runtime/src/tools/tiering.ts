@@ -97,6 +97,10 @@ export const ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
 	// 两者互相配合（trending → fetch），必须同时常驻（本文件铁律：常驻不得给延迟领域凑部分答案）。
 	"fetch_web_content",
 	"web_trending",
+	// P2-c（spec 2027-01-01-p2c-writer-subrun-continuity §3.2）：确定性连续性自检，tier=read；
+	// skill drama-script-writing 0.9.0 写手协议按名字点名（写完必须自调）⇒ 按「被点名 ⇒ 必须常驻」
+	// 准绳提常驻；主会话（审校/裁决场景）与 writer profile 子会话共用同一工具，schema 小。
+	"check_continuity",
 	"recall_memory",
 	// 记忆写（2026-10-03 生产取证）：save_memory 是 prompt-registry 规则
 	// memory_scope.tail.md 直接约束行为的工具（「默认仅本画布，只有偏好/品牌/暗号才用
