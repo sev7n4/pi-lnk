@@ -136,9 +136,11 @@ describe('CreationChainStrip · 七阶段骨架与诚实性', () => {
     expect(COMPONENT).toContain('artifactNodeId')
     expect(COMPONENT).toMatch(/defineEmits<\{ 'locate-node': \[nodeId: string\]; 'edit-storyboard': \[nodeId: string\] \}>\(\)/)
     expect(COMPONENT).toContain("emit('locate-node', nodeId)")
-    // S5 产物「编辑分镜脚本」入口（spec §9.1）：仅 S5 且存在真实产物锚点时渲染，点击 emit 节点 id 给页面开浮层
-    expect(COMPONENT).toContain("stage.stageId === 'S5' && stage.artifactNodeId")
-    expect(COMPONENT).toContain("emit('edit-storyboard', stage.artifactNodeId)")
+    // S5「编辑分镜脚本」入口（spec §9.1 + 2027-01-01 规格 §2 A）：S5 行常驻渲染（不再依赖 artifactNodeId——
+    // 表单是 data.storyboard 的唯一写者，入口依赖已发现产物就是死锁）；无锚点 emit ''（新建模式），有锚点 emit 节点 id
+    expect(COMPONENT).toContain("v-if=\"stage.stageId === 'S5'\"")
+    expect(COMPONENT).toContain("emit('edit-storyboard', stage.artifactNodeId ?? '')")
+    expect(COMPONENT).toContain(':data-edit-storyboard-node-id="stage.artifactNodeId ?? \'\'"')
     expect(COMPONENT).toContain('编辑分镜脚本')
     expect(COMPONENT).toContain('creationChainApi.previewImpact')
     expect(COMPONENT).toContain('creationChainApi.confirmImpact')

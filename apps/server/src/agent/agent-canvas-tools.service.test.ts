@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
-import { IMPORT_PLACE_MARGIN, rectsOverlap, unionNodeBBox, STUDIO_MODEL_CATALOG, type CanvasData, type StudioModelEntry } from '@lnkpi/shared'
+import { IMPORT_PLACE_MARGIN, rectsOverlap, unionNodeBBox, STUDIO_MODEL_CATALOG, discoverStageArtifacts, type CanvasData, type StudioModelEntry } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { PersistRemoteService } from '../assets/persist-remote.service'
 import { StudioService } from '../studio/studio.service'
@@ -3785,6 +3785,115 @@ describe('AgentCanvasToolsService', () => {
           items: [{ key: 'doc', title: '文档', targetType: 'text', format: 'jsx' }],
         } as never),
       ).rejects.toThrow(/plain, markdown, html/)
+    })
+  })
+
+  describe('分镜元数据通道 storyboard（2027-01-01 规格 §2 B）', () => {
+    it('AC-1：text 节点带 storyboard.modelKey ⇒ data.storyboard 真落库，且 S5 发现命中', async () => {
+      const res = await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '分镜表 · 杯盏之间',
+        content: '# 分镜表 · 杯盏之间',
+        storyboard: { modelKey: 'agnes-video-v2.0' },
+      })
+      const node = canvas.nodes.find((n) => n.id === res.nodeId)
+      expect(node, '节点必须真落库').toBeTruthy()
+      // 归一后写回目录 modelKey（与 node.videoModel 的 platform:: 编码 ref 不同：机检吃裸 modelKey）
+      expect(node!.data.storyboard).toMatchObject({ modelKey: 'agnes-video-v2.0' })
+      const discovered = discoverStageArtifacts(canvas, 'S5')
+      expect(discovered.outcome).toBe('discovered')
+      expect(discovered.found.map((f) => f.nodeId)).toContain(res.nodeId)
+    })
+
+    it('AC-1b：更新既有节点时 storyboard 合并写（不丢既有 assetNodeIds 等 meta）', async () => {
+      const created = await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '分镜表',
+        content: '分镜表正文',
+      })
+      // 模拟表单/资产侧先写入了 meta（客户端 PATCH 产物）
+      const target = canvas.nodes.find((n) => n.id === created.nodeId)!
+      target.data = { ...target.data, storyboard: { assetNodeIds: ['asset-1'], modelKey: 'old-model' } }
+      await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '分镜表',
+        nodeId: created.nodeId,
+        storyboard: { modelKey: 'agnes-video-v2.0' },
+      })
+      const node = canvas.nodes.find((n) => n.id === created.nodeId)!
+      expect(node.data.storyboard).toMatchObject({ assetNodeIds: ['asset-1'], modelKey: 'agnes-video-v2.0' })
+    })
+
+    it('AC-2a：非 text 节点携带 storyboard ⇒ fail-closed 400（不静默丢弃）', async () => {
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'image',
+          prompt: 'a cat',
+          storyboard: { modelKey: 'agnes-video-v2.0' },
+        }),
+      ).rejects.toThrow(/不可写 storyboard/)
+      expect(sessionUpdate).not.toHaveBeenCalled()
+    })
+
+    it('AC-2b：storyboard 白名单外键（script/table/assetNodeIds）⇒ fail-closed 400', async () => {
+      for (const key of ['script', 'table', 'assetNodeIds', 'nodeBindings']) {
+        await expect(() =>
+          svc.upsertMediaNode({
+            sessionId: 's1',
+            userId: 'u1',
+            targetType: 'text',
+            prompt: '分镜表',
+            content: '正文',
+            storyboard: { modelKey: 'agnes-video-v2.0', [key]: 'x' },
+          }),
+        ).rejects.toThrow(/不支持的字段/)
+      }
+      expect(sessionUpdate).not.toHaveBeenCalled()
+    })
+
+    it('AC-3：modelKey 不在用户可选视频模型清单 / 未知名 ⇒ 400（与 update_node R-2/R-3 同口径）', async () => {
+      // seedance-2.0 在静态目录里，但不在本用例 providerBootstrap 的 selectableVideoModels 清单内
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表',
+          content: '正文',
+          storyboard: { modelKey: 'seedance-2.0' },
+        }),
+      ).rejects.toThrow(/不在可选视频模型清单内/)
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表',
+          content: '正文',
+          storyboard: { modelKey: 'no-such-video-model' },
+        }),
+      ).rejects.toThrow(/未知模型/)
+      expect(sessionUpdate).not.toHaveBeenCalled()
+    })
+
+    it('不带 storyboard 时不写 storyboard 键（存量语义不变）', async () => {
+      const res = await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '只有标题',
+        content: '正文',
+      })
+      const node = canvas.nodes.find((n) => n.id === res.nodeId)!
+      expect('storyboard' in node.data).toBe(false)
     })
   })
 })

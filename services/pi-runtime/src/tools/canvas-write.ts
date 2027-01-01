@@ -44,7 +44,7 @@ const CREATE_NODES_BATCH_ALLOWED_TYPES: ReadonlySet<string> = new Set(["image", 
  * 写工具的规范参数名（闸门一别名归一的基准表）。
  * 与各自 `parameters: Type.Object({...})` 的声明**逐字一致** ⇒ 改 schema 时必须同步改这里。
  */
-const UPSERT_MEDIA_NODE_FIELDS = ["target_type", "prompt", "title", "node_id", "content", "format"] as const;
+const UPSERT_MEDIA_NODE_FIELDS = ["target_type", "prompt", "title", "node_id", "content", "format", "storyboard"] as const;
 const SET_NODE_TEXT_FIELDS = ["node_id", "prompt", "content", "format"] as const;
 
 
@@ -222,6 +222,30 @@ export function createCanvasWriteTools(
 						},
 					),
 				),
+				// 2027-01-01（spec 2027-01-01-storyboard-script-reachability §2 B）：
+				// 分镜表 text 节点的机检输入元数据（**仅** model_key / gateway_model_id）。
+				// 作用：S5 发现（data.storyboard 数据驱动）与 S5 机检的 modelKey 闸在
+				// 「表单首次保存之前」就有合法输入，打破「入口要 artifactNodeId、artifactNodeId
+				// 要 data.storyboard、data.storyboard 只有表单能写」的死锁。
+				storyboard: Type.Optional(
+					Type.Object(
+						{
+							model_key: Type.Optional(
+								Type.String({
+									description:
+										"Target video model ref for the S5 分镜表 node (must come from list_model_options(modality='video')).",
+								}),
+							),
+							gateway_model_id: Type.Optional(
+								Type.String({ description: "Optional upstream gateway model id of the selected video model." }),
+							),
+						},
+						{
+							description:
+								"TEXT NODES ONLY: storyboard machine-check input metadata (model_key / gateway_model_id). Pass it in the same call that creates the S5 分镜表 text node; script/table/assetNodeIds are NOT writable here.",
+						},
+					),
+				),
 			}),
 			// 闸门一：别名归一（上游原生 prepareArguments 落点，见 write-intent-guard.ts 头注）。
 			// 生产观测模型会传 `type`（8 次）而不是 `target_type` ⇒ 当前被静默忽略 ⇒ 节点类型丢失。
@@ -235,6 +259,7 @@ export function createCanvasWriteTools(
 					node_id?: string
 					content?: string
 					format?: string
+					storyboard?: { model_key?: string; gateway_model_id?: string }
 				},
 				_u,
 				tc: LnkpiToolContext,
@@ -253,6 +278,27 @@ export function createCanvasWriteTools(
 				setIfPresent(body, "nodeId", p.node_id);
 				setIfPresent(body, "content", p.content);
 				setIfPresent(body, "format", p.format);
+				// 2027-01-01：storyboard 元数据（仅 model_key / gateway_model_id；其余键报错回喂，不静默丢弃）。
+				if (p.storyboard !== undefined) {
+					if (!p.storyboard || typeof p.storyboard !== "object" || Array.isArray(p.storyboard)) {
+						throw new Error(
+							"upsert_media_node: storyboard must be an object { model_key?, gateway_model_id? }",
+						);
+					}
+					const unknownKeys = Object.keys(p.storyboard).filter(
+						(k) => k !== "model_key" && k !== "gateway_model_id",
+					);
+					if (unknownKeys.length) {
+						throw new Error(
+							`upsert_media_node: unsupported storyboard field(s): ${unknownKeys.join(", ")} ` +
+								"(only model_key / gateway_model_id; script/table/assetNodeIds are form/asset-manager territory)",
+						);
+					}
+					const sb: Record<string, unknown> = {};
+					setIfPresent(sb, "modelKey", p.storyboard.model_key);
+					setIfPresent(sb, "gatewayModelId", p.storyboard.gateway_model_id);
+					if (Object.keys(sb).length) body.storyboard = sb;
+				}
 				const done = await client.post("/agent/internal/upsert-media-node", body);
 				// 闸门三：服务端已从画布 SSOT 读回并比对；不通过 ⇒ 报错回喂模型（自愈重试）。
 				// ⚠️ 不通过时**不能**返回 ok:true —— 那正是原事故的形态（入参回声当成功证据）。

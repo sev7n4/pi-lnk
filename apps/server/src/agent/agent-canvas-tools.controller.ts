@@ -58,6 +58,18 @@ class UpsertMediaNodeDto {
   @IsString()
   format?: string
 
+  /**
+   * 2027-01-01（spec 2027-01-01-storyboard-script-reachability §2 B）：分镜表 text 节点的
+   * 机检输入元数据（**只允许** modelKey / gatewayModelId，白名单在 service 里 fail-closed 校验）。
+   *
+   * 用 `@IsObject()` 而非嵌套 DTO 类：全局 ValidationPipe 是 `whitelist: true`，嵌套 DTO 会把
+   * 白名单外的键**静默剥掉**（`script` / `table` 之类传进来就消失，不报错）——那正好是
+   * 「不静默丢弃」纪律要拦的形态。保留原对象让 service 逐键报 400。
+   */
+  @IsOptional()
+  @IsObject()
+  storyboard?: Record<string, unknown>
+
   @IsOptional()
   position?: { x: number; y: number }
 
