@@ -1,6 +1,6 @@
 import { Body, Controller, Inject, Optional, Post, UseGuards } from '@nestjs/common'
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Length, Max, Min, ValidateNested } from 'class-validator'
-import { Type } from 'class-transformer'
+import { Transform, Type } from 'class-transformer'
 import { TEXT_NODE_FORMATS, type VideoPromptPresetData } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { AgentCanvasToolsService, BATCH_NODES_MAX } from './agent-canvas-tools.service'
@@ -1094,30 +1094,35 @@ class FetchWebContentDto {
 }
 
 /** runtime 侧 Tavily 检索结果项（凭据只在 runtime；DTO 不接收 api_key）。 */
-class TavilySearchResultDto {
+export class TavilySearchResultDto {
   @IsOptional()
   @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.slice(0, 300) : value))
   @Length(0, 300)
   title?: string
 
   @IsOptional()
   @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.slice(0, 2048) : value))
   @Length(0, 2048)
   url?: string
 
+  /** Tavily 摘要实测可超 1000 字；入口先截断，避免把真实检索结果误判为 400。 */
   @IsOptional()
   @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.slice(0, 1000) : value))
   @Length(0, 1000)
   content?: string
 
   @IsOptional()
   @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.slice(0, 64) : value))
   @Length(0, 64)
   published_date?: string
 }
 
 /** 热度发现（`web_trending`，规格 2027-01-01 §3.2）。 */
-class WebTrendingDto {
+export class WebTrendingDto {
   @IsString()
   userId!: string
 
