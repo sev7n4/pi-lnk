@@ -7,6 +7,10 @@ export type ContinuityCheckResult =
 
 const SECTIONS = ["分场清单", "与大纲出入", "人物状态", "已发生事件", "待兑现承诺"] as const;
 
+/** 账本节点标题契约（skill drama-script-writing 0.8.0：`本集流水 · EPnn · <剧名>`；
+ *  与 S3/S4 发现器互斥——账本标题**不得**以 EPnn 开头，详见 skill「账本边界」小节）。 */
+export const DISCOVERY_LEDGER_PATTERN = /^本集流水\s*·\s*EP(\d{2})\s*·\s*/;
+
 function section(ledger: string, title: string): string {
 	const m = ledger.match(new RegExp(`##\\s*${title}\\s*\\n([\\s\\S]*?)(?=\\n##\\s|$)`));
 	return m?.[1]?.trim() ?? "";
@@ -22,6 +26,15 @@ function promises(sectionText: string): { episode: string; text: string }[] {
 	return out;
 }
 
+/** 账本「人物状态」人物抽取（missingCharacters 比对与 roster 累计共用同一解析，单一真源）。 */
+export function ledgerCharacters(ledgerText: string): string[] {
+	const present = section(ledgerText, "人物状态")
+		.split("\n")
+		.map((l) => l.match(/^-\s*([^\s（(]+)/)?.[1]?.trim() ?? "")
+		.filter(Boolean);
+	return present;
+}
+
 export function checkContinuity(scriptText: string, ledgerText: string, roster: string[]): ContinuityCheckResult {
 	const ledger = (ledgerText ?? "").trim();
 	if (!ledger)
@@ -30,10 +43,7 @@ export function checkContinuity(scriptText: string, ledgerText: string, roster: 
 	if (missing.length > 0)
 		return { ok: false, code: "ledger_malformed", detail: `五小节缺失：${missing.join("/")}` };
 
-	const present = section(ledger, "人物状态")
-		.split("\n")
-		.map((l) => l.match(/^-\s*([^\s（(]+)/)?.[1]?.trim() ?? "")
-		.filter(Boolean);
+	const present = ledgerCharacters(ledger);
 	const missingCharacters = present.filter((n) => n && !scriptText.includes(n));
 
 	const brokenPromises = promises(section(ledger, "待兑现承诺"))

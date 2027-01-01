@@ -67,6 +67,11 @@ import {
 	compareWriteIntent,
 	type WriteVerifiedEvidence,
 	seedAudioDubbingLanguageLabel,
+	checkContinuity,
+	DISCOVERY_LEDGER_PATTERN,
+	DISCOVERY_S4_SCRIPT_PATTERN,
+	ledgerCharacters,
+
 } from '@lnkpi/shared'
 // D-1：node:crypto 版失效传播纯函数走 subpath（web-safe barrel 不含它）
 import { changedNodeIdsFromOps, computeNodeContentHash as sharedComputeNodeContentHash, propagateStale } from '@lnkpi/shared/canvas/lineage.server'
@@ -1103,6 +1108,50 @@ export class AgentCanvasToolsService {
     if (!node) throw new NotFoundException('节点不存在')
     // 上下游是该节点的一等属性；拆第二个读工具只会迫使模型记住"读节点要调两次"
     return { ...node, ...relationsForNode(canvas, node.id) }
+  }
+
+  /**
+   * P2-c 层① 确定性连续性自检（spec 2027-01-01-p2c-writer-subrun-continuity §3.2）。
+   * 定位口径（单一真源 = shared 发现器模式）：剧本 = DISCOVERY_S4_SCRIPT_PATTERN + 集号；
+   * 账本 = DISCOVERY_LEDGER_PATTERN + (episode-1)；roster = 累计 episode<k 全部账本「人物状态」人物集。
+   * 缺料是**合法判定结果**（ok:false），不抛 500；episode 形态非法才 400。
+   */
+  async checkContinuity(input: { sessionId: string; episode: number }) {
+    const episode = input?.episode
+    if (!Number.isInteger(episode) || episode < 1 || episode > 99) {
+      throw new BadRequestException('episode_invalid：episode 必须是 1..99 的整数')
+    }
+    const { canvas } = await this.loadSession(input.sessionId)
+    const titleOf = (n: { data?: { title?: unknown } }) => String(n.data?.title ?? '')
+    const bodyOf = (n: { data?: { content?: unknown } }) => String(n.data?.content ?? '')
+
+    const scriptNode = canvas.nodes.find(
+      (n) => n.type === 'text' && (() => {
+        const m = DISCOVERY_S4_SCRIPT_PATTERN.exec(titleOf(n))
+        return m ? Number(m[1]) === episode : false
+      })(),
+    )
+    if (!scriptNode || !bodyOf(scriptNode).trim()) {
+      return { ok: false as const, code: 'ledger_malformed' as const, detail: `script_not_found：EP${String(episode).padStart(2, '0')} 剧本节点不存在或正文为空` }
+    }
+
+    const prevEp = episode - 1
+    const ledgerNodes = canvas.nodes.filter((n) => n.type === 'text' && DISCOVERY_LEDGER_PATTERN.test(titleOf(n)))
+    const prevLedger = ledgerNodes.find((n) => {
+      const m = DISCOVERY_LEDGER_PATTERN.exec(titleOf(n))
+      return m ? Number(m[1]) === prevEp : false
+    })
+    if (!prevLedger || !bodyOf(prevLedger).trim()) {
+      return { ok: false as const, code: 'ledger_malformed' as const, detail: `ledger_not_found：EP${String(prevEp).padStart(2, '0')} 账本节点（本集流水 · EP${String(prevEp).padStart(2, '0')} · 剧名）不存在或为空` }
+    }
+    const roster = [...new Set(ledgerNodes
+      .filter((n) => {
+        const m = DISCOVERY_LEDGER_PATTERN.exec(titleOf(n))
+        return m ? Number(m[1]) < episode : false
+      })
+      .flatMap((n) => ledgerCharacters(bodyOf(n))))]
+
+    return checkContinuity(bodyOf(scriptNode), bodyOf(prevLedger), roster)
   }
 
   /** VISP S-7：read_media 取图（无状态：不查库，只读 uploads 本地盘，唯一取图点）。 */
