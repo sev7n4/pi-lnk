@@ -13,7 +13,9 @@
  *      **旧整段交接句**（S4 剧本消费 S3 节点 id 全集 / 先回读全部 EPnn 梗概 / 全部梗概落盘后自动接力 S4）
  *      必须已删除（防回流）；
  *   ④ description 与反例划界原文保持不变（广告 / 带货 / UGC 口播 / 企业宣传不走本 skill，硬分流）；
- *   ⑤ 变异自检：把关键句改坏一处，本脚本必须 exit 1（Minor 16：经环境变量注入变异文本，
+ *   ⑤ 0.8.0（P0-skill）：references 九文件存在 + SKILL.md 引用；写手协议与「只观测不硬拦」关键句；
+ *      付费卡点话术（卡点付费 / 一卡 / 二卡 / 付费点过密）必须已从**正文**删除（防回流）；
+ *   ⑥ 变异自检：把关键句改坏一处，本脚本必须 exit 1（Minor 16：经环境变量注入变异文本，
  *      绝不改写被跟踪的 SKILL.md，无信号中断残留风险）。
  *
  * 判据用 markdown 容错正则（允许 `**` / 反引号 / 空白夹断字面串），避免格式微调误报。
@@ -54,7 +56,7 @@ function checkContract(text: string): string[] {
   }
 
   // 版本与 description 硬分流原文
-  expect('version 必须为 "0.7.0"', /^version:\s*"0\.7\.0"\s*$/m)
+  expect('version 必须为 "0.8.0"', /^version:\s*"0\.8\.0"\s*$/m)
   const descLine = text.split(/\r?\n/).find((l) => l.startsWith('description: '))
   if (!descLine) {
     missing.push('找不到 description 行')
@@ -75,8 +77,8 @@ function checkContract(text: string): string[] {
   if (!synopsisRow) missing.push('分层表缺 `EPnn 梗概 · <剧名>` 节点命名')
   if (!scriptRow) missing.push('分层表缺 `EPnn 剧本 · <剧名>` 节点命名')
   if (!ledgerRow) missing.push('分层表缺 `本集流水 · EPnn · <剧名>` 账本节点命名')
-  if (outlineRow && mdPattern('人物关系 + 反转轮换表 + 卡点位置').test(outlineRow) === false) {
-    missing.push('分层表「全剧大纲」行未与分集梗概拆分（应只含人物关系 + 反转轮换表 + 卡点位置）')
+  if (outlineRow && mdPattern('人物关系 + 反转轮换表 + 留存钩子位置').test(outlineRow) === false) {
+    missing.push('分层表「全剧大纲」行未与分集梗概拆分（应只含人物关系 + 反转轮换表 + 留存钩子位置）')
   }
   if (outlineRow && outlineRow.includes('分集梗概')) {
     missing.push('分层表「全剧大纲」行仍内嵌分集梗概')
@@ -104,7 +106,24 @@ function checkContract(text: string): string[] {
   expect('缺少「全 N 集清单摘要」冻结口径', mdPattern('全 N 集清单摘要'))
   expect('缺少冻结后摘要不符判 `script_modified_after_freeze`', mdPattern('script_modified_after_freeze'))
 
-  // ③' 防回流：0.6.0 的整段交接句必须已从**正文**删除（变更记录里的历史记述不算）
+  // ④ 0.8.0（P0-skill）：写手协议 + rubric 只观测声明 + references 引用
+  expect('缺少写手协议「写 EPk 前只读三样」', mdPattern('写 EPk 前只读三样'))
+  expect('缺少写手协议自评引用 rubric-script-doctor', mdPattern('references/rubric-script-doctor.md'))
+  expect('缺少「只观测不硬拦」声明（LLM 评分不作硬门）', mdPattern('只观测不硬拦'))
+  for (const ref of [
+    'method-short-drama.md',
+    'method-long-form.md',
+    'template-s2-outline.md',
+    'template-s3-episode.md',
+    'rubric-editor.md',
+    'rubric-continuity.md',
+    'rubric-compliance.md',
+    'rubric-produce.md',
+  ]) {
+    expect(`缺少 references 引用 ${ref}`, mdPattern(`references/${ref}`))
+  }
+
+  // ③' 防回流：0.6.0 的整段交接句 + 0.8.0 的付费卡点话术必须已从**正文**删除（变更记录里的历史记述不算）
   const body = text.split(/\r?\n##\s*变更记录/)[0] ?? text
   for (const legacy of [
     'S4 剧本消费 S3 节点 id 全集',
@@ -112,6 +131,38 @@ function checkContract(text: string): string[] {
     '全部梗概节点非空正文落盘后自动接力 S4',
   ]) {
     if (mdPattern(legacy).test(body)) missing.push(`旧整段交接句仍在（0.7.0 必须删除）：「${legacy}」`)
+  }
+  // ⚠️ 「无付费墙」是 0.8.0 的正当商业模式声明，不在负向清单；「卡点付费 / 一卡 / 二卡 / 付费点过密」是付费墙话术
+  for (const legacy of ['卡点付费', '一卡', '二卡', '付费点过密']) {
+    if (mdPattern(legacy).test(body)) missing.push(`付费卡点话术仍在（0.8.0 必须删除）：「${legacy}」`)
+  }
+  return missing
+}
+
+/** 0.8.0：references 九文件存在 + 各含其关键标题（文件级检查，不参与文本变异）。 */
+function checkReferences(): string[] {
+  const missing: string[] = []
+  const files: Array<[string, string]> = [
+    ['method-short-drama.md', '完播节奏'],
+    ['method-long-form.md', '反转设计'],
+    ['template-s2-outline.md', '反转类型轮换表'],
+    ['template-s3-episode.md', '本集流水'],
+    ['rubric-editor.md', '责编'],
+    ['rubric-script-doctor.md', '五项诊断'],
+    ['rubric-continuity.md', '账本比对清单'],
+    ['rubric-compliance.md', '红线'],
+    ['rubric-produce.md', '可拍性'],
+  ]
+  for (const [file, title] of files) {
+    const path = resolve(root, 'skills/drama-script-writing/references', file)
+    let content = ''
+    try {
+      content = readFileSync(path, 'utf8')
+    } catch {
+      missing.push(`缺少 references/${file}`)
+      continue
+    }
+    if (!content.includes(title)) missing.push(`references/${file} 缺关键标题「${title}」`)
   }
   return missing
 }
@@ -133,7 +184,7 @@ if (process.env[SELFTEST_ENV] === '1') {
 }
 
 const original = readFileSync(skillPath, 'utf8')
-const errors = checkContract(original)
+const errors = [...checkContract(original), ...checkReferences()]
 if (errors.length) {
   console.error(errors.join('\n'))
   process.exit(1)
@@ -150,6 +201,9 @@ const mutationTargets = [
   ['逐集原样重写', '一次性写定稿'],
   ['本集流水 · EPnn · <剧名>', '流水账本'],
   ['全 N 集清单摘要', '单节点正文摘要'],
+  ['写 EPk 前只读三样', '写 EPk 前读全量剧本'],
+  ['只观测不硬拦', 'rubric 作机器硬门'],
+  ['留存钩子位置', '卡点付费位置'],
 ] as const
 for (const [needle, broken] of mutationTargets) {
   if (!original.includes(needle)) {

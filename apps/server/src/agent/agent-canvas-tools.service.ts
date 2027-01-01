@@ -1273,6 +1273,8 @@ export class AgentCanvasToolsService {
        * 与 format 同款处置：仅 text 合法、fail-closed、缺省不写键（存量语义不变）。
        */
       content?: string
+      /** 分镜机检输入元数据（2027-01-01 规格 §2 B）：仅 text 合法、白名单在 upsertMediaNode 校验。 */
+      storyboard?: Record<string, unknown>
     }>
     /** SP-A：批内连边。端点按「本批 key → 既有节点 id」序解析；未解析 fail-closed 整体 400。 */
     edges?: Array<{ source: string; target: string }>
@@ -1363,6 +1365,11 @@ export class AgentCanvasToolsService {
         if (nodeType !== 'text') throw new BadRequestException('仅 text 节点可携带 content')
         nodeData.content = item.content
         nodeData.status = 'completed'
+      }
+      // 分镜机检输入元数据（2027-01-01 规格 §2 B）：仅 text 合法、fail-closed、缺省不写键。
+      if (item.storyboard && typeof item.storyboard === 'object' && Object.keys(item.storyboard).length) {
+        if (nodeType !== 'text') throw new BadRequestException('仅 text 节点可携带 storyboard')
+        nodeData.storyboard = item.storyboard
       }
       actions.push({
         type: 'add_node',
@@ -1463,6 +1470,12 @@ export class AgentCanvasToolsService {
     content?: string
     /** 正文格式（仅 text）；与 content 同现时声明渲染格式。 */
     format?: string
+    /**
+     * 2027-01-01（spec 2027-01-01-storyboard-script-reachability §2 B）：分镜表 text 节点的
+     * 机检输入元数据（**只允许** modelKey / gatewayModelId）。让 S5 发现（`data.storyboard`
+     * 数据驱动）与 S5 机检的 modelKey 闸在「表单首次保存之前」就有合法输入。
+     */
+    storyboard?: Record<string, unknown>
     position?: { x: number; y: number }
     stage?: boolean
   }): Promise<{ nodeId: string; actions: CanvasAction[]; writeVerified?: WriteVerifiedEvidence }> {
@@ -1485,6 +1498,50 @@ export class AgentCanvasToolsService {
     }
     if (input.format !== undefined) assertTextNodeFormat(input.format)
 
+    // 2027-01-01（spec 2027-01-01-storyboard-script-reachability §2 B）：
+    // 「分镜机检输入元数据」写入通道 —— 只允许 modelKey / gatewayModelId；仅 text 节点；
+    // 白名单外键 / 非 text / 模型不在可选清单 ⇒ 400 fail-closed（不静默丢弃）。
+    let storyboardMeta: { modelKey?: string; gatewayModelId?: string } | undefined
+    if (input.storyboard !== undefined && input.storyboard !== null) {
+      if (typeof input.storyboard !== 'object' || Array.isArray(input.storyboard)) {
+        throw new BadRequestException('storyboard 必须是对象 { modelKey?, gatewayModelId? }')
+      }
+      if (targetType !== 'text') {
+        throw new BadRequestException(
+          `媒体节点（${targetType}）不可写 storyboard；分镜元数据只属于 S5 分镜表 text 节点`,
+        )
+      }
+      const allowedStoryboardKeys = new Set(['modelKey', 'gatewayModelId'])
+      const unknownKeys = Object.keys(input.storyboard).filter((k) => !allowedStoryboardKeys.has(k))
+      if (unknownKeys.length) {
+        throw new BadRequestException(
+          `storyboard 不支持的字段：${unknownKeys.join(', ')}（仅允许 modelKey / gatewayModelId；` +
+            'script / table / assetNodeIds / nodeBindings 不由 agent 写入）',
+        )
+      }
+      const rawModelKey =
+        typeof input.storyboard.modelKey === 'string' ? input.storyboard.modelKey.trim() : ''
+      const rawGateway =
+        typeof input.storyboard.gatewayModelId === 'string' ? input.storyboard.gatewayModelId.trim() : ''
+      storyboardMeta = {}
+      if (rawModelKey) {
+        // 与 update_node 的 R-2 / R-3 同口径：归一 + 必须在用户可选视频模型清单内。
+        const normalized = normalizeModelRef('video', rawModelKey)
+        if (!normalized || normalized.fallback) {
+          throw new BadRequestException(`storyboard.modelKey 未知模型：${rawModelKey}`)
+        }
+        const selectable = await this.selectableModels(input.userId)
+        if (!selectable.video.includes(normalized.ref)) {
+          throw new BadRequestException(
+            `storyboard.modelKey "${rawModelKey}" 不在可选视频模型清单内（先调 list_model_options(modality='video')）`,
+          )
+        }
+        storyboardMeta.modelKey = normalized.modelName
+      }
+      if (rawGateway) storyboardMeta.gatewayModelId = rawGateway
+      if (Object.keys(storyboardMeta).length === 0) storyboardMeta = undefined
+    }
+
     const { canvas } = await this.loadOwnedSession(input.sessionId, input.userId)
     const existing = input.nodeId
       ? canvas.nodes.find((n) => n.id === input.nodeId)
@@ -1505,6 +1562,16 @@ export class AgentCanvasToolsService {
         data.content = input.content
         data.status = 'completed'
         if (input.format !== undefined) data.format = input.format
+      }
+      if (storyboardMeta) {
+        // 合并写：保留既有 meta（assetNodeIds / script / table 由表单与 H-2 资产派发维护）。
+        const prev = (existing.data as Record<string, unknown> | undefined)?.storyboard
+        data.storyboard = {
+          ...(prev && typeof prev === 'object' && !Array.isArray(prev)
+            ? (prev as Record<string, unknown>)
+            : {}),
+          ...storyboardMeta,
+        }
       }
       const actions: CanvasAction[] = [
         {
@@ -1534,6 +1601,7 @@ export class AgentCanvasToolsService {
           prompt: input.prompt,
           ...(hasContent ? { content: input.content } : {}),
           ...(input.format !== undefined ? { format: input.format } : {}),
+          ...(storyboardMeta ? { storyboard: storyboardMeta as Record<string, unknown> } : {}),
           position: input.position,
         },
       ],

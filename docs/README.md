@@ -149,6 +149,8 @@
 | [`superpowers/plans/2027-01-01-per-episode-script-pipeline.md`](./superpowers/plans/2027-01-01-per-episode-script-pipeline.md) | **逐集剧本流水线实施计划**——M1 shared 纯函数与决策修订 → M2 冻结 v2 → M3 服务端逐集事实与完成闸 → M4 skill 0.7.0 与门禁同改 → M5 web 标签与合并部署（需授权）；每里程碑含变异自检与 AC 映射 | 活资产 —— 实施依据（待执行） |
 | [`superpowers/specs/2027-01-01-per-episode-impact-rerun-design.md`](./superpowers/specs/2027-01-01-per-episode-impact-rerun-design.md) | **逐集粒度影响面与重跑规格（P2-a，已实现待合并授权）**——`chainImpact` 加 episode 作用域（无 episode 逐字段零回归）+ 集内 confirm `running+episode_rerun`（不标 stale、不放大整段）+ hold 防假完成（内容摘要未变 ⇒ noop）+ S5..S7 披露语义；D1–D8 决策、1 张结构图、AC-1–AC-9、§14 一处待确认裁决 | 活资产 —— 实施依据（已实现） |
 | [`superpowers/plans/2027-01-01-per-episode-impact-rerun.md`](./superpowers/plans/2027-01-01-per-episode-impact-rerun.md) | **逐集影响面与重跑实施计划**——M1 shared episode 作用域 → M2 server 校验/preview/confirm/hold（含变异自检）→ M3 web 按集模式 → M4 文档门禁与 PR（合并部署需授权）；含 AC 映射表 | 活资产 —— 实施依据（M1–M3 已完成） |
+| [`superpowers/specs/2027-01-01-p0-skill-references-design.md`](./superpowers/specs/2027-01-01-p0-skill-references-design.md) | **P0-skill 规格已实现**——`drama-script-writing` 重构为「协议 + references」（九文件，照抄 drama-character-turnaround 先例）+ 删付费卡点方法论（免费完播节奏替换）+ 写手协议逐集化 + QA 闸门挂五视角 rubric（只观测不硬拦）；D1–D6 决策、AC-1–6 | 活资产 —— 实施依据（已实现） |
+| [`superpowers/plans/2027-01-01-p0-skill-references.md`](./superpowers/plans/2027-01-01-p0-skill-references.md) | **P0-skill 实施计划**——M1 SKILL.md 0.8.0 → M2 references 九文件 → M3 门禁同步（合并与 runtime 部署需授权） | 活资产 —— 实施依据（已完成） |
 
 ## 保留的目录
 

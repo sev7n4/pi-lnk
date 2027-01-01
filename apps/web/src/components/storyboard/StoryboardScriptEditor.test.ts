@@ -54,12 +54,15 @@ function validScript(overrides: Partial<StoryboardScript> = {}): StoryboardScrip
   }
 }
 
-function mountEditor(script: StoryboardScript | null, opts: { modelKey?: string } = {}) {
+function mountEditor(
+  script: StoryboardScript | null,
+  opts: { modelKey?: string; nodeId?: string } = {},
+) {
   const patch = vi.fn().mockResolvedValue({ ok: true })
   const wrapper = mount(StoryboardScriptEditor, {
     props: {
       sessionId: 'session-1',
-      nodeId: 'node-s5',
+      nodeId: 'nodeId' in opts ? opts.nodeId : 'node-s5',
       meta: script ? { script, modelKey: opts.modelKey ?? MODEL } : null,
       modelKey: opts.modelKey,
       patch,
@@ -215,5 +218,69 @@ describe('StoryboardScriptEditor · 交互与保存闸门', () => {
     expect(validateStoryboardTable(content, { maxDuration: 12 }).ok).toBe(true)
     expect(wrapper.find('[data-testid="save-notice"]').text()).toBe('已保存，资产拆分由资产管理继续')
     expect(wrapper.emitted('saved')?.[0]?.[0]).toMatchObject({ content })
+  })
+
+  it('新建模式（AC-6）：未选模型 ⇒ 下拉可选项含目录视频模型；保存禁用且不发 PATCH', () => {
+    const { wrapper, patch } = mountEditor(null, { nodeId: undefined })
+    const options = wrapper.findAll('[data-testid="target-model"] option').map((n) => (n.element as HTMLOptionElement).value)
+    expect(options[0]).toBe('')
+    expect(options).toContain(MODEL)
+    expect(wrapper.find('[data-testid="save-storyboard"]').attributes('disabled')).toBeDefined()
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('新建模式（AC-6）：下拉选模型后能力随动、空壳表单按新模型重排默认方案；空拍点仍守门 ⇒ 补内容后保存只发 add_node', async () => {
+    const { wrapper, patch } = mountEditor(null, { nodeId: undefined })
+    // 未选模型：能力为 null
+    expect(wrapper.find('[data-testid="model-hint"]').text()).toContain('未选目标视频模型')
+    // 选择目标模型（与 /provider/bootstrap、list_model_options 同一目录真源）
+    await wrapper.find('[data-testid="target-model"]').setValue(MODEL)
+    expect(wrapper.find('[data-testid="model-hint"]').text()).toContain(MODEL)
+    expect(wrapper.find('[data-testid="model-hint"]').text()).toContain('单镜最长 12s')
+    // 空壳表单按新模型重排：90s ⇒ 7×12 + 6，全部可保存
+    expect(wrapper.find('[data-testid="foot-count"]').text()).toBe('分镜数：8')
+    // 重排后的默认方案拍点全空 ⇒ 仍被校验守门（与既有「空 action/lighting/camera 阻断」口径一致）
+    expect(wrapper.find('[data-testid="save-storyboard"]').attributes('disabled')).toBeDefined()
+    // 补齐全部拍点内容（每分镜 1 拍）
+    const actions = wrapper.findAll('[data-role="beat-action"]')
+    const lightings = wrapper.findAll('[data-role="beat-lighting"]')
+    const cameras = wrapper.findAll('[data-role="beat-camera"]')
+    expect(actions).toHaveLength(8)
+    for (let i = 0; i < actions.length; i++) {
+      await actions[i]!.setValue(`动作${i + 1}`)
+      await lightings[i]!.setValue('暖金主光')
+      await cameras[i]!.setValue('近景固定')
+    }
+    expect(wrapper.find('[data-testid="save-storyboard"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="save-storyboard"]').trigger('click')
+    await flushPromises()
+    expect(patch).toHaveBeenCalledTimes(1)
+    const [sessionId, ops] = patch.mock.calls[0] as [
+      string,
+      Array<{ type: string; payload: { id: string; nodeType?: string; data: Record<string, unknown> } }>,
+    ]
+    expect(sessionId).toBe('session-1')
+    expect(ops).toHaveLength(1)
+    expect(ops[0]!.type).toBe('add_node')
+    expect(ops[0]!.payload.nodeType).toBe('text')
+    const data = ops[0]!.payload.data
+    expect(Object.keys(data).sort()).toEqual(['content', 'storyboard', 'title'])
+    for (const key of Object.keys(data)) expect(SERVER_OWNED_NODE_DATA_KEYS.has(key)).toBe(false)
+    expect(data.title).toBe('EP01 分镜脚本')
+    expect((data.storyboard as Record<string, unknown>).modelKey).toBe(MODEL)
+    expect(validateStoryboardTable(data.content as string, { maxDuration: 12 }).ok).toBe(true)
+    expect(wrapper.emitted('saved')?.[0]?.[0]).toMatchObject({ created: true })
+    expect((wrapper.emitted('saved')?.[0]?.[0] as { nodeId?: string }).nodeId).toBe(ops[0]!.payload.id)
+  })
+
+  it('新建模式（AC-6）：用户已编辑内容时切换模型不重排（不覆盖输入）', async () => {
+    const { wrapper } = mountEditor(null, { nodeId: undefined })
+    // 先编辑动作字段（空壳被打破）
+    const action = wrapper.find('[data-role="beat-action"]')
+    await action.setValue('沈知意举杯')
+    await wrapper.find('[data-testid="target-model"]').setValue(MODEL)
+    // 编辑内容被保留（未被默认方案覆盖），分镜数仍为 1
+    expect((wrapper.find('[data-role="beat-action"]').element as HTMLInputElement).value).toBe('沈知意举杯')
+    expect(wrapper.find('[data-testid="foot-count"]').text()).toBe('分镜数：1')
   })
 })

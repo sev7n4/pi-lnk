@@ -14,8 +14,10 @@ import {
   buildStoryboardSaveOps,
   emptyBeat,
   initStoryboardScript,
+  isPristineStoryboardScript,
   nextUnitId,
   resolveStoryboardCapabilities,
+  storyboardNodeTitle,
   useStoryboardScript,
 } from './useStoryboardScript'
 
@@ -149,6 +151,48 @@ describe('useStoryboardScript · 纯函数', () => {
     expect(built.storyboard).not.toHaveProperty('deliveryPlan')
     expect(built.storyboard).not.toHaveProperty('status')
   })
+
+  it('buildStoryboardSaveOps：无 nodeId（新建模式）⇒ add_node 建 text 节点，data 只含 title/content/storyboard（AC-5）', () => {
+    const script = validScript({ episode: 3 })
+    const built = buildStoryboardSaveOps({ script, newId: () => 'text-new-1' })
+    expect(built.created).toBe(true)
+    expect(built.nodeId).toBe('text-new-1')
+    expect(built.ops).toEqual([
+      {
+        type: 'add_node',
+        payload: {
+          id: 'text-new-1',
+          nodeType: 'text',
+          data: { title: 'EP03 分镜脚本', content: built.content, storyboard: built.storyboard },
+        },
+      },
+    ])
+    const data = (built.ops[0] as { payload: { data: Record<string, unknown> } }).payload.data
+    for (const key of Object.keys(data)) expect(SERVER_OWNED_NODE_DATA_KEYS.has(key)).toBe(false)
+    // 新建路径的序列化串同样必须过真实 validateStoryboardTable（跨层接线断言）
+    const tableCheck = validateStoryboardTable(built.content, { maxDuration: 12 })
+    expect(tableCheck.ok, JSON.stringify(tableCheck.errors)).toBe(true)
+  })
+
+  it('storyboardNodeTitle：EP 号补两位；缺省/非法回 1', () => {
+    expect(storyboardNodeTitle(3)).toBe('EP03 分镜脚本')
+    expect(storyboardNodeTitle(undefined)).toBe('EP01 分镜脚本')
+    expect(storyboardNodeTitle(0)).toBe('EP01 分镜脚本')
+  })
+
+  it('isPristineStoryboardScript：单分镜全空 = 空壳；任何编辑过内容 = 非空壳（模型切换重排守门）', () => {
+    // 未选模型的单分镜兜底 = 空壳
+    const pristine = initStoryboardScript({ recommendedDurationSec: 90 })
+    expect(pristine.units).toHaveLength(1)
+    expect(isPristineStoryboardScript(pristine)).toBe(true)
+    // 任一字段编辑过 ⇒ 非空壳
+    pristine.units[0]!.beats[0]!.action = '举杯'
+    expect(isPristineStoryboardScript(pristine)).toBe(false)
+    // 多分镜 / 多拍 ⇒ 非空壳
+    const twoUnits = initStoryboardScript({ storyboard: { script: validScript() }, modelKey: MODEL })
+    twoUnits.units.push(validUnit('02'))
+    expect(isPristineStoryboardScript(twoUnits)).toBe(false)
+  })
 })
 
 describe('useStoryboardScript · 保存闸门（Q7）', () => {
@@ -245,6 +289,19 @@ describe('useStoryboardScript · 保存闸门（Q7）', () => {
     const result = await api.save()
     expect(result).toEqual({ ok: false, message: 'network down' })
     expect(api.saving.value).toBe(false)
+  })
+
+  it('新建模式（无 nodeId）save ⇒ PATCH 只含 add_node，返回 created 节点 id（AC-5 保存闸门）', async () => {
+    const patch = vi.fn().mockResolvedValue({ ok: true })
+    const api = useStoryboardScript({ sessionId: 's1', modelKey: MODEL, meta: null, patch })
+    api.script.value = validScript()
+    const result = await api.save()
+    expect(result.ok).toBe(true)
+    expect(result.created).toBe(true)
+    expect(result.nodeId).toMatch(/^text-/)
+    expect(patch).toHaveBeenCalledTimes(1)
+    const ops = patch.mock.calls[0]![1] as Array<{ type: string }>
+    expect(ops.map((o) => o.type)).toEqual(['add_node'])
   })
 
   it('emptyBeat 默认返回空台词/空音效（空 = 不写「无」的数据形态）', () => {
