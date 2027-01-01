@@ -1,125 +1,123 @@
-# P2-c 写手隔离子 run 与连续性审校 — 设计规格
+# P2-c 写手隔离子 run 与连续性审校 — 设计规格（v2）
 
-> 日期：2027-01-01 · 状态：草案（待用户裁决 §8 三点后进入实施）
-> 上游：`2026-12-31-script-writing-skill-benchmark-review-discussion.md`（M4 写手隔离、§6.7 权宜与长期）
-> 前置事实：P0-skill（#1227）已落会话内「写手协议」0.8.0；P2-a/P2-b（#1226/#1231）已落按集回溯覆盖 S3/S4/S5。
-> 本包 = 把「写手协议」从主会话权宜升级为**真隔离执行路径**，并把「连续性审校」从纯 LLM rubric 升级为**确定性校验器 + LLM 只报**双层。
+> 日期：2027-01-01 · 状态：草案 v2（待用户裁决 §8 三点后进入实施）
+> v1 → v2：D1 从「server 编排派生独立会话」**推翻重选**为「runtime 内 spawn_subagent writer profile（fork 裁剪 + 写面白名单）」，依据与逐条自我否定见 `docs/discussion/2027-01-01-p2c-spec-review-agent-engineering.md`（上游 fork 原语 / C4 二期预留 / runSubagent 工具面定制点 / 行业对标四项取证）。
+> 前置事实：C4 spawn_subagent 只读 Explore 型一期；P0-skill 写手协议 0.8.0 会话内权宜；P2-b（#1231）逐集契约。
 
 ## 0. 配图索引
 
-**摘要**：**D1 写手子 run**——server 编排派生**独立 pi-runtime 会话**（独立上下文、独立 threadId），工具面收窄为「画布读写子集」，输入 = 上下文最小集，输出 = 直接落画布既有节点（EPk 剧本节点 + 本集流水账本节点）+ 结构化回执（分场清单 + 与大纲出入）。**不修改 `spawn_subagent`**（其只读白名单是 C4 安全边界，硬编码不可禁用）。**D2 连续性审校双层**——①确定性账本比对（纯函数，EPk 剧本抽取项 vs EP(k-1) 账本「人物状态/已发生事件/待兑现承诺」）产出结构化差异报告；②LLM 审校按 `rubric-continuity.md` 只报不拦。层① 差异注入子 run 重写轮或主会话（§8 裁决点 3）。主上下文零膨胀：主会话只拿结构化回执，不消费剧本全文。
+**摘要**：写手子 run = `spawn_subagent` 的 **writer profile**——runtime 内 fork 裁剪（上下文最小集）+ 写面白名单（todo_write / get_node / set_node_text / upsert_media_node / check_continuity）+ 独立三件套（TTL 10min / turn 40 / 并发 1）；写手直接落画布既有契约节点并自调确定性工具 `check_continuity` 自改一次；终报告 = 结构化回执经 barrier 回注主会话。**server 零新编排服务**（v1 的 writer-run.service / dispatch_writer_episode 整体砍掉）。连续性审校双层 = `check_continuity` 确定性工具（纯函数，锚定既有账本+剧本节点，主会话与写手共用）+ `rubric-continuity.md` LLM 只报不拦。主上下文零膨胀。
 
 | 图号 | 说明 |
 |---|---|
-| 图 1 | 写手子 run 与主链的关系：派发 → 独立上下文执行 → 落画布 → 回执 + 账本比对（§3.1） |
-
-**图 1 · 写手子 run 与主链的关系**
-
-```mermaid
-graph TD
-    A[主会话<br>creation-chain S3/S4] -- 派发（D3 触发） --> B[写手子 run<br>独立 pi-runtime 会话]
-    B -- 上下文最小集 --> C[(画布<br>S2骨架/梗概/四清单/账本/EPk-1)]
-    B -- 直接落节点 --> C
-    B -- 结构化回执 --> A
-    C -- 账本比对（纯函数） --> D[连续性差异报告]
-    D -- 注入重写轮/主会话 --> B
-```
+| 图 1 | 写手子 run v2 形态：profile 化 fork 派生 → 落画布 → 确定性自检 → 回执回流（§3.1） |
 
 正文交叉引用：§3.1（图 1）。
 
+**图 1 · 写手子 run v2：profile 化 fork 派生 → 落画布 → 确定性自检 → 回执回流**
+
+```mermaid
+graph TD
+    A[主会话<br>skill 写手协议驱动] -- spawn_subagent<br>profile=writer + trimEntries --> B[写手子 run<br>fork 裁剪到上下文最小集]
+    B -- 白名单写工具 --> C[(画布<br>EPk 剧本节点 + 本集流水账本节点)]
+    B -- check_continuity<br>确定性自检 --> D[结构化差异报告]
+    D -- 自改一次 --> C
+    B -- 终报告回执<br>barrier 回注 --> A
+```
+
 ## 1. 背景与问题
 
-竞品工序对标（review 讨论 §1/M4）：「写手独立上下文（`write_episodes` 自评审改一次）」是竞品**最值钱的工序之一**。本项现状：
+竞品工序对标（review 讨论 §1/M4）：「写手独立上下文（自评审改一次）」是竞品最值钱的工序之一。本项现状：
 
-1. **写手上下文隔离无等价物**：`spawn_subagent` 只读白名单（`gate/subagent.ts:22-40`，无写工具）、并发 2、报告 20K 字符、300s TTL、禁嵌套——80 集全在主会话里写，上下文与「上一集实际结果」都失真；「读范围纪律」只能靠模型自觉。
-2. **连续性审校只有 LLM rubric**：`rubric-continuity.md`（Gate 5 账本比对清单）按需触发、只观测不硬拦；账本五小节契约（分场清单/与大纲出入/人物状态/已发生事件/待兑现承诺）已是结构化文本，但**无人比对**——账本与剧本不一致时没有任何机器信号。
-3. **成本**：写手协议在主会话执行时，每集上下文都带全量历史；子 run 化后每集一个独立会话，token 总量上升但单集质量与一致性上升（竞品验证过的取舍）。
+1. **C4 spawn_subagent 是只读 Explore 型一期**：白名单无写工具、20K 报告、300s TTL、并发 2——80 集在主会话写，上下文与「上一集实际结果」失真；「读范围纪律」靠模型自觉。
+2. **C4 一期把「可写工具/专家团」列为非目标（§2），是二期预留**；`SUBAGENT_TOOL_WHITELIST` 全局单份是收窄不是终态。
+3. **连续性审校只有 LLM rubric**：账本五小节契约已是结构化文本但无人比对；且 LLM 层无法作硬门（既有裁决）。
 
 ## 2. 等价物检索（第一原则三条）
 
 | # | 需求 | 检索面 | 结论 |
 |---|---|---|---|
-| E-1 | 可写的子 run 引擎 | `spawn_subagent`（`gate/subagent.ts`）+ C4 spec §3.3/§3.4：白名单按副作用面三类划分，**状态写入排除**是安全边界、三件套硬编码不可禁用 | **不复用、不扩白名单**（破只读设计）。子 run 走独立会话派生 |
-| E-2 | 独立会话派生通路 | server → pi-runtime：`chat/conversation`（新建会话跑 prompt）、session-manager 多会话；`runs/followup` 是同会话追加（**无上下文隔离**，不适用） | 接线既有 `chat/conversation` 形态派生独立会话（D1），零新引擎 |
-| E-3 | 工具面收窄 | `gate/toolset-overlay.ts`（B-1 declared set 运行态收窄差分）+ tool-tiering（装配时初值） | 复用同族机制：写手会话装配时按 tier 白名单给初值，零新收窄引擎 |
-| E-4 | 结构化回执 | P2-b 已落 `DiscoveredArtifact.episode` 槽位与发现器；账本节点标题契约（`本集流水 · EPnn · <剧名>`，硬禁令不以 EPnn 开头） | 回执 = 读回执节点（发现器同口径），零新字段、零新真源 |
-| E-5 | 账本比对数据面 | 账本五小节固定文本（P0-skill 0.8.0 SKILL.md L101）+ 剧本节点正文 | 确定性校验器 = 纯函数解析五小节 + 与 EPk 剧本抽取项比对，**零新表字段** |
-| E-6 | 连续性审校 rubric | `references/rubric-continuity.md` 已存在（Gate 5 展开） | LLM 层直接复用，零新 rubric |
+| E-1 | 可写子 run 引擎 | 上游 `harness/session/fork.ts`（ForkOptions entry 选择 = 部分分叉原语）+ 本仓 `session-manager.ts:3719 runSubagent`（repo.fork + `lane.setActiveTools` 覆盖）+ C4 三件套/帧透出/D2 单据/barrier/collect_subagent_result | **全部既有，零新引擎**：profile = 白名单 map + 三件套参数绑定 |
+| E-2 | 上下文最小集 | 上游 fork 裁剪（`scope:"branch"` + entry 选择，C4 §4-7 二期预留位） | fork 裁剪吃上游原语；**不采用 v1 的 server 组装内联注入**（fork 继承全量父 transcript，注入只增不减） |
+| E-3 | 写面白名单 | runtime 注册工具 `set_node_text` / `upsert_media_node`（∩ 已注册面）+ P1-C 写治理机器守卫 | 白名单 = `todo_write` / `get_node` / `set_node_text` / `upsert_media_node` / `check_continuity`；付费生成工具不进 |
+| E-4 | 回执结构化 | 子 run 终报告 = 工具返回值（`collect_subagent_result` 既有通道，20K 上限） | 回执 = 终报告本身；**不解析账本 markdown 当数据**（v1 缺陷 ③）；账本五小节保持纯用户面 artifact |
+| E-5 | 连续性比对数据面 | 账本五小节固定文本（P0-skill 0.8.0 SKILL.md L101）+ EPk 剧本正文节点 | `packages/shared/src/continuity-check.ts` 纯函数 + `check_continuity` 只读工具（tier=read，主会话与写手共用），零新表字段 |
+| E-6 | 审校 rubric | `references/rubric-continuity.md` 已存在（Gate 5 展开） | LLM 层复用，零新 rubric |
 
-**检索取缔的中间方案**：给 `spawn_subagent` 加写白名单（破 E-1 安全边界）／新建「专家团」多 agent 编排引擎（review §9.1 已裁决不靠多 agent 充当专家）／账本比对入库新表（E-5 零字段可解）。
+**检索取缔的中间方案**（v1 已自我否定，留档防回潮）：server 编排派生独立会话（writer-run.service + chat/conversation 形态）＝重复造轮子 + 第二编排脑 + 违反「专家是产品层打包，子 agent 是执行层载体」裁决（review §9.1）；server 解析账本五小节当数据＝脆解析；`dispatch_writer_episode` server 工具＝与 spawn 平行的第二派发入口。
 
 ## 3. 设计
 
-### 3.1 D1 写手子 run 形态
+### 3.1 D1 写手子 run = writer profile（图 1）
 
-**独立 pi-runtime 会话，server 编排派生**（图 1）：
-
-- **派发方**：主会话 agent 通过一个新内部编排工具 `dispatch_writer_episode`（server 侧实现，非 pi-runtime 工具）发起；入参 `{ storyId, episode, briefNodeIds }`。server 侧组装上下文最小集并派生独立会话。
-- **上下文最小集**（skill 写手协议 0.8.0 已定义，server 强制组装）：S2 skeleton、本集梗概、四清单、EP(k-1) 账本、EP(k-1) 剧本（k=1 时无后两者）。组装方式 = server 读画布节点后**内联进子会话首条 user 消息**（不依赖子会话自行读画布 ⇒ 读范围纪律由 server 强制，不再靠模型自觉）。
-- **写手会话工具面**（tier 装配初值，E-3）：只保留 `todo_write` + 画布 text 写工具子集（落剧本/账本节点所需的最小写面）+ `get_node`（对账本/梗概的定点复查）。**排除**：生成类付费工具、`spawn_subagent`（禁嵌套同款）、ask_user（子 run 不得反问用户——缺料即失败回执）。
-- **落点**：写手直接写画布既有契约节点（EPk 剧本节点 + `本集流水 · EPnn · <剧名>` 账本节点），与 P2-b 发现器零新契约。
-- **回执**：server 读回账本节点五小节中的「分场清单 / 与大纲出入」两节 + 确定性比对结果，合成结构化回执返回主会话（≤4K 字符）；剧本全文不回传主会话。
+- **profile 绑定**：`spawn_subagent` 加 `profile` 参数（`"explore"` 缺省 / `"writer"`）。profile = { 工具白名单, 三件套参数, fork 裁剪清单 } 三元绑定，机器面 SSOT 为 `gate/subagent.ts` 的 `WRITER_PROFILE` 常量（与既有 `SUBAGENT_TOOL_WHITELIST` 并列）。
+- **fork 裁剪**：派发参数带 `trimEntries`（上下文最小集 entry 列表：S2 骨架 / 本集梗概 / 四清单 / EP(k-1) 账本 / EP(k-1) 剧本对应 entry）；runtime 走上游 `ForkOptions` entry 选择。清单的声明面在 skill 0.9.0 写手协议（人读面 role-card，见 §3.4）。
+- **写手循环**（写手协议 0.9.0，子会话内行为）：读最小集 → 写 EPk 剧本节点 + `本集流水 · EPnn · <剧名>` 账本节点 → 自调 `check_continuity` → 按差异自改一次（只改有问题句）→ 终报告 = 分场清单 + 与大纲出入 + 差异摘要（≤4K）。
+- **回流**：终报告经 `subagent-barrier` 回注主会话（`composeBarrierFollowUp` 既有通道）；剧本全文不回主会话。
+- **冲突防覆盖**：写面既有治理承担——冻结节点被 P1-C 拦截；重复集号由发现器判 `episode_duplicate`；主会话按 P2-a 确认门语义先行裁决。
 
 ### 3.2 D2 连续性审校双层
 
-- **层① 确定性比对（纯函数，shared）**：输入 = EP(k-1) 账本五小节 + EPk 剧本正文；输出 = 结构化差异 `{ missingCharacters, brokenPromises, unknownEntities }`：
-  - `missingCharacters`：账本「人物状态」中标注在场的人物，EPk 剧本正文未出现（人名 grep 级比对）；
-  - `brokenPromises`：账本「待兑现承诺」中标注「本集兑现」的条目，EPk 正文无可关联文本；
-  - `unknownEntities`：EPk 正文出现但不在名录（四清单人物名录）的新人名（首现提示，不是错误）。
-  - 判据纪律：纯函数只做**文本可判定**的比对；判定不了的（时间线、知情状态）交层②，**不造数、不假装判定**。
-- **层② LLM 审校**：按 `rubric-continuity.md` 只报不拦，产出附在回执之后，标注来源为「模型意见」。
+- **层① `check_continuity`（确定性只读工具）**：入参 `{ storyId, episode }`；server 实现读 EPk 剧本节点 + EP(k-1) 账本节点，调 shared 纯函数（解析五小节 + 文本可判定比对），输出 `{ missingCharacters, brokenPromises, unknownEntities, ledgerMalformed? }`：
+  - `missingCharacters`：账本「人物状态」标注在场者，EPk 正文未出现（人名级比对）；
+  - `brokenPromises`：账本「待兑现承诺」标注本集兑现者，EPk 正文无可关联文本；
+  - `unknownEntities`：EPk 正文首现、不在四清单名录的新人名（提示非错误）；
+  - 账本标题误形态 / 五小节缺失 ⇒ `ledgerMalformed` 显式失败（fail-closed，不静默空结果）。
+  - 判定不了的（时间线/知情状态）交层②，不造数。
+- **层② LLM 审校**：`rubric-continuity.md` 只报不拦，写手终报告附「模型意见」段标注来源。
+- **共用性**：`check_continuity` 注册 tier=read 对主会话开放——后续任何审校角色 / S5 分镜集比对可复用，不是写手专用。
 
-### 3.3 D3 触发方式（§8 裁决点 1）
+### 3.3 D3 触发方式
 
-- **方案 A（agent 主动）**：主会话 agent 在 S3/S4 推进中调用 `dispatch_writer_episode`；成本可控（agent 决定派几集），但依赖 agent 自觉。
-- **方案 B（链自动派发）**：creation-chain runner 在 S4 完成闸检测到「N 集草稿缺 EPk」时自动派发。强一致但 N 集并发 × 成本失控风险，且改 runner 闸语义（A2 红线区）。
-- 草案倾向：**方案 A 起步**（零 runner 改动、成本可控），方案 B 留作后续包（若生产观察 agent 派发纪律不足）。
+主会话 agent 按 skill 写手协议自主派发（C4 §3.1 spawn 即模型自主行为的原设计）；链 runner 零改动（不进 A2 红线区）。成本由协议纪律控制（每集一次派发），派发观测走 D2 单据（profile 字段透传）。
 
-### 3.4 D4 失败与重入
+### 3.4 D4 角色档案（role card）绑定层
 
-- 子 run 失败（超时/工具面拦截/缺料回执）⇒ `dispatch_writer_episode` 返回结构化失败（`reason` 枚举），主会话可再次派发同一集。
-- **幂等键 = `storyId + episode`**：重复派发时 server 若发现该集剧本节点已存在且 `episode_rerun` 未确认 ⇒ 返回 `writer_run_conflict`（复用 P2-a 确认门语义，不静默覆盖）。
-- 子 run TTL = 10 分钟（写手单集预算远大于 5min 的只读子代理）；超时 fail-closed 回执，不挂起主链。
+本仓「专家」要素（人设/方法论/目标/流程/工具链/契约）已各有落点但散装（逐项审计见评审文档 §5）。v2 引入**人读面 role card 约定**：`skills/drama-script-writing/references/role-card-writer.md` 绑定 人设 / 目标 / 工具面（引用 `WRITER_PROFILE` 常量名）/ 上下文最小集 / 交付契约 / 触发阶段；机器面 SSOT 仍在 gate 常量。后续角色（审校/分镜师/配音导演）同款登记。零新引擎、零运行时开销。
 
-### 3.5 D5 成本
+### 3.5 D5 失败与预算
 
-- 每集一个独立会话 ⇒ token 总量 ≈ N ×（上下文最小集 + 单集剧本产出）；主上下文由 O(N·全文) 降为 O(N·4K 回执)。
-- 不设并发写手池（起步串行；并发 2 与只读子代理槽独立，不共槽）。
+- 写手 profile 三件套：TTL 10min / turn 40 / 并发 1（写互相依赖 EP(k-1)，并发无收益）。
+- 失败（超时/写治理拦截/缺料回执）⇒ 终报告带 status，主会话重新 spawn 即重入（幂等 = 重派发同一集，冲突由 §3.1 治理面承担）。
+- 成本：每集一个子 run ⇒ token 总量 ≈ N ×（最小集 + 单集产出）；主上下文由 O(N·全文) 降为 O(N·4K 回执)。
 
 ## 4. 变更面
 
 | 位置 | 改动 |
 |---|---|
-| `apps/server/src/agent/writer-run.service.ts`（新） | 派生独立会话 + 组装上下文最小集 + 回执合成 + 幂等/冲突门 |
-| `apps/server/src/agent/agent-canvas-tools.service.ts` | 新编排工具 `dispatch_writer_episode`（注册 + 白名单） |
-| `packages/shared/src/continuity-check.ts`（新） | 层① 纯函数比对（账本五小节解析 + 差异结构） |
-| `skills/drama-script-writing/SKILL.md` | 0.9.0：写手协议升级为「子 run 协议」（子会话内行为：只写两节点、不反问、自评一遍改一次） |
-| web | 零改动（回执走既有会话消息面） |
+| `services/pi-runtime/src/gate/subagent.ts` | `WRITER_PROFILE`（白名单 + 三件套参数）+ profile 参数分支 |
+| `services/pi-runtime/src/session-manager.ts` | `runSubagent` 支持 profile（setActiveTools 用 profile 白名单）+ fork 裁剪（上游 ForkOptions entry 选择） |
+| `services/pi-runtime/src/tools/*`（新） | `check_continuity` 只读工具注册（tier=read） |
+| `packages/shared/src/continuity-check.ts`（新） | 五小节解析 + 三类比对纯函数 |
+| `apps/server/src/agent/subagent-task.service.ts` | 单据透传 profile 字段 |
+| `skills/drama-script-writing/` | 0.9.0 写手协议升级（profile 派发参数 + trim 清单）+ `references/role-card-writer.md` 新增 |
+| web | 零改动 |
 
 ## 5. 测试策略与 AC
 
 | AC | 判据 |
 |---|---|
-| AC-1 | `dispatch_writer_episode` 后产生独立 threadId 会话；主会话上下文不含剧本全文（回执 ≤4K 断言） |
-| AC-2 | 写手会话工具面断言：声明集无付费工具 / 无 spawn_subagent / 无 ask_user（装配后静态契约） |
-| AC-3 | 上下文最小集注入断言：k=1 与 k>1 两种首条 user 消息内容按 server 组装（不依赖子会话读画布） |
-| AC-4 | 幂等：同集重复派发且节点已存在 ⇒ `writer_run_conflict`，不覆盖 |
-| AC-5 | 层① 比对：人名缺席/承诺断裂/新人名三类各一条正例 + 零差异负例；账本标题误形态（`EPnn` 前缀）⇒ 校验器显式报 `ledger_not_found` 而非空结果（防 vacuously 通过） |
-| AC-6 | 失败回执 reason 枚举闭合；TTL 超时 fail-closed 不挂主链 |
-| AC-7 | 变异自检：删层①比对调用 ⇒ AC-5 用例转红 |
+| AC-1 | writer profile spawn 后子会话 declared 集 = 写手白名单（无付费工具/无 spawn/无 ask_user），静态契约钉住（幽灵工具用例同 C4 模式） |
+| AC-2 | fork 裁剪断言：子会话 entry 集 = trimEntries，父 transcript 其余 entry 不在子会话 |
+| AC-3 | explore profile 缺省行为零回归（白名单/三件套/单据字段逐项不变） |
+| AC-4 | `check_continuity` 三类正例 + 零差异负例 + `ledgerMalformed` 显式失败（防 vacuously 通过） |
+| AC-5 | 写手自改闭环：注入差异 → 子 transcript 出现自改轮 → 终报告含差异摘要 |
+| AC-6 | D2 单据 profile 字段透传；TTL 10min 超时 fail-closed |
+| AC-7 | 变异自检：删 `check_continuity` 注册 ⇒ AC-5 转红；profile 白名单塞入付费工具 ⇒ AC-1 转红 |
 
 ## 6. 风险
 
-- **子 run 会话费用与节奏**：N 集串行子 run 拉长 S4 墙钟时间——回执即时返回主会话，链推进不阻塞在子 run（派发即返回 runId，完成经既有会话消息面异步回）。
-- **账本文本形态漂移**：五小节靠 skill 协议维持，模型偶发不守 ⇒ 校验器报 `ledger_malformed` 显式失败（fail-closed），主会话按回执重写账本，不静默跳过。
-- **独立会话的模型配额**：写手会话与主会话共享配额，429 时失败回执重入（复用既有配额失败分类）。
+- **fork 裁剪与共享 store 的边界**：裁剪只裁 transcript entry，画布数据面本就共享（fork 天然同语境）——写手读画布走工具（get_node），最小集只装「必须预读的大文本」，避免上下文重复装两份。
+- **账本文本形态漂移**：五小节靠 skill 协议维持 ⇒ `check_continuity` 报 `ledgerMalformed` fail-closed，主会话按回执重写账本，不静默跳过。
+- **profile 漂移**：白名单机器面常量与 role-card 人读面可能漂移 ⇒ AC-1 静态契约 + role-card 引用常量名（verify-claims 可校验）双锚。
+- **模型配额**：写手子 run 与主会话共享配额，429 时失败回执重入（复用既有配额失败分类）。
 
 ## 7. 路线图位置
 
-前置 = 子 run 能力（E-2 既有通路已满足，无需新引擎）。剩余 roadmap：rubric-localization（出海，独立立项）。
+前置 = C4 既有机制（E-1 全命中，无需新引擎）。剩余 roadmap：rubric-localization（出海，独立立项）；`addNodesBatch` storyboard 白名单缺口 follow-up。
 
-## 8. 待用户裁决（三点）
+## 8. 待用户裁决（三点，v2）
 
-1. **触发方式**：方案 A（agent 主动派发，草案倾向）vs 方案 B（链自动派发）。
-2. **写手工具面**：草案 = `todo_write` + 画布 text 写子集 + `get_node`，排除付费生成/嵌套/反问。是否需要放开分镜生成（S5 联动）？草案**不放开**（S5 由主链推进）。
-3. **层① 差异的处置**：草案 = 差异报告**注入写手子 run 重写轮**（子 run 自改一次后回执）；替代 = 只报主会话由 agent/用户裁决。前者自动化程度高、后者用户控制感强。
+1. **profile 参数进 `spawn_subagent` vs 新工具 `spawn_writer`**：草案倾向 profile 参数（一个工具一种心智，C4 单工具契约延续）。
+2. **fork 裁剪清单来源**：派发参数显式列 entry（灵活）+ skill 协议声明清单 + `check_continuity` 兜底（草案倾向）vs runtime 按 skill 声明固定（纪律强、灵活弱）。
+3. **写手三件套**：TTL 10min / turn 40 / 并发 1（草案建议值），是否同意。
