@@ -116,21 +116,20 @@ export function buildWebContentTools(
 			name: "web_trending",
 			label: "查看热门内容",
 			description:
-				"Discover high-traffic candidates (today/week) using only platform-native order or metrics (Bilibili popular; optional search with native time window when query is given). " +
-				"Each item has rank, platform metrics, rankReason; publishedAtUnknown=true means not time-window filtered. " +
-				"Degraded sources are listed explicitly — never invent links or heat numbers.",
+				"Today/week hot candidates from Bilibili/Douyin/Weibo boards; query adds Bilibili search p1 + Tavily. " +
+				"Native order/metrics + rankReason; publishedAtUnknown=true is not window-filtered. " +
+				"resultKind='topic' is a search entry, NOT downloadable. Degraded listed — never invent links or heat numbers.",
 			promptGuidelines: [
 				"用户要「最近/今天/本周最火、流量最高、爆款」内容时先用 web_trending 拿带平台热度字段的候选，再对选中的候选调用 fetch_web_content；不要凭印象列链接或编造热度数字。",
-				"web_trending 返回里 publishedAtUnknown=true 的条目未做时间窗过滤，不得声称其符合时间窗；degraded 里列出的不可用来源要照实说明。",
+				"web_trending 返回里 publishedAtUnknown=true 的条目未做时间窗过滤，不得声称其符合时间窗；degraded 里列出的不可用来源要照实说明；B 站站内搜索仅取公开搜索第 1 页 20 条，非全站全量。",
+				"热榜里的 resultKind='topic' 是话题词与搜索入口，不能把该 URL 直接交给 fetch_web_content 当作媒体下载；要拿到具体媒体需先定位到具体视频/文章 URL。",
 			],
 			parameters: Type.Object({
-				query: Type.Optional(
-					Type.String({ description: "Optional topic query (uses search with time window)" }),
-				),
+				query: Type.Optional(Type.String({ description: "Topic query (in-site + Tavily)" })),
 				window: Type.Optional(
 					Type.Union(
 						[Type.Literal("today"), Type.Literal("week")],
-						{ description: "today (24h) or week (7d); default week" },
+						{ description: "24h or 7d; default week" },
 					),
 				),
 				platform: Type.Optional(
@@ -139,7 +138,7 @@ export function buildWebContentTools(
 						{ description: "Platform filter; default all" },
 					),
 				),
-				limit: Type.Optional(Type.Number({ description: "Max items (1-20, default 10)" })),
+				limit: Type.Optional(Type.Number({ description: "1-20; default 10" })),
 			}),
 			execute: async (
 				_id,
