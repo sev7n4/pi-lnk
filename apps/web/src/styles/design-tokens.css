@@ -168,6 +168,8 @@
   --lnk-switch-travel: 18px;
   --lnk-pill-height: 36px;
   --lnk-pill-pad-x: var(--lnk-space-4);
+  --lnk-pill-height-sm: 24px;
+  --lnk-pill-pad-x-sm: var(--lnk-space-3);
   --lnk-circle-control: 40px;
   --lnk-slider-thumb: 24px;
   --lnk-slider-track: 2px;

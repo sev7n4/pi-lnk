@@ -9,6 +9,7 @@
  *   S4 滑槽唯一性棘轮：type="range" 只许出现在 AppSlider（2027-01-01 B1 白名单清零）
  *   S5 圆角字面量棘轮：border-radius:<n>px 全仓计数 ≤ 基线（只减不增）
  *   S6 滑槽拇指对比度：白实心 + 双主题成对描边，不得回退与卡片同色的 surface-base
+ *   S7 弹层次级 pill：设置面不再出现方角 el-button type="primary"，收敛到 AppPillButton tone="plain"
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -58,6 +59,8 @@ describe('参考表面 · 形状令牌（S1）', () => {
     ['--lnk-switch-inset', /--lnk-switch-inset:\s*3px/],
     ['--lnk-switch-travel', /--lnk-switch-travel:\s*18px/],
     ['--lnk-pill-height', /--lnk-pill-height:\s*36px/],
+    ['--lnk-pill-height-sm', /--lnk-pill-height-sm:\s*24px/],
+    ['--lnk-pill-pad-x-sm', /--lnk-pill-pad-x-sm:\s*var\(--lnk-space-3\)/],
     ['--lnk-circle-control', /--lnk-circle-control:\s*40px/],
     ['--lnk-slider-thumb', /--lnk-slider-thumb:\s*24px/],
     ['--lnk-slider-track', /--lnk-slider-track:\s*2px/],
@@ -171,5 +174,42 @@ describe('参考表面 · 圆角字面量棘轮（S5）', () => {
       `圆角字面量超出基线 ${RADIUS_LITERAL_BASELINE}（当前 ${count}）。新增代码请用 var(--lnk-radius-card) 等令牌；` +
         `若本次是迁移减少，请同步下调 RADIUS_LITERAL_BASELINE。分布：${offenders.join(', ')}`,
     ).toBeLessThanOrEqual(RADIUS_LITERAL_BASELINE)
+  })
+})
+
+describe('参考表面 · 弹层次级 pill（S7）', () => {
+  /** 设置 / 偏好 / 弹层适用面（与 Design_system §3.10 / P3 B3 同口径） */
+  const SETTINGS_SURFACE = [
+    'components/settings/FontSizeSettingsPanel.vue',
+    'components/canvas/ProviderConfigDialog.vue',
+    'components/canvas/VideoSettingsSelector.vue',
+    'components/canvas/AudioVoiceSettingsSelector.vue',
+    'components/agent/AutoApprovePanel.vue',
+    'components/skills/SkillDiscoverPanel.vue',
+    'components/mobile/ProfilePane.vue',
+    'pages/SettingsPage.vue',
+    'pages/StoriesPage.vue',
+  ]
+  const PILL = readFileSync(join(SRC, 'components', 'ui', 'AppPillButton.vue'), 'utf8')
+  const DIALOG = readFileSync(join(SRC, 'components', 'canvas', 'ProviderConfigDialog.vue'), 'utf8')
+
+  it('设置面不再出现方角 el-button type="primary"', () => {
+    const offenders = SETTINGS_SURFACE.filter((f) =>
+      /type\s*=\s*['"]primary['"]/.test(readFileSync(join(SRC, f), 'utf8')),
+    )
+    expect(offenders, `设置面主/次操作须收敛到 AppPillButton：${offenders.join(', ')}`).toEqual([])
+  })
+
+  it('AppPillButton 次级变体消费既有 accent 令牌，不新增字面量颜色', () => {
+    expect(PILL).toMatch(/tone\?:\s*'accent'\s*\|\s*'plain'/)
+    expect(PILL).toContain("data-tone='plain'")
+    for (const token of ['--lnk-accent-subtle', '--lnk-accent-border', '--lnk-accent-text']) {
+      expect(PILL, `次级变体须复用既有令牌 ${token}`).toContain(token)
+    }
+    expect(PILL).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/)
+  })
+
+  it('渠道行「保存」消费 tone="plain" size="sm" 次级 pill', () => {
+    expect(DIALOG).toMatch(/<AppPillButton[\s\S]{0,160}tone="plain"[\s\S]{0,160}size="sm"[\s\S]{0,120}保存/)
   })
 })
