@@ -12,7 +12,7 @@
  *     ssh <cvm> "docker exec -i lnkpi-api node --experimental-strip-types -" \
  *       < ops/probe-upstream-models.mjs
  *
- * 退出码：有 ghost 或任一上游 402/403 → 1；否则 0（不可用/跳过不判败）。
+ * 退出码：有 ghost、默认模型幽灵或任一上游 402/403 → 1；否则 0（不可用/跳过不判败）。
  * 依赖：Node ≥ 22.6（--experimental-strip-types），零三方依赖（undici 仅在
  * 设置了 HTTPS_PROXY 时可选动态加载，失败则跳过代理并在报告标注）。
  */
@@ -54,7 +54,7 @@ const USAGE = `用法：node --experimental-strip-types ops/probe-upstream-model
 可选：HTTPS_PROXY（apimart 跨境需代理；需 undici 可加载，否则跳过并标注）
       PROBE_TIMEOUT_MS（单上游请求超时，默认 15000）
 
-退出码：有 ghost 或任一上游 402/403 → 1；否则 0。
+退出码：有 ghost、默认模型幽灵或任一上游 402/403 → 1；否则 0。
 ⚠️ 本探针只读 /v1/models，禁止发送任何真实生成请求。`
 
 /**
@@ -219,6 +219,7 @@ function renderReport({ catalogSize, results, proxyNote }) {
     if (probe.status === 'ok') {
       lines.push(`- 状态：✅ ok（/v1/models 返回 ${probe.ids.length} 个）`)
       lines.push(`- 幽灵（目录有、上游无 → 用户可选必挂，须下架）：${section('ghosts', probe.diff.ghosts)}`)
+      lines.push(`- 默认模型幽灵（默认指向、上游无 → 不选也必挂，须迁移）：${section('defaultGhosts', probe.defaultGhosts ?? [])}`)
       lines.push(`- 缺失（上游有、目录无 → 上架机会）：${section('missing', probe.diff.missing)}`)
       lines.push(`- 匹配：${probe.diff.matched.length} 个`)
     } else if (probe.status === 'NO_MODELS_ENDPOINT') {
@@ -235,8 +236,8 @@ function renderReport({ catalogSize, results, proxyNote }) {
 
   lines.push('## 汇总')
   lines.push('')
-  lines.push('| 上游 | 状态 | 模型数 | ghost | 缺失 |')
-  lines.push('|---|---|---|---|---|')
+  lines.push('| 上游 | 状态 | 模型数 | ghost | 默认幽灵 | 缺失 |')
+  lines.push('|---|---|---|---|---|---|')
   for (const { upstream, probe } of results) {
     const status =
       probe.status === 'ok'
@@ -247,8 +248,9 @@ function renderReport({ catalogSize, results, proxyNote }) {
             ? 'SKIPPED(probeMode=none)'
             : `unavailable(${probe.reason})`
     const ghostCount = probe.status === 'ok' ? probe.diff.ghosts.length : 0
+    const defaultGhostCount = probe.status === 'ok' ? (probe.defaultGhosts ?? []).length : 0
     const missingCount = probe.status === 'ok' ? probe.diff.missing.length : 0
-    lines.push(`| ${upstream.label} | ${status} | ${probe.status === 'ok' ? probe.ids.length : '-'} | ${ghostCount} | ${missingCount} |`)
+    lines.push(`| ${upstream.label} | ${status} | ${probe.status === 'ok' ? probe.ids.length : '-'} | ${ghostCount} | ${defaultGhostCount} | ${missingCount} |`)
   }
   lines.push('')
   return lines.join('\n')
@@ -260,7 +262,7 @@ async function main() {
     process.exit(0)
   }
 
-  const [{ diffCatalogAgainstUpstream }, catalogMod, routingMod] = await Promise.all([
+  const [{ diffCatalogAgainstUpstream, findDefaultModelGhosts, routeCatalogEntry }, catalogMod, routingMod] = await Promise.all([
     importShared('upstreamReconciliation.ts'),
     importShared('studioModelCatalog.ts'),
     importShared('upstreamRouting.ts'),
@@ -278,6 +280,12 @@ async function main() {
   }
   // 只传路由与 id 所需字段：diff 是纯集合运算，与目录其余字段无关
   const entries = catalog.map(({ modelKey, gatewayModelId }) => ({ modelKey, gatewayModelId }))
+  // 默认模型门禁（2027-01-01）：DEFAULT_MODEL_KEYS 每模态的默认指向必须也在 /v1/models 在售
+  const defaultListings = ['text', 'image', 'video', 'audio'].map((modality) => {
+    const modelKey = catalogMod.defaultModelKey(modality)
+    const entry = catalog.find((e) => e.modelKey === modelKey)
+    return { modality, modelKey, gatewayModelId: entry?.gatewayModelId ?? modelKey }
+  })
 
   const { dispatcher, note: proxyNote } = await proxyDispatcher()
 
@@ -294,6 +302,8 @@ async function main() {
     const probe = await fetchModelIds(upstream, dispatcher)
     if (probe.status === 'ok') {
       probe.diff = diffCatalogAgainstUpstream(entries, probe.ids, ROUTING_MAP, { targetUpstream: upstream.id })
+      const routedDefaults = defaultListings.filter((d) => routeCatalogEntry(d, ROUTING_MAP) === upstream.id)
+      probe.defaultGhosts = findDefaultModelGhosts(routedDefaults, probe.ids)
     }
     results.push({ upstream, probe })
   }
@@ -302,8 +312,9 @@ async function main() {
   console.log(report)
 
   const hasGhost = results.some((r) => r.probe.status === 'ok' && r.probe.diff.ghosts.length > 0)
+  const hasDefaultGhost = results.some((r) => r.probe.status === 'ok' && (r.probe.defaultGhosts ?? []).length > 0)
   const hasFatalUnavailable = results.some((r) => r.probe.fatal === true)
-  process.exit(hasGhost || hasFatalUnavailable ? 1 : 0)
+  process.exit(hasGhost || hasDefaultGhost || hasFatalUnavailable ? 1 : 0)
 }
 
 main().catch((err) => {

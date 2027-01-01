@@ -24,11 +24,13 @@ import { encodeChannelModel } from './providerChannels'
 describe('studioModelCatalog', () => {
   it('lists fixed product models per modality', () => {
     // 2026-10-09 S0-1：gemini-3.1-flash / deepseek-v4 / gpt-5.5 探活下架（agnes hub 无渠道）。
-    // 2026-10-10：agnes-2.0-flash 上游消失，补 agnes-2.5-flash 接位（默认切换）。
+    // 2027-01-01：agnes-2.5-flash 官方 2026-11-30 下线，默认切 agnes-3.0-flash（官方免费接位）。
     expect(listModels('text').map((m) => m.modelKey)).toEqual([
       'agnes-2.0-flash',
-      'agnes-2.5-flash',
+      'agnes-3.0-flash',
     ])
+    expect(defaultModelKey('text')).toBe('agnes-3.0-flash')
+    expect(getModelEntry('agnes-2.5-flash')).toBeUndefined()
     expect(listModels('image').map((m) => m.modelKey)).toEqual([
       'agnes-image-2.0-flash',
       'agnes-image-2.1-flash',
@@ -391,7 +393,7 @@ describe('resolveDefaultModelKeyFromRows + fallback 链升级（model-ops Task 1
   })
 
   it('isDefault 行被软删/不在 rows → 回落种子常量（rows 即活条目集，无 deletedAt 维度）', () => {
-    const rows = ROWS.filter((e) => !(e.modality === 'text' && e.modelKey === 'agnes-2.5-flash'))
+    const rows = ROWS.filter((e) => !(e.modality === 'text' && e.modelKey === 'agnes-3.0-flash'))
     expect(resolveDefaultModelKeyFromRows(rows, 'text')).toBe(defaultModelKey('text'))
   })
 
@@ -406,8 +408,8 @@ describe('resolveDefaultModelKeyFromRows + fallback 链升级（model-ops Task 1
       expect(r.entry.modelKey).toBe('agnes-2.0-flash')
     }
     // requested 精确命中非默认条目仍精确命中（isDefault 不劫持显式请求）
-    const explicit = resolveModelKeyFromRows(rows, 'text', 'agnes-2.5-flash')
-    expect(explicit.modelKey).toBe('agnes-2.5-flash')
+    const explicit = resolveModelKeyFromRows(rows, 'text', 'agnes-3.0-flash')
+    expect(explicit.modelKey).toBe('agnes-3.0-flash')
     expect(explicit.fallback).toBe(false)
   })
 

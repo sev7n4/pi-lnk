@@ -20,9 +20,10 @@ import {
 describe('S0-1 幽灵模型下架', () => {
   const GHOST_KEYS = ['deepseek-v4', 'gemini-3.1-flash', 'gpt-5.5']
 
-  it('A1：文本模型恰剩 2 个（2.0-flash + 2.5-flash 接位），目录总数 26', () => {
+  it('A1：文本模型恰剩 2 个（2.0-flash + 3.0-flash 接位；2027-01-01 2.5-flash 退役），目录总数 30', () => {
     const text = listModels('text')
-    expect(text.map((m) => m.modelKey)).toEqual(['agnes-2.0-flash', 'agnes-2.5-flash'])
+    expect(text.map((m) => m.modelKey)).toEqual(['agnes-2.0-flash', 'agnes-3.0-flash'])
+    expect(defaultModelKey('text')).toBe('agnes-3.0-flash')
     expect(STUDIO_MODEL_CATALOG).toHaveLength(30)
   })
 

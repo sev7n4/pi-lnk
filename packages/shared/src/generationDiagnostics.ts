@@ -180,6 +180,12 @@ export function translateUpstreamFailure(message: string): string | undefined {
   if (matchesProviderPattern('rate_limit', text)) {
     return '上游生成服务限流，请稍后重试'
   }
+  // 2027-01-01 生产取证：退役模型 agnes-2.5-flash 的 500 get_channel_failed 文案写的是
+  // "temporarily unavailable"，易误导成稍后重试；与「暂未开通」也不同（该模型曾用）。
+  // 分类仍归 model_unavailable（供 modelHealth R2 ghost 判据消费），只给专属可操作文案。
+  if (/get_channel_failed\b/i.test(text)) {
+    return '该模型已在上游下线或无可用渠道，请切换其他模型或联系管理员'
+  }
   // 与 mapMessageToErrorCode 的 model_unavailable 规则同字面量族（\b 防止误伤 model_not_found_x）
   if (matchesProviderPattern('model_unavailable', text)) {
     return '平台暂未开通该模型（上游无可用渠道），请换个模型或联系管理员'

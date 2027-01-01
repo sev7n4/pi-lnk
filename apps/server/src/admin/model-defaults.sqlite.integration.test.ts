@@ -78,14 +78,14 @@ describe('ModelDefaultsAdminController + 部分唯一索引（model-ops Task 1�
     await prisma.adminAuditLog.deleteMany()
     await prisma.modelCatalogVersion.deleteMany()
     await prisma.modelCatalogEntry.updateMany({ where: { isDefault: true }, data: { isDefault: false } })
-    // 用例①会软删 agnes-2.5-flash（索引腾坑验证）——恢复所有种子行的软删，
+    // 用例①会软删 agnes-3.0-flash（索引腾坑验证）——恢复所有种子行的软删，
     // 保证每个用例从「全量在架」初态出发（仅种子 modelKey，不碰其他数据）。
     await prisma.modelCatalogEntry.updateMany({
       where: { deletedAt: { not: null }, modelKey: { in: STUDIO_MODEL_CATALOG.map((e) => e.modelKey) } },
       data: { deletedAt: null },
     })
     await prisma.$executeRawUnsafe(
-      `UPDATE "ModelCatalogEntry" SET "isDefault" = 1 WHERE "deletedAt" IS NULL AND "modelKey" IN ('agnes-2.5-flash','agnes-image-2.1-flash','agnes-video-2.5-flash','minimax-speech-2.8-hd')`,
+      `UPDATE "ModelCatalogEntry" SET "isDefault" = 1 WHERE "deletedAt" IS NULL AND "modelKey" IN ('agnes-3.0-flash','agnes-image-2.1-flash','agnes-video-2.5-flash','minimax-speech-2.8-hd')`,
     )
     __resetModelCatalogStoreForTests()
     __resetModelCatalogVersionForTests()
@@ -107,7 +107,7 @@ describe('ModelDefaultsAdminController + 部分唯一索引（model-ops Task 1�
     ).rejects.toThrow(/UNIQUE constraint failed/)
     // 软删行不占坑：软删 text 当前默认后，同模态另一行可置默认（不再撞索引）
     await prisma.modelCatalogEntry.update({
-      where: { modelKey: 'agnes-2.5-flash' },
+      where: { modelKey: 'agnes-3.0-flash' },
       data: { deletedAt: new Date() },
     })
     await expect(
@@ -123,18 +123,18 @@ describe('ModelDefaultsAdminController + 部分唯一索引（model-ops Task 1�
       { 'x-confirm': 'agnes-2.0-flash' },
       { modality: 'text', modelKey: 'agnes-2.0-flash' },
     )
-    expect(res.data.previousDefault).toBe('agnes-2.5-flash')
+    expect(res.data.previousDefault).toBe('agnes-3.0-flash')
     expect(res.data.default.modelKey).toBe('agnes-2.0-flash')
     expect(res.data.version).toBe(versionBefore + 1)
     // DB 实态
-    const old = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-2.5-flash' } })
+    const old = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-3.0-flash' } })
     const neu = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-2.0-flash' } })
     expect(old?.isDefault).toBe(false)
     expect(neu?.isDefault).toBe(true)
     // 审计
     const audit = await prisma.adminAuditLog.findFirst({ where: { action: 'model-defaults.set' } })
     expect(audit?.resource).toBe('model-defaults:text')
-    expect(audit?.before).toContain('agnes-2.5-flash')
+    expect(audit?.before).toContain('agnes-3.0-flash')
     expect(audit?.after).toContain('agnes-2.0-flash')
     // 缓存消费（resolveModelKeyFromRows fallback 链走 DB isDefault）
     expect(resolveModelKey('text', 'not-a-real-model').modelKey).toBe('agnes-2.0-flash')
@@ -156,7 +156,7 @@ describe('ModelDefaultsAdminController + 部分唯一索引（model-ops Task 1�
   })
 
   it('DELETE 防呆升级：默认模型 → 409 + alternatives 非空；切走后旧默认可下架且 resolve 消费新默认', async () => {
-    const old = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-2.5-flash' } })
+    const old = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-3.0-flash' } })
     expect(old).not.toBeNull()
     let conflictResponse: { alternatives?: unknown[] } | undefined
     try {
@@ -173,8 +173,8 @@ describe('ModelDefaultsAdminController + 部分唯一索引（model-ops Task 1�
     // 切默认到 agnes-2.0-flash 后，旧默认可下架
     await defaults.setDefault({ 'x-confirm': 'agnes-2.0-flash' }, { modality: 'text', modelKey: 'agnes-2.0-flash' })
     const res = await catalog.remove(old!.id)
-    expect(res.data.modelKey).toBe('agnes-2.5-flash')
-    const after = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-2.5-flash' } })
+    expect(res.data.modelKey).toBe('agnes-3.0-flash')
+    const after = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-3.0-flash' } })
     expect(after?.deletedAt).not.toBeNull()
     // 下架后 resolveModelKey 消费新默认（不在架条目不再兜底）
     expect(resolveModelKey('text', undefined).modelKey).toBe('agnes-2.0-flash')
@@ -184,7 +184,7 @@ describe('ModelDefaultsAdminController + 部分唯一索引（model-ops Task 1�
     // text 种子仅 2 条（agnes-2.0/2.5-flash）；victim 取非默认的 agnes-2.0-flash
     const victim = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: 'agnes-2.0-flash' } })
     if (!victim) throw new Error('fixture 缺 agnes-2.0-flash（有效性断言失败）')
-    expect(victim.isDefault).toBe(false) // 前置：非默认（默认=agnes-2.5-flash，beforeEach 回填）
+    expect(victim.isDefault).toBe(false) // 前置：非默认（默认=agnes-3.0-flash，beforeEach 回填）
     await catalog.remove(victim.id)
     await catalog.create({
       modelKey: 'agnes-2.0-flash',

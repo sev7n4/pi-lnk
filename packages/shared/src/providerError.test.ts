@@ -16,6 +16,7 @@ describe('classifyProviderErrorText（三套分类器共享的字面识别 SSOT�
     expect(classifyProviderErrorText('ETIMEDOUT timeout after 30s')).toBe('timeout')
     expect(classifyProviderErrorText('fetch failed')).toBe('network')
     expect(classifyProviderErrorText('model_not_found')).toBe('model_unavailable')
+    expect(classifyProviderErrorText('get_channel_failed')).toBe('model_unavailable')
     expect(classifyProviderErrorText('参数校验失败')).toBe('validation')
   })
 

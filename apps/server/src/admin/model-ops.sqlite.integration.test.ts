@@ -96,6 +96,7 @@ describe('ModelOpsAdminController onboard/offboard（model-ops Task 2）', () =>
   beforeEach(async () => {
     process.env = { ...savedEnv }
     delete process.env.OPENAI_API_KEY
+    delete process.env.OPENAI_BASE_URL
     await prisma.adminAuditLog.deleteMany()
     await prisma.modelCatalogVersion.deleteMany()
     await prisma.modelCatalogEntry.deleteMany({ where: { modelKey: ONBOARD_BODY.modelKey } })
@@ -166,6 +167,7 @@ describe('ModelOpsAdminController onboard/offboard（model-ops Task 2）', () =>
     expect(res.data.steps.credential.status).toBe('ok')
     expect(res.data.steps.route.status).toBe('ok')
     expect(res.data.steps.smoke.status).toBe('skipped')
+    expect(res.data.steps.liveness.status).toBe('skipped')
     expect(res.data.steps.catalog.status).toBe('ok')
     const row = await prisma.modelCatalogEntry.findUnique({ where: { modelKey: ONBOARD_BODY.modelKey } })
     expect(row?.deletedAt).toBeNull()
@@ -224,16 +226,16 @@ describe('ModelOpsAdminController onboard/offboard（model-ops Task 2）', () =>
   })
 
   it('offboard 默认模型执行态 → 409 + alternatives；upstream-routes PUT 无 X-Confirm → 428', async () => {
-    // text 默认 = agnes-2.5-flash（回填）；offboard 执行态 → 409
+    // text 默认 = agnes-3.0-flash（回填）；offboard 执行态 → 409
     await expect(
-      ops.offboard({ 'x-confirm': 'agnes-2.5-flash' }, { modelKey: 'agnes-2.5-flash', dryRun: false }),
+      ops.offboard({ 'x-confirm': 'agnes-3.0-flash' }, { modelKey: 'agnes-3.0-flash', dryRun: false }),
     ).rejects.toSatisfy((err: unknown) => {
       const conflict = err as ConflictException
       const resp = conflict?.getResponse?.() as { alternatives?: unknown[] } | undefined
       return exceptionStatus(err) === 409 && Array.isArray(resp?.alternatives) && resp!.alternatives!.length > 0
     })
     // offboard dryRun 对默认模型也返回 isDefault=true 的材料（不抛错）
-    const dry = await ops.offboard({}, { modelKey: 'agnes-2.5-flash' })
+    const dry = await ops.offboard({}, { modelKey: 'agnes-3.0-flash' })
     expect(dry.data.isDefault).toBe(true)
 
     // upstream-routes PUT：无/错 X-Confirm → 428（路由表由种子播种于服务启动，

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { STUDIO_MODEL_CATALOG } from './studioModelCatalog'
+import { STUDIO_MODEL_CATALOG, defaultModelKey } from './studioModelCatalog'
 import {
   DEFAULT_UPSTREAM,
   diffCatalogAgainstUpstream,
+  findDefaultModelGhosts,
   routeCatalogEntry,
   type UpstreamRoutingMap,
 } from './upstreamReconciliation'
@@ -76,7 +77,7 @@ const ROUTING_MAP: UpstreamRoutingMap = [
 /** 当前目录按路由表归到 agnes 的条目（其余 18 个归 stepfun/minimax/fal/apimart/zhipu） */
 const CURRENT_CATALOG_AGNES_MATCHED = [
   'agnes-2.0-flash',
-  'agnes-2.5-flash',
+  'agnes-3.0-flash',
   'agnes-image-2.0-flash',
   'agnes-image-2.1-flash',
   'agnes-image-2.5-flash',
@@ -87,12 +88,14 @@ const CURRENT_CATALOG_AGNES_MATCHED = [
 ].sort()
 
 /** agnes hub 有而目录无（总体规格 §2.4：4 个文本上架机会 + 1 个视频；
- * 2026-10-10 agnes-2.5-flash 文本已上架接位默认，从 missing 移除） */
+ * 2026-10-10 agnes-2.5-flash 文本已上架，2027-01-01 退役换 agnes-3.0-flash，均从 missing 移除） */
 const EXPECTED_MISSING_CURRENT = [
+  // 历史 fixture（2026-10-09 12 个）仍含 agnes-2.5-flash；2027-01-01 目录已退役该模型，
+  // 故在历史清单视角下它是「上游有、目录无」，不得反向重新上架。
+  'agnes-2.5-flash',
   'agnes-2.5-pro',
   'agnes-2.5-pro-alpha',
   'agnes-2.5-pro-beta',
-  'agnes-3.0-flash',
 ].sort()
 
 describe('S0-3 diffCatalogAgainstUpstream', () => {
@@ -179,5 +182,49 @@ describe('S0-3 路由表与 platformCredentials resolver 族一致', () => {
     for (const id of GHOST_IDS) {
       expect(routeCatalogEntry({ modelKey: id, gatewayModelId: id }, ROUTING_MAP)).toBe(DEFAULT_UPSTREAM)
     }
+  })
+})
+
+describe('findDefaultModelGhosts（默认模型上架门禁，2027-01-01）', () => {
+  // 2027-01-01 生产 OPENAI_BASE_URL /v1/models 真实 12 个（退役 agnes-2.5-flash 已无）
+  const AGNES_HUB_CURRENT_12 = [
+    'agnes-2.5-pro-theta',
+    'agnes-video-2.5-flash',
+    'agnes-3.0-flash',
+    'agnes-image-2.1-flash',
+    'agnes-video-2.5',
+    'agnes-image-2.0-flash',
+    'agnes-3.1-pro',
+    'agnes-3.0-pro',
+    'agnes-video-3.0-preview',
+    'agnes-2.5-pro',
+    'agnes-image-2.5-flash',
+    'agnes-sys1-1.0',
+  ]
+  const defaults = [
+    { modality: 'text', modelKey: 'agnes-3.0-flash' },
+    { modality: 'image', modelKey: 'agnes-image-2.1-flash' },
+    { modality: 'video', modelKey: 'agnes-video-2.5-flash' },
+  ]
+
+  it('A4: 当前默认全部在 /v1/models 在售清单 ⇒ 无幽灵', () => {
+    expect(findDefaultModelGhosts(defaults, AGNES_HUB_CURRENT_12)).toEqual([])
+    // 判据打在真实生产默认上，而非仅 fixture：改回 agnes-2.5-flash 必红
+    const realDefaults = ['text', 'image', 'video'].map((modality) => {
+      const modelKey = defaultModelKey(modality as 'text' | 'image' | 'video')
+      return { modality, modelKey, gatewayModelId: STUDIO_MODEL_CATALOG.find((e) => e.modelKey === modelKey)?.gatewayModelId ?? modelKey }
+    })
+    expect(findDefaultModelGhosts(realDefaults, AGNES_HUB_CURRENT_12)).toEqual([])
+  })
+
+  it('A4: 默认指向退役模型 agnes-2.5-flash ⇒ 必报幽灵（变异自检）', () => {
+    expect(findDefaultModelGhosts([{ modality: 'text', modelKey: 'agnes-2.5-flash' }], [
+      'agnes-3.0-flash',
+    ])).toEqual(['text:agnes-2.5-flash'])
+  })
+
+  it('上游不可达（null）绝不判幽灵；gatewayModelId 优先于 modelKey', () => {
+    expect(findDefaultModelGhosts(defaults, null)).toEqual([])
+    expect(findDefaultModelGhosts([{ modality: 'audio', modelKey: 'minimax-speech-2.8-hd', gatewayModelId: 'speech-2.8-hd' }], ['speech-2.8-hd'])).toEqual([])
   })
 })
