@@ -14,6 +14,7 @@ import {
 	SUBAGENT_TIMEOUT_MS,
 	SUBAGENT_REPORT_MAX_CHARS,
 	SUBAGENT_TOOL_WHITELIST,
+	WRITER_TOOL_WHITELIST,
 	isSubagentTool,
 	SubagentSlots,
 	SubagentCoordinator,
@@ -22,6 +23,8 @@ import {
 } from "./subagent.js";
 import { SubtaskLedger } from "./subtask-ledger.js";
 import { buildCanvasReadTools, buildWebTools } from "../tools/registry.js";
+import { createCheckContinuityTools } from "../tools/check-continuity.js";
+import { createCanvasWriteTools } from "../tools/canvas-write.js";
 import { buildTodoTools } from "../tools/todo.js";
 import { buildReadDocumentTools } from "../tools/read-document.js";
 import { buildMemoryTools } from "../tools/memory.js";
@@ -369,5 +372,20 @@ describe("P2-c writer profile（spec 2027-01-01-p2c §3.1）", () => {
 		assert.ok(isSubagentTool("get_canvas_summary"));
 		assert.ok(!isSubagentTool("set_node_text"));
 		assert.ok(!isSubagentTool("upsert_media_node"));
+	});
+	it("⭐ writer 白名单每个名字都真实存在于注册面（幽灵工具 = 名单猜错）", () => {
+		const client = new NestClient({ baseUrl: "http://invalid", token: "t" });
+		const registered = new Set<string>(
+			[
+				...buildTodoTools(),
+				...buildCanvasReadTools(client),
+				...createCanvasWriteTools(client, {}),
+				...createCheckContinuityTools(client),
+			].map((t) => t.name),
+		);
+		assert.ok(registered.size > 0, "注册面非空（有效性断言）");
+		for (const name of WRITER_TOOL_WHITELIST) {
+			assert.ok(registered.has(name), `writer 白名单幽灵工具: ${name}`);
+		}
 	});
 });

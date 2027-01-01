@@ -2,6 +2,7 @@
 import { mkdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { NestClient, loadNestConfig } from "./nest-client.js";
+import { createCheckContinuityTools } from "./check-continuity.js";
 import { buildCanvasReadTools, buildCanvasWriteTools, buildUiCommandTools, buildAskUserTools, buildArrangeNodesTools, buildCanvasGroupTools, buildGenerationTools, buildAudioPostTools, buildVideoTimelineTools, buildWebTools, buildWebContentTools, buildDeleteNodesTools, buildReadDocumentTools, buildMemoryTools, buildCharacterCardTools, buildRemoveEdgesTools, buildRenderCanvasViewTools, buildViewCanvasMediaTools, buildReadMediaTools, buildValidateCanvasLayoutTools } from "./registry.js";
 import type { LnkpiTool } from "./types.js";
 import { buildTodoTools, isTodoToolEnabled } from "./todo.js";
@@ -110,6 +111,9 @@ export function resolveToolsWithClient(
 		// 刀A（spec 2026-11-14 §6.3）：collect_subagent_result 与 spawn 同条件注册（coordinator 存在即可，tier=read）。
 		...(deps.coordinator ? [createSpawnSubagentTool(deps.coordinator, metrics), createCollectSubagentTool(deps.coordinator, metrics)] : []),
 		...buildCanvasReadTools(client),
+		// P2-c（spec 2027-01-01-p2c-writer-subrun-continuity §3.2）：check_continuity 确定性连续性自检
+		// （tier=read；主会话与 writer profile 子会话共用；writer 白名单含它——幽灵用例钉住注册面）。
+		...createCheckContinuityTools(client),
 		// P0 感知闭环（2026-10-14）：view_canvas_media——画布/侧栏图片像素按需回流 tool result。
 		...buildViewCanvasMediaTools(client),
 		// VISP S-7（2026-11-05）：read_media——用户附件像素恢复路径（直注失败/事后回看）。
