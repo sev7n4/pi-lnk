@@ -213,3 +213,59 @@ describe('classifyEpisodeSet（集号集合唯一口径）', () => {
 		expect(classifyEpisodeSet(eps(1, 3), 0)).toEqual({ kind: 'invalid', reason: 'episode_sequence_gap' })
 	})
 })
+
+/**
+ * P2-b（S5 逐集化）：`discoverS5` episode 派生（spec `2027-01-01-p2b-storyboard-per-episode-design.md` D1）。
+ * 集号唯一来源 = `data.storyboard.script.episode`（结构化分镜真源、零新字段）；
+ * 缺 script / 非法集号 ⇒ undefined ⇒ 整段形态（fail-closed 由服务端 400 兜住）。
+ */
+describe('P2-b discoverS5 episode 派生（storyboardEpisodeOf 唯一口径）', () => {
+	const sbNode = (id: string, data: Record<string, unknown>) => textNode(id, { content: '镜头表正文', ...data })
+
+	it('结构化分镜节点 ⇒ found[].episode = script.episode（1..99 合法整数才填）', () => {
+		const canvas = canvasOf([
+			sbNode('sb-ep1', { storyboard: { table: 't1', script: { version: 1, episode: 1, durationSec: 60, aspectRatio: '9:16', units: [] } } }),
+			sbNode('sb-ep2', { storyboard: { table: 't2', script: { version: 1, episode: 2, durationSec: 60, aspectRatio: '9:16', units: [] } } }),
+		])
+		const r = discoverStageArtifacts(canvas, 'S5')
+		expect(r.outcome).toBe('discovered')
+		expect(r.found.map((f) => f.episode)).toEqual([1, 2])
+	})
+
+	it('缺 script（旧纯 markdown 整段形态）⇒ episode undefined', () => {
+		const canvas = canvasOf([sbNode('sb-legacy', { storyboard: { table: 't', modelKey: 'seedance-2.0' } })])
+		const r = discoverStageArtifacts(canvas, 'S5')
+		expect(r.found).toHaveLength(1)
+		expect(r.found[0]!.episode).toBeUndefined()
+	})
+
+	it('D8：缺 script 但有顶层 episode（agent 白名单写入形态）⇒ 同口径派生；script.episode 优先', () => {
+		// 顶层 fallback（upsert_media_node storyboard.episode）
+		const c1 = canvasOf([sbNode('sb-top', { storyboard: { table: 't', modelKey: 'seedance-2.0', episode: 2 } })])
+		expect(discoverStageArtifacts(c1, 'S5').found[0]!.episode).toBe(2)
+		// script.episode 优先于顶层（表单真源不被 agent 顶层值覆盖）
+		const c2 = canvasOf([sbNode('sb-both', {
+			storyboard: { episode: 3, script: { version: 1, episode: 1, durationSec: 60, aspectRatio: '9:16', units: [] } },
+		})])
+		expect(discoverStageArtifacts(c2, 'S5').found[0]!.episode).toBe(1)
+		// 顶层非法集号 ⇒ undefined
+		const c3 = canvasOf([sbNode('sb-bad-top', { storyboard: { episode: 0 } })])
+		expect(discoverStageArtifacts(c3, 'S5').found[0]!.episode).toBeUndefined()
+	})
+
+	it('非法集号（0 / 100 / 非整数 / 非数值）⇒ episode undefined（不猜、不补）', () => {
+		for (const bad of [0, 100, 1.5, '2', null]) {
+			const canvas = canvasOf([sbNode('sb-bad', { storyboard: { script: { episode: bad } } })])
+			expect(discoverStageArtifacts(canvas, 'S5').found[0]!.episode).toBeUndefined()
+		}
+	})
+
+	it('混合形态（结构化 + 旧 markdown 并存）⇒ 各节点独立派生，互不污染', () => {
+		const canvas = canvasOf([
+			sbNode('sb-ep1', { storyboard: { script: { episode: 1 } } }),
+			sbNode('sb-legacy', { storyboard: { table: 't' } }),
+		])
+		const r = discoverStageArtifacts(canvas, 'S5')
+		expect(r.found.map((f) => [f.nodeId, f.episode])).toEqual([['sb-ep1', 1], ['sb-legacy', undefined]])
+	})
+})

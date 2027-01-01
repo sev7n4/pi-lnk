@@ -32,7 +32,7 @@
 | 主操作 | pill `accent` 底 + `text-on-accent` 字 + 600 字重，高 36，默认每屏一个 | `AppPillButton` |
 | 二级图标钮 | 圆形 40，`surface-base` 底 + 1px `border-subtle` | `AppIconButton` |
 | 开关 | 轨道 44×26（`radius-full`，关 = `border-subtle`）· 旋钮 20 · 内缩 3 · 行程 18 · ON = `accent` | `AppSwitch`（`tone=warning` 用于「注意力态」如授权自动生成） |
-| 滑槽 | 轨道 2px · 刻度 2×8 · 拇指 24 圆（`surface-base` + `border-strong` + `shadow-sm`） | `AppSlider` |
+| 滑槽 | 轨道 2px · 刻度 2×8 · 拇指 24 圆白实心（`--lnk-text-on-accent` + 成对 `--lnk-slider-thumb-border` + `shadow-sm`） | `AppSlider` |
 | 文字 | 顶栏标题 `text-md` / 600；行标题 `text-base` / 500；辅助 `text-xs` / `text-muted` | 既有字号令牌 |
 
 ## 4. 令牌（P0）
@@ -50,6 +50,15 @@
 --lnk-slider-tick-w: 2px; --lnk-slider-tick-h: 8px;
 ```
 
+颜色型组件令牌**必须深浅成对**（与形状令牌单定义不同）：
+
+```
+:root, :root[data-theme='dark'] { --lnk-slider-thumb-border: rgba(255, 255, 255, 0.28); }
+:root[data-theme='light']      { --lnk-slider-thumb-border: rgba(23, 25, 35, 0.45); }
+```
+
+> **2027-01-01 规格纠偏**：2026-12-31 立项时本表把「24px 白拇指」误写成 `surface-base` 填充，与卡片同色 ⇒ 双主题下填充对比度均 1.00:1，暗色黑投影不可见、亮色描边仅 1.60:1，○ 融进背景。纠偏为 `--lnk-text-on-accent` 恒白实心（与 `AppSwitch` 旋钮同族）+ 成对描边（暗色 0.28 勾边、白拇指压暗卡 17.3:1；亮色 0.45 合成 2.88:1 + `shadow-sm` 分离白压白）。因 S4 白名单清零且零消费方覆写拇指样式，**改 `AppSlider.vue` 一处即全站滑槽同步生效**。
+
 ## 5. 原语（P0，`apps/web/src/components/ui/`）
 
 `AppCard` · `AppSwitch` · `AppSlider` · `AppPillButton` · `AppIconButton`（+ `index.ts` 桶导出）。
@@ -60,11 +69,12 @@
 
 | 判据 | 内容 |
 |---|---|
-| S1 令牌存在且取参考值 | 15 个形状令牌在 `design-tokens.css` 中定义且值等于 §4 |
+| S1 令牌存在且取参考值 | 形状令牌与 `--lnk-slider-thumb-border` 在 `design-tokens.css` 中定义且值等于 §4 |
 | S2 黄金参考页消费原语 | `FontSizeSettingsPanel.vue` 必须导入并使用 `AppCard/AppSwitch/AppSlider/AppPillButton/AppIconButton`，且文件内无字面量 `border-radius: <n>px` / 无 44px 开关尺寸 |
 | S3 开关唯一性（棘轮） | 全仓 `role="switch"` 只允许出现在 `ui/AppSwitch.vue` 与白名单文件（存量清单只减不增） |
 | S4 滑槽唯一性（棘轮） | 全仓 `type="range"` 只允许出现在 `ui/AppSlider.vue` 与白名单文件（只减不增） |
 | S5 圆角字面量棘轮 | `border-radius:\s*\d+px` 全仓计数 ≤ 基线（只减不增） |
+| S6 滑槽拇指对比度（2027-01-01） | `AppSlider` 的 webkit / moz 拇指必须白实心 `--lnk-text-on-accent` + `--lnk-slider-thumb-border` + `shadow-sm`，不得回退 `surface-base`；描边令牌深浅成对且亮色 alpha ≥0.40 |
 
 ## 7. 迁移（P2）
 
@@ -86,5 +96,5 @@
 
 ## 9. 风险
 
-- 形状令牌若在未来被放进深/浅成对块会触发 `design-token.test.ts` 成对性判断 ⇒ 明确置于 `:root` L1 块。
+- 形状令牌与主题无关、明确置于 `:root` L1 块（若在未来被放进深/浅成对块会触发 `design-token.test.ts` 成对性判断）；颜色型组件令牌（如 `--lnk-slider-thumb-border`）则必须在深/浅块严格成对定义。
 - 白名单棘轮必须允许「迁移只减」：每次迁走一个文件就从白名单删除，新增必须走原语。

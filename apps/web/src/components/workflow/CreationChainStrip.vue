@@ -191,9 +191,9 @@ async function previewImpact(stageId: Exclude<CreationChainStageId, 'S7'>) {
   }
 }
 
-/** 逐集层阶段闭集来自 shared（S3/S4），不在此重写。 */
+/** 逐集层阶段闭集来自 shared（S3/S4/S5——P2-b 扩 S5），不在此重写。 */
 function isPerEpisodeStage(stageId: CreationChainStageId) {
-  return stageId === 'S3' || stageId === 'S4'
+  return stageId === 'S3' || stageId === 'S4' || stageId === 'S5'
 }
 
 /** 打开集内回溯面板（只选模式，不发请求；预览/确认都在面板里显式点击）。 */

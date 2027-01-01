@@ -83,12 +83,14 @@ export interface ChainExecutionFacts {
 	pendingScriptFreezeApproved: boolean
 }
 
-/** 逐集层阶段闭集（spec 2027-01-01-per-episode-impact-rerun-design.md §5.2）：
- *  S3/S4 一集一节点（`EPnn 梗概` / `EPnn 剧本`），支持按集作用域；S1/S2/S5/S6/S7 无逐集载体。 */
-export const CHAIN_PER_EPISODE_STAGES: readonly ChainStageId[] = ['S3', 'S4']
+/** 逐集层阶段闭集（spec 2027-01-01-per-episode-impact-rerun-design.md §5.2；P2-b 扩 S5）：
+ *  S3/S4 一集一节点（`EPnn 梗概` / `EPnn 剧本`）；S5 集号来源 = `data.storyboard.script.episode`
+ *  （spec `2027-01-01-p2b-storyboard-per-episode-design.md` D1）；S1/S2/S6/S7 无逐集载体。 */
+export const CHAIN_PER_EPISODE_STAGES: readonly ChainStageId[] = ['S3', 'S4', 'S5']
 
 /** 集内作用域附加字段（spec §5.2 / §5.6）：episode 请求专属；`downstreamUnscopedStages`
- *  是「受影响但无法按集切割」的整段下游（S5..S7），服务端**不**标 stale，只显式披露（D6）。 */
+ *  是「受影响但无法按集切割」的整段下游（P2-b 后 S5 已逐集化 ⇒ 收窄为 S6/S7），
+ *  服务端**不**标 stale，只显式披露（D6）。 */
 export interface ChainEpisodeScope {
 	episode: number
 	downstreamUnscopedStages: ChainStageId[]

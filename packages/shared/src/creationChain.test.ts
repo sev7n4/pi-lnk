@@ -136,23 +136,30 @@ describe('chainImpact', () => {
 		}
 	})
 
-	it('D2：episode 作用域 S3 ⇒ affectedStages=[S3,S4]；auto/manual 空集；requireReconfirm=false；downstreamUnscoped=[S5,S6,S7]', () => {
+	it('D2：episode 作用域 S3 ⇒ affectedStages=[S3,S4,S5]（P2-b 收窄）；auto/manual 空集；requireReconfirm=false；downstreamUnscoped=[S6,S7]', () => {
 		const impact = chainImpact(validPlan, 'S3', { episode: 2 })
-		expect(impact.affectedStages).toEqual(['S3', 'S4'])
+		expect(impact.affectedStages).toEqual(['S3', 'S4', 'S5'])
 		expect(impact.autoRerunStages).toEqual([])
 		expect(impact.manualConfirmStages).toEqual([])
 		expect(impact.requireReconfirm).toBe(false)
-		expect(impact.episodeScoped).toEqual({ episode: 2, downstreamUnscopedStages: ['S5', 'S6', 'S7'] })
+		expect(impact.episodeScoped).toEqual({ episode: 2, downstreamUnscopedStages: ['S6', 'S7'] })
 	})
 
-	it('D2：episode 作用域 S4 ⇒ affectedStages=[S4]；requireReconfirm=true（重写后重冻结，复用 AC-5 闭环）', () => {
+	it('D2：episode 作用域 S4 ⇒ affectedStages=[S4,S5]（P2-b 收窄）；requireReconfirm=true（重写后重冻结，复用 AC-5 闭环）', () => {
 		const impact = chainImpact(validPlan, 'S4', { episode: 3 })
-		expect(impact.affectedStages).toEqual(['S4'])
+		expect(impact.affectedStages).toEqual(['S4', 'S5'])
 		expect(impact.requireReconfirm).toBe(true)
-		expect(impact.episodeScoped).toEqual({ episode: 3, downstreamUnscopedStages: ['S5', 'S6', 'S7'] })
+		expect(impact.episodeScoped).toEqual({ episode: 3, downstreamUnscopedStages: ['S6', 'S7'] })
 	})
 
-	it('D2：非线性依赖图下集内作用域跟随真实闭包（branched：S4 dependsOn [S2,S3] ⇒ S3 闭包仍含 S4）', () => {
+	it('D2（P2-b）：episode 作用域 S5 ⇒ affectedStages=[S5]；requireReconfirm=false；downstreamUnscoped=[S6,S7]', () => {
+		const impact = chainImpact(validPlan, 'S5', { episode: 1 })
+		expect(impact.affectedStages).toEqual(['S5'])
+		expect(impact.requireReconfirm).toBe(false)
+		expect(impact.episodeScoped).toEqual({ episode: 1, downstreamUnscopedStages: ['S6', 'S7'] })
+	})
+
+	it('D2：非线性依赖图下集内作用域跟随真实闭包（branched：S4 dependsOn [S2,S3] ⇒ S3 闭包仍含 S4、S5）', () => {
 		const branched: ChainPlan = {
 			...validPlan,
 			stages: validPlan.stages.map((s) => ({
@@ -166,12 +173,12 @@ describe('chainImpact', () => {
 			})),
 		}
 		const impact = chainImpact(branched, 'S3', { episode: 1 })
-		expect(impact.affectedStages).toEqual(['S3', 'S4'])
-		expect(impact.episodeScoped?.downstreamUnscopedStages).toEqual(['S5', 'S6', 'S7'])
+		expect(impact.affectedStages).toEqual(['S3', 'S4', 'S5'])
+		expect(impact.episodeScoped?.downstreamUnscopedStages).toEqual(['S6', 'S7'])
 	})
 
 	it('防御 tripwire：非逐集 fromStage 带 episode ⇒ 抛 episode_not_scopable（服务端 D1 应先拦 400）', () => {
-		for (const from of ['S1', 'S2', 'S5', 'S6', 'S7'] as ChainStageId[]) {
+		for (const from of ['S1', 'S2', 'S6', 'S7'] as ChainStageId[]) {
 			expect(() => chainImpact(validPlan, from, { episode: 1 })).toThrow('episode_not_scopable')
 		}
 	})

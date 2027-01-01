@@ -49,7 +49,7 @@ export interface DiscoveredArtifact {
 	nodeId: string
 	/** 节点正文（`node.data.content` 原文；hash 口径与既有路径逐字一致）。 */
 	content: string
-	/** S3 / S4 的集号（1..99）；其余阶段无此字段。 */
+	/** S3 / S4 / S5 的集号（1..99）；其余阶段无此字段。S5 来源 = `data.storyboard.script.episode`（P2-b）。 */
 	episode?: number
 }
 
@@ -181,6 +181,24 @@ function isLegacyEpisodeTitle(title: string): boolean {
 	return !DISCOVERY_S3_SYNOPSIS_PATTERN.test(title) && !DISCOVERY_S4_SCRIPT_PATTERN.test(title)
 }
 
+/**
+ * P2-b（S5 逐集化）：S5 产物节点集号**唯一派生口径**——优先 `data.storyboard.script.episode`
+ * （结构化分镜真源，表单编辑面维护）；缺省读 `data.storyboard.episode` 顶层
+ * （agent 按集产出/重写经 `upsert_media_node` 白名单写入的锚点——D8，两来源同口径 1..99）。
+ * 旧纯 markdown 路径（两者皆缺）⇒ undefined ⇒ 整段形态（带 episode 请求时服务端
+ * 400 `episode_not_scopable` fail-closed，不猜、不补）。
+ *
+ * ⭐ 禁双真源：画布发现（`discoverS5`）与服务端集内校验（`assertEpisodeScope` S5 分支）
+ *   共用本函数，集号判定绝不各写一份。
+ */
+export function storyboardEpisodeOf(data: Record<string, unknown> | undefined): number | undefined {
+	const meta = data?.[DISCOVERY_STORYBOARD_KEY]
+	if (!meta || typeof meta !== 'object') return undefined
+	const m = meta as { script?: { episode?: unknown }; episode?: unknown }
+	const raw = m.script?.episode !== undefined ? m.script.episode : m.episode
+	return typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 99 ? raw : undefined
+}
+
 /** S5 的「镜头表节点」数据标记（⛔ **绝不按标题**）。 */
 function isStoryboardMarked(node: CanvasData['nodes'][number]): boolean {
 	const data = nodeData(node)
@@ -203,7 +221,8 @@ function discoverS5(nodes: CanvasData['nodes']): DiscoveryResult {
 			missingStoryboard = true
 			continue
 		}
-		found.push({ nodeId: node.id, content: nodeContent(node) })
+		// P2-b：集号派生走唯一口径 `storyboardEpisodeOf`（见其注释）。
+		found.push({ nodeId: node.id, content: nodeContent(node), episode: storyboardEpisodeOf(data) })
 	}
 	return {
 		outcome: found.length ? 'discovered' : 'not_found',
