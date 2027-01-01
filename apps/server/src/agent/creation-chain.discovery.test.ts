@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
 	CHAIN_LENGTH_PROFILES,
 	CHAIN_STAGE_IDS,
+	serializeStoryboardScriptToTable,
 	validateChainPlan,
 	type ChainPlan,
 	type ChainStageId,
@@ -1172,7 +1173,7 @@ describe('集内影响面与重跑（P2-a，spec 2027-01-01-per-episode-impact-r
 		const { prisma, tx } = makeFakePrisma(s)
 		const svc = new CreationChainService(prisma as never)
 		const impact = await svc.applyImpact('chain-1', plan, 'S3', { episode: 2 })
-		expect(impact.episodeScoped).toEqual({ episode: 2, downstreamUnscopedStages: ['S5', 'S6', 'S7'] })
+		expect(impact.episodeScoped).toEqual({ episode: 2, downstreamUnscopedStages: ['S6', 'S7'] })
 		// AC-8 判别式：恰为该集两节点，不含 EP01/EP03
 		expect(impact.affectedNodeIds).toEqual(['node-ep02-syn', 'node-ep02-script'])
 		for (const stageId of ['S3', 'S4'] as const) {
@@ -1497,5 +1498,168 @@ describe('P2-d 方案 A：v1 存量自愈升级 v2（AC-1–AC-4）', () => {
 		expect(s.stages.find((x) => x.stageId === 'S4')?.detail).toBe('script_modified_after_freeze')
 		// 升级只发生一次（第二 tick 是核验，不是再升级）
 		expect(prisma.story.update).toHaveBeenCalledTimes(1)
+	})
+})
+
+/**
+ * P2-b（S5 逐集化，spec 2027-01-01-p2b-storyboard-per-episode-design.md）：
+ * S5 集号锚点 = `data.storyboard.script.episode`（等价物接线零新字段）；闭包含 S5 后
+ * 级联语义校正 = 级联行集 ∩ {done 或 holding}；hold 全集口径（与 done hash 同口径）。
+ */
+describe('P2-b S5 集内影响面与重跑（AC-1–AC-5 + 旧形态零回归）', () => {
+	// 机检合法的结构化分镜节点：script 合法（version/episode/units/时长档位 10s/aspectRatio 16:9）
+	// + serialized == table == content（三源一致）+ assetNodeIds/nodeBindings 指向真实资产节点。
+	const scriptOf = (ep: number, action: string) => ({
+		version: 1 as const,
+		episode: ep,
+		durationSec: 10,
+		aspectRatio: '16:9',
+		units: [{
+			unitId: '01',
+			durationSec: 10,
+			beats: [{ startSec: 0, endSec: 10, action, camera: '固定机位中景', lighting: '暖金主光', dialogue: [], sound: [] }],
+		}],
+	})
+	const sbNode = (ep: number) => {
+		const script = scriptOf(ep, `EP0${ep} 镜头`)
+		const table = serializeStoryboardScriptToTable(script)
+		return textNode(`node-ep0${ep}-sb`, {
+			title: `EP0${ep} 分镜 · 某剧`,
+			manifestKey: 'storyboard_script',
+			content: table,
+			storyboard: {
+				table,
+				modelKey: 'seedance-2.0',
+				assetNodeIds: ['asset-s01'],
+				nodeBindings: { 'V01·S01': 'asset-s01' },
+				script,
+			},
+		})
+	}
+	const SB_IDS = ['node-ep01-sb', 'node-ep02-sb', 'node-ep03-sb']
+
+	function makeS5Done() {
+		const s = makeState({
+			stageStatus: doneThrough('S6'), // S1–S5 done、S6 当前目标（pending）
+			episodeCount: 3,
+			nodes: [textNode('asset-s01', { shotId: 'S01' }, 'image'), sbNode(1), sbNode(2), sbNode(3)],
+		})
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		row.artifactNodeIds = JSON.stringify(SB_IDS)
+		return s
+	}
+
+	it('AC-1/AC-2：previewImpact(S5, episode=2) ⇒ affectedStages=[S5]（S6/S7 不级联）、affectedNodeIds 恰 [EP02 分镜]、downstreamUnscoped=[S6,S7]；零写库', async () => {
+		const s = makeS5Done()
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const impact = await svc.previewImpact('chain-1', plan, 'S5', { episode: 2 })
+		expect(impact.affectedStages).toEqual(['S5'])
+		expect(impact.affectedNodeIds).toEqual(['node-ep02-sb'])
+		expect(impact.episodeScoped).toEqual({ episode: 2, downstreamUnscopedStages: ['S6', 'S7'] })
+		expect(tx.creationChainStage.update).not.toHaveBeenCalled()
+	})
+
+	it('AC-2：applyImpact(S5, episode=2) ⇒ S5 行 running+episode_rerun+confirmed=false、锚点/计数不动；S6/S7 零触碰；幂等二次零写库', async () => {
+		const s = makeS5Done()
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		const impact = await svc.applyImpact('chain-1', plan, 'S5', { episode: 2 })
+		expect(impact.affectedNodeIds).toEqual(['node-ep02-sb'])
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		expect(row.status).toBe('running')
+		expect(row.detail).toBe('episode_rerun')
+		expect(row.confirmed).toBe(false)
+		expect(row.artifactHash).toBe('hash-S5') // 锚点不动（D4）
+		expect(row.autoRerunCount).toBe(0)
+		// S6 保持 pending（未被触碰的直接证据——doneThrough('S6') 下 S6 尚未 done）
+		expect(s.stages.find((x) => x.stageId === 'S6')?.status).toBe('pending')
+		expect(s.chain.state).toBe('running')
+		expect(s.chain.currentStage).toBe('S5')
+		expect(tx.creationChainStage.update).toHaveBeenCalledTimes(1)
+		await svc.applyImpact('chain-1', plan, 'S5', { episode: 2 }) // 幂等重入
+		expect(tx.creationChainStage.update).toHaveBeenCalledTimes(1)
+	})
+
+	it('AC-4：episode=3 但 EP03 分镜节点不在 S5 锚点行内 ⇒ 400 episode_node_not_found', async () => {
+		const s = makeS5Done()
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		row.artifactNodeIds = JSON.stringify(['node-ep01-sb', 'node-ep02-sb']) // 锚点缺 EP03
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await expect(svc.previewImpact('chain-1', plan, 'S5', { episode: 3 })).rejects.toMatchObject({
+			reason: 'episode_node_not_found',
+		})
+	})
+
+	it('AC-4b：旧纯 markdown 分镜（缺 script）⇒ episode 请求 400 episode_node_not_found（fail-closed 不猜不补）', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S6'),
+			nodes: [textNode('node-sb', {
+				title: '分镜脚本完整版本',
+				manifestKey: 'storyboard_script',
+				content: TABLE,
+				storyboard: { table: TABLE, modelKey: 'seedance-2.0', assetNodeIds: [], nodeBindings: {} },
+			})],
+		})
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		row.artifactNodeIds = JSON.stringify(['node-sb'])
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await expect(svc.previewImpact('chain-1', plan, 'S5', { episode: 1 })).rejects.toMatchObject({
+			reason: 'episode_node_not_found',
+		})
+	})
+
+	it('AC-5 hold 三相（S5）：confirm 后未改内容 ⇒ tick noop 行不变；改 EP02 内容+table ⇒ 下一 tick done+hash 更新', async () => {
+		const s = makeS5Done()
+		const { prisma, tx } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		// 模拟 done 时真实全集 hash 口径（多节点排序数组——hold 与 done 必须同口径）
+		const sorted = [...s.canvas.nodes].filter((n) => SB_IDS.includes(n.id))
+			.sort((a, b) => a.id.localeCompare(b.id))
+		const fullHash = svc.computeArtifactHash(JSON.stringify(sorted.map((n) => [n.id, n.data.content])))
+		s.stages.find((x) => x.stageId === 'S5')!.artifactHash = fullHash
+		await svc.applyImpact('chain-1', plan, 'S5', { episode: 2 })
+		expect(s.stages.find((x) => x.stageId === 'S5')?.detail).toBe('episode_rerun')
+		// 第一相：confirm 后未改内容 ⇒ hold noop（行零写、detail 保持）
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'noop' })
+		expect(s.stages.find((x) => x.stageId === 'S5')?.detail).toBe('episode_rerun')
+		expect(s.stages.find((x) => x.stageId === 'S5')?.status).toBe('running')
+		// 第二相：改 EP02 分镜内容（script.action + serialize 重算 ⇒ content/table/script 三源一致——机检口径）
+		const ep02 = s.canvas.nodes.find((n) => n.id === 'node-ep02-sb')!
+		const newScript = scriptOf(2, 'EP02 集内重写镜头')
+		const newTable = serializeStoryboardScriptToTable(newScript)
+		ep02.data.content = newTable
+		ep02.data.storyboard = { ...(ep02.data.storyboard as Record<string, unknown>), table: newTable, script: newScript }
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		expect(row.status).toBe('done')
+		expect(row.detail).toBeNull()
+		// 第三相：hash 更新为新全集口径（含改后的 EP02）
+		const resorted = [...s.canvas.nodes].filter((n) => SB_IDS.includes(n.id))
+			.sort((a, b) => a.id.localeCompare(b.id))
+		expect(row.artifactHash).toBe(svc.computeArtifactHash(JSON.stringify(resorted.map((n) => [n.id, n.data.content]))))
+	})
+
+	it('旧形态零回归：整段纯 markdown 分镜（零集号节点）⇒ 正常 tick 不进逐集判定、照旧 done', async () => {
+		const s = makeState({
+			stageStatus: doneThrough('S5'), // S5 是当前目标（pending）
+			nodes: [
+				textNode('asset-s01', { shotId: 'S01' }, 'image'),
+				textNode('node-sb', {
+					title: '分镜脚本完整版本',
+					manifestKey: 'storyboard_script',
+					content: TABLE,
+					storyboard: { table: TABLE, modelKey: 'seedance-2.0', assetNodeIds: ['asset-s01'], nodeBindings: { 'V01·S01': 'asset-s01' } },
+				}),
+			],
+		})
+		const { prisma } = makeFakePrisma(s)
+		const svc = new CreationChainService(prisma as never)
+		await svc.tick('chain-1')
+		const row = s.stages.find((x) => x.stageId === 'S5')!
+		expect(row.status).toBe('done') // 旧形态整段路径零回归
+		expect(row.detail).toBeNull()
 	})
 })

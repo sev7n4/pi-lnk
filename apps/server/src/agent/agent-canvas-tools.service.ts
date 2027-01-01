@@ -1501,7 +1501,7 @@ export class AgentCanvasToolsService {
     // 2027-01-01（spec 2027-01-01-storyboard-script-reachability §2 B）：
     // 「分镜机检输入元数据」写入通道 —— 只允许 modelKey / gatewayModelId；仅 text 节点；
     // 白名单外键 / 非 text / 模型不在可选清单 ⇒ 400 fail-closed（不静默丢弃）。
-    let storyboardMeta: { modelKey?: string; gatewayModelId?: string } | undefined
+    let storyboardMeta: { modelKey?: string; gatewayModelId?: string; episode?: number } | undefined
     if (input.storyboard !== undefined && input.storyboard !== null) {
       if (typeof input.storyboard !== 'object' || Array.isArray(input.storyboard)) {
         throw new BadRequestException('storyboard 必须是对象 { modelKey?, gatewayModelId? }')
@@ -1511,13 +1511,22 @@ export class AgentCanvasToolsService {
           `媒体节点（${targetType}）不可写 storyboard；分镜元数据只属于 S5 分镜表 text 节点`,
         )
       }
-      const allowedStoryboardKeys = new Set(['modelKey', 'gatewayModelId'])
+      const allowedStoryboardKeys = new Set(['modelKey', 'gatewayModelId', 'episode'])
       const unknownKeys = Object.keys(input.storyboard).filter((k) => !allowedStoryboardKeys.has(k))
       if (unknownKeys.length) {
         throw new BadRequestException(
-          `storyboard 不支持的字段：${unknownKeys.join(', ')}（仅允许 modelKey / gatewayModelId；` +
+          `storyboard 不支持的字段：${unknownKeys.join(', ')}（仅允许 modelKey / gatewayModelId / episode；` +
             'script / table / assetNodeIds / nodeBindings 不由 agent 写入）',
         )
+      }
+      // P2-b（2027-01-01 spec p2b-storyboard-per-episode D8）：可选集号锚点——agent 按集产出/重写
+      // 分镜节点时声明该节点属于哪一集（1..99 整数）；S5 集内回溯的节点映射源
+      // （`storyboardEpisodeOf`：script.episode 优先，缺省读顶层 episode，同口径闭集）。
+      const rawEpisode = input.storyboard.episode
+      const episodeValid =
+        typeof rawEpisode === 'number' && Number.isInteger(rawEpisode) && rawEpisode >= 1 && rawEpisode <= 99
+      if (rawEpisode !== undefined && !episodeValid) {
+        throw new BadRequestException('storyboard.episode 必须是 1..99 的整数（分镜节点的集号锚点）')
       }
       const rawModelKey =
         typeof input.storyboard.modelKey === 'string' ? input.storyboard.modelKey.trim() : ''
@@ -1539,6 +1548,7 @@ export class AgentCanvasToolsService {
         storyboardMeta.modelKey = normalized.modelName
       }
       if (rawGateway) storyboardMeta.gatewayModelId = rawGateway
+      if (episodeValid) storyboardMeta.episode = rawEpisode as number
       if (Object.keys(storyboardMeta).length === 0) storyboardMeta = undefined
     }
 
