@@ -126,6 +126,7 @@ const NON_SPEAKER_TOKENS = new Set([
   '分镜提示词',
   '目标',
   '目标时长',
+  '片长',
   '视觉',
   '字数',
   '字数与节奏自检',
@@ -307,6 +308,8 @@ export interface StoryboardRowView {
   lineNumber: number
   cells: string[]
   byName: Record<string, string>
+  /** 当 cells.length ≠ 表头列数时 = 实际列数（多为单元格内含未转义 `|` 导致列错位）。 */
+  columnMismatch?: number
 }
 
 function splitRow(line: string): string[] {
@@ -346,7 +349,12 @@ export function parseStoryboardRows(markdown: string): {
     header.forEach((h, idx) => {
       byName[h] = cells[idx] ?? ''
     })
-    rows.push({ lineNumber: i + 1, cells, byName })
+    rows.push({
+      lineNumber: i + 1,
+      cells,
+      byName,
+      ...(cells.length !== header.length ? { columnMismatch: cells.length } : {}),
+    })
   }
   return { header, headerLine: headerIndex + 1, rows }
 }
@@ -457,6 +465,14 @@ export function validateStoryboardFidelity(
     const n = row.lineNumber
     const get = (k: string) => row.byName[k] ?? ''
     if (hasAudioColumn) audioCells.push(get('Audio'))
+    // 单元格内含未转义 `|` ⇒ 行被多切几列 ⇒ 按列名取值全部错位（曾误报「缺光线状态」）。
+    // 明确报结构错误并跳过逐列工艺判定，避免把格式问题伪装成内容问题。
+    if (row.columnMismatch !== undefined) {
+      errors.push(
+        `第 ${n} 行表格列数 ${row.columnMismatch} ≠ 表头 ${header.length} 列（单元格内含未转义 | 会把列切错位；改用全角｜或分号）`,
+      )
+      continue
+    }
     if (opts.skipTechnique) continue
 
     if (!get('主体')) errors.push(`第 ${n} 行「主体」为空（须写本镜镜头主体）`)
