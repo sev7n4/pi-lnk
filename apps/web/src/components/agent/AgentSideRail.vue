@@ -1659,7 +1659,9 @@ async function resolveStaleBusyTurn(): Promise<boolean> {
   activeRunScope.value = null
   streamBrokenUnexpectedly.value = false
   // 断连期权威历史补齐：残缺气泡先落到终态，再让新消息发出（否则半截气泡永远悬着）。
-  await reconcileLatestAssistant()
+  // ⭐ 只做单次拉取（maxPolls=0）：默认 36 轮询 × 5s ≈ 3min 会把发送路径静默阻塞数分钟
+  //   （trial8 生产实证）——轮询等待是 D7「继续」路径的语义，接管路径发送必须立即返回。
+  await reconcileLatestAssistant(0)
   emit('turnComplete')
   ElMessage.info(STALE_BUSY_TAKEOVER_HINT)
   return true

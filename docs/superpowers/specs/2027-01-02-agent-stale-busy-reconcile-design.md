@@ -156,3 +156,16 @@ flowchart TD
   null ⇒ 保守不接管（行为不劣于修复前）。
 - 判据：`streamRecovery.test.ts` 新增 2 例（带头 / 无 token 不带头），变异自检
   「删 headers 接线 ⇒ 目标用例红、还原复绿」实跑留证。
+
+## 附录 B · 生产复测发现的接管路径阻塞（2027-01-02 修复于 fix/stale-busy-takeover-fast-send）
+
+#1254 部署后 trial8 终判：stale-busy 形态下接管判定链路**已打通**（`$h` 200 / outcome=missing
+⇒ 清场序列执行 ⇒ busy 解除），但接管后的权威历史补齐沿用了 `reconcileLatestAssistant()`
+默认形态 —— 36 轮询 × 5s ≈ **3 分钟**：`resolveStaleBusyTurn` 在返回前被轮询阻塞 ⇒
+用户消息迟迟不发（后核台页 timer 节流下更甚）。与 D11 要消灭的「静默不发」同族。
+
+- 修法：接管路径改 `await reconcileLatestAssistant(0)` —— 只做首次权威拉取（补半截气泡、
+  校正 ask_user 卡），**轮询等待是 D7「继续」路径的语义**（等新回复落库），接管路径的
+  发送必须立即返回。
+- 判据：`AgentSideRail.staleBusyReconcile.test.ts` J3+J4 升级断言
+  `reconcileLatestAssistant(0)`（先红后绿；变异回退默认形态 ⇒ 1 红、还原复绿，实跑留证）。
