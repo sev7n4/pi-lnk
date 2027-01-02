@@ -77,7 +77,12 @@ skill 明确规定**每行 Beat 各自从 0 秒起**（行内局部时间轴）�
 
 ### 2.5 D6 · 普通用户新建项目可达七步链
 
-`CreationChainService.autoCreateFromParameterAnswer`：在参数卡 `format`/`duration` 已回答（短剧意图明确）且 session 无 Story 时，自动补建 Story（title 取 session title，默认「未命名项目」）再建链。显式建链门（`createForSession` / `GET ?create=true`）不变：仍要求既有 Story。
+`CreationChainService.autoCreateFromParameterAnswer`：在 `ask_user` 门已作答且作答非空、并满足下列任一结构化判据时，自动补建 Story（title 取 session title，默认「未命名项目」）再建链：
+
+1. 参数卡 `format`/`duration` 题（`id` 或题面+选项语义）已被作答（原判据）；
+2. **D6 复测补强（2027-01-02）**：本轮门或同线程近期门的题面/选项含 `短剧|漫剧|微短剧` 语义（生产实测普通用户参数卡常为 `subject`/`scale`/`genre` 而不含 format 题，只认 1 会永不触发）。
+
+⛔ 仍只读 `PendingInterruption.questionsJson / answerJson`，不读用户提示词。显式建链门（`createForSession` / `GET ?create=true`）不变：仍要求既有 Story。
 
 ### 2.6 D7 · 参数卡超时确定性默认
 
@@ -97,7 +102,7 @@ skill 明确规定**每行 Beat 各自从 0 秒起**（行内局部时间轴）�
 | D1/D2/D4/D5 写入硬门 | `apps/server/src/agent/agent-canvas-tools.service.test.ts`「分镜表内容硬门」7 cases（含三条路径、零落库） |
 | D1 S5 机检 | `apps/server/src/agent/creation-chain.p1.test.ts` S5 忠实度 2 cases |
 | D2 runtime | `services/pi-runtime/src/tools/canvas-write.test.ts` storyboard 透传与非法 episode 回喂 |
-| D6 | `apps/server/src/agent/creation-chain.auto-create.test.ts` A7-3/A7-7 |
+| D6 | `apps/server/src/agent/creation-chain.auto-create.test.ts` A7-3/A7-7（原判据）+ A7-8/A7-9（短剧语义门触发 / 零误建） |
 | D7 | `services/pi-runtime/src/tools/ask-user.test.ts` 超时 recommended 断言 |
 | 静态门禁 | `verify-storyboard-beat-contract.ts` / `verify-drama-render-degrade-contract.ts` |
 

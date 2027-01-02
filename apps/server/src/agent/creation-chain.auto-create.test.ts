@@ -14,6 +14,7 @@ function fixture(opts: {
 	gateStatus?: string
 	hasStory?: boolean
 	existingChain?: boolean
+	priorGates?: Array<{ questionsJson?: string | null }>
 } = {}) {
 	const chain = opts.existingChain ? { id: 'chain-existing', sessionId: 'session-1' } : null
 	const created = {
@@ -67,7 +68,7 @@ function fixture(opts: {
 		},
 		pendingInterruption: {
 			findFirst: vi.fn(async () => gate),
-			findMany: vi.fn(async () => []),
+			findMany: vi.fn(async () => opts.priorGates ?? []),
 		},
 	}
 	const prisma = {
@@ -154,6 +155,56 @@ describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决
 		const svc = new CreationChainService(prisma as never)
 		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
 		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+
+	it('A7-8（D6 复测实测形态）：门仅 genre 被作答 + 同线程早前门含短剧语义 ⇒ 自动补建 Story 并建链', async () => {
+		const { prisma, tx, created } = fixture({
+			hasStory: false,
+			questions: [
+				{
+					id: 'genre',
+					question: '选哪个原创题材方向？（我按它写 logline 与大纲）',
+					options: [{ label: '都市情感反转（推荐）', value: '都市情感反转：前女友回归挑衅' }],
+				},
+			],
+			answers: { genre: ['都市情感反转：前女友回归挑衅'] },
+			priorGates: [
+				{
+					questionsJson: JSON.stringify([
+						{
+							id: 'subject',
+							question: '短剧的题材/内容从哪来？',
+							options: [{ label: '原创短剧（推荐）', value: '我来原创一个题材' }],
+						},
+					]),
+				},
+			],
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.story.create).toHaveBeenCalledTimes(1)
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+
+	it('A7-9（零误建）：门仅 genre 被作答 + 线程内无短剧/漫剧语义门 ⇒ 不建链、不建 Story', async () => {
+		const { prisma, tx } = fixture({
+			hasStory: false,
+			questions: [
+				{ id: 'genre', question: '类型？', options: [{ label: '商业广告', value: '商业广告' }] },
+			],
+			answers: { genre: ['商业广告'] },
+			priorGates: [
+				{
+					questionsJson: JSON.stringify([
+						{ id: 'style', question: '画面风格？', options: [{ label: '写实', value: '写实' }] },
+					]),
+				},
+			],
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
+		expect(tx.story.create).not.toHaveBeenCalled()
+		expect(tx.creationChain.create).not.toHaveBeenCalled()
 	})
 
 	it('A7-7（D6）：duration 参数卡命中且无 Story ⇒ 同款自动补建 Story 并建链', async () => {
