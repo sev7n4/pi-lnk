@@ -68,6 +68,14 @@ export interface AgentMessageMetadata {
   /** PR4 历史修复：本行被判定为影子行时指向 owner 消息 id；读取出口据此过滤。 */
   supersededBy?: string
   /**
+   * 孤儿回合消息对账（2027-01-02 spec §4.2）：本行由对账器从 `AgentEvent` 账本重建
+   * （owner 进程死亡 ⇒ finally 不可达 ⇒ 零落库的形态）。键不出现纪律：owner 正常
+   * 落库的行**不写**该键——读端缺省视为 owner 原生行，行为零变化。
+   * 重建行的已知边界：toolCalls/linkedOutputs/画布实体不重建（账本是 UI 投影，
+   * 画布动作提取需裸 PiRuntimeEvent，重建会冒充全量）。
+   */
+  reconciled?: 'ledger'
+  /**
    * P1c 清债（写面分流）：本行 executionEvents 是**最小兼容集**（waiting_user /
    * turn_settled / 无 gSeq 合成事件）而非全量——带 gSeq 的常规事件（text/tool_call/
    * tool_result/thinking/canvas/task_list/turn_usage/plan_proposed…）全量在
