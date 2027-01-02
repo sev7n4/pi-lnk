@@ -2005,8 +2005,14 @@ export class AgentService implements OnModuleInit {
    * 流探测：按游标续至多 timeoutMs。语义（Task 7 集成测试实证修订）：
    *  - 消费重放**直到终态帧** ⇒ settled（完结回合的重放首帧是 turn_start 等非终态
    *    ——首帧即返回会把 settled 误判成 active，D2「跑完未落库」场景就治不了）；
-   *  - 有增量但超时仍无终态 ⇒ active（run 在跑，live tail 静默属正常）；
-   *  - 零增量（超时/404 退避中）⇒ none（交 IdempotencyRecord 兜底裁决）。
+   *  - 有**真实增量**但超时仍无终态 ⇒ active（run 在跑，live tail 静默属正常）；
+   *  - 零增量（超时/404 退避中/仅收到 409 快照 resync）⇒ none（交 IdempotencyRecord 兜底裁决）。
+   *
+   * ⚠️ 2027-01-02 s3 生产实证：事件数超过 runtime 重放缓冲的长会话，`lastEventId=0`
+   * 会拿到 **409 replay window expired**，`pi-runtime.client.streamEvents` 按快照重连
+   * 范式**合成一帧 `snapshot` resync 事件**后转 live。该帧不是增量证据——旧实现把它记入
+   * `sawAny`，5s 超时后判 active ⇒ `GET /threads/:id/state` 永久 `in_progress` ⇒ 前端
+   * `primaryDisabled` 永久为真 ⇒ 会话卡死无法继续。故 `snapshot` 帧单独跳过、与「零增量」同类。
    */
   private async probeRunEventStream(
     threadId: string,
@@ -2016,26 +2022,28 @@ export class AgentService implements OnModuleInit {
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), timeoutMs)
     let lastSeq = sinceSeq
-    let sawAny = false
+    /** 真实增量帧数（不含 409 resync 合成的 `snapshot` 帧）。 */
+    let sawDelta = false
     try {
       for await (const ev of this.runEventStream(threadId, {
         lastEventId: String(sinceSeq),
         signal: ac.signal,
       })) {
-        sawAny = true
         const seq =
           typeof (ev as unknown as { seq?: number }).seq === 'number'
             ? (ev as unknown as { seq: number }).seq
             : lastSeq
         if (seq > lastSeq) lastSeq = seq
         const type = (ev as unknown as { type?: string }).type
+        if (type === 'snapshot') continue
+        sawDelta = true
         if (type !== undefined && AgentService.PROBE_TERMINAL_TYPES.has(type)) {
           return { outcome: 'settled', lastSeq }
         }
       }
-      return { outcome: sawAny ? 'active' : 'none', lastSeq }
+      return { outcome: sawDelta ? 'active' : 'none', lastSeq }
     } catch {
-      return { outcome: sawAny ? 'active' : 'none', lastSeq }
+      return { outcome: sawDelta ? 'active' : 'none', lastSeq }
     } finally {
       clearTimeout(timer)
     }
