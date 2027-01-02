@@ -2,20 +2,21 @@
 import { onMounted, ref } from 'vue'
 import { isImageCoverUrl } from '@lnkpi/shared'
 import { sessionsApi } from '@/services/sessions-api'
+import { canvasApi } from '@/services/canvas-api'
 
 /**
- * 项目封面选择器（spec 2027-01-01-project-title-and-cover-design §6.2 自定义入口 1）。
+ * 项目封面选择器（spec 2027-01-01 §6.2 自定义入口 + 2027-01-02 上传封面）。
  *
- * 只列出该项目画布中「已完成 + 可渲染图片」的节点（与服务端 `SET /agent/canvas/cover`
- * 的校验口径一致：`isImageCoverUrl` + `status === 'completed'`），⛔ 不支持上传
- * 任意图片文件（上传留待后续包）；`pick(null)` = 恢复自动封面。
+ * 列出该项目画布中「已完成 + 可渲染图片」的节点（与服务端 `PATCH /agent/canvas/cover`
+ * 的校验口径一致：`isImageCoverUrl` + `status === 'completed'`），并支持上传本地图片
+ * 作为项目封面；`pick(null)` = 恢复自动封面。
  */
 const props = defineProps<{
   sessionId: string
   pinnedCoverNodeId?: string | null
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   close: []
   pick: [nodeId: string | null]
 }>()
@@ -28,6 +29,28 @@ interface CoverOption {
 
 const loading = ref(true)
 const options = ref<CoverOption[]>([])
+const uploading = ref(false)
+const uploadError = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
+
+async function onUploadChange(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  uploading.value = true
+  uploadError.value = ''
+  try {
+    const res = await canvasApi.uploadCover(props.sessionId, file)
+    const nodeId = res.data?.data?.coverNodeId
+    if (!nodeId) throw new Error('missing_cover_node_id')
+    emit('pick', nodeId)
+  } catch {
+    uploadError.value = '上传封面失败，请重试'
+  } finally {
+    uploading.value = false
+    input.value = ''
+  }
+}
 
 onMounted(async () => {
   try {
@@ -80,8 +103,28 @@ onMounted(async () => {
         <span class="block truncate px-2 py-1 text-xs text-fg">{{ o.label }}</span>
       </button>
     </div>
+    <p v-if="uploadError" class="text-xs text-danger" data-testid="project-cover-upload-error">
+      {{ uploadError }}
+    </p>
     <template #footer>
       <div class="flex justify-end gap-2">
+        <button
+          type="button"
+          class="cover-action rounded-lg border border-line px-3 py-2 text-xs text-fg hover:bg-hover disabled:opacity-50"
+          data-testid="project-cover-upload"
+          :disabled="uploading"
+          @click="fileInput?.click()"
+        >
+          {{ uploading ? '上传中…' : '上传本地图片' }}
+        </button>
+        <input
+          ref="fileInput"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          class="hidden"
+          data-testid="project-cover-upload-input"
+          @change="onUploadChange"
+        />
         <button
           type="button"
           class="cover-action rounded-lg border border-line px-3 py-2 text-xs text-fg hover:bg-hover"

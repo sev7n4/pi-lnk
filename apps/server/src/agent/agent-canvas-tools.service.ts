@@ -90,6 +90,7 @@ import { StudioService, type StudioRefInput } from '../studio/studio.service'
 import { ImageSliceService } from '../studio/image-slice.service'
 import { VideoGenerationOrchestrator } from '../studio/video-generation.orchestrator'
 import { emitGenerationFailure } from './generation-recovery/emission'
+import { VideoFrameCaptureService } from './video-frame-capture.service'
 // P1-B job 化（§4.2）：结算点直发 late-generation-notify（纯函数模块，绕模块环同 reaper 形态）
 import {
   notifyLateGenerationTerminals,
@@ -1048,6 +1049,11 @@ export class AgentCanvasToolsService {
     @Optional()
     @Inject(WebTrendingService)
     private readonly webTrendingService?: WebTrendingService,
+    // 项目封面首帧生产（spec 2027-01-02-project-cover-frame-pipeline §4.1.1）：
+    // @Optional ⇒ 既有单测手工构造零破坏；缺失时自动抽首帧静默跳过，不影响生成主流程。
+    @Optional()
+    @Inject(VideoFrameCaptureService)
+    private readonly frameCapture?: VideoFrameCaptureService,
   ) {}
 
   private lockDataPatchOf(patch: CharacterCardLockPatch | undefined): Record<string, unknown> {
@@ -3380,6 +3386,23 @@ export class AgentCanvasToolsService {
     // 生成失败回注发射（spec §6，PR3）：两处 orchestrator 失败终态在此以 status==='error'
     // 汇出。fail-open，绝不影响返回值（见 generation-recovery/emission.ts 顶部说明）。
     emitGenerationFailure(this.generationRecovery, input, result)
+    // 视频成功自动抽首帧（spec 2027-01-02 §4.1.1）：复用 VideoFrameCaptureService.capture
+    // 生成带 frameCapture.sourceNodeId 的首帧节点，经 transactGovernedCanvasOps 落库，
+    // readCover 第 1 层直接消费；fail-soft，不阻塞生成返回、不改主流程结果。
+    if (result.status === 'completed' && result.url && this.frameCapture) {
+      void this.frameCapture
+        .capture({
+          sessionId: input.sessionId,
+          userId: input.userId,
+          nodeId: input.nodeId,
+          mode: 'first',
+        })
+        .catch((err) => {
+          this.logger.warn(
+            `project_cover_frame_capture_failed sessionId=${input.sessionId} nodeId=${input.nodeId} err=${err instanceof Error ? err.message : String(err)}`,
+          )
+        })
+    }
     return result
   }
 
