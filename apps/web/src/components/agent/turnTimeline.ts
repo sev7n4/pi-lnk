@@ -755,6 +755,20 @@ function resolveProposalStatusByReason(
 // 这里只做派生；完整 task/report 读原始事件，不走摘要函数（反截断硬约束）。
 const SUBAGENT_TOOLS = new Set(['spawn_subagent', 'collect_subagent_result'])
 
+/**
+ * 缺陷3（2027-01-02 E2E R3 实证）：`error_type` 闭集 → 用户语言文案。
+ * 键与服务端分类器 `PiRunErrorKind`（apps/server/src/agent/pi-runtime/pi-events.ts）对齐；
+ * 值与既有用户侧文案同源（apiError.ts / 分类器 retry_hint）。unknown 不进表 ⇒ 回落
+ * 原始 message（未知错误不伪装成已知文案，诊断线索不丢）。
+ */
+const TURN_ERROR_TYPE_LABELS: Record<string, string> = {
+  insufficient_balance: '模型渠道余额不足，请充值或切换渠道后重试。',
+  rate_limit: 'AI 服务当前限频，请稍后重试；如持续出现请升级套餐或联系支持。',
+  auth: '模型渠道认证失败，请检查渠道配置或联系支持。',
+  context_overflow: '本轮上下文超出模型窗口，请开启新对话或精简素材后重试。',
+  invalid_input: '本轮请求结构不被模型支持，请开启新对话后重试；若仍失败请联系管理员。',
+}
+
 function shortCode(callId: string): string {
   return callId.slice(0, 8)
 }
@@ -1517,7 +1531,16 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
     }
     case 'error': {
       const d = event.data
-      const text = d.message || d.retry_hint || '执行出错'
+      // 缺陷3（2027-01-02 E2E R3 实证）：原始英文报错（含 request id 的上游 JSON）此前
+      // `d.message || d.retry_hint` 直进 UI，与服务端友好文案并存、观感混乱。
+      // 展示文案优先级 = retry_hint（服务端分类器中文文案）> error_type 闭集映射（下方表）
+      // > 原始 message（未知 kind 兜底，不丢诊断线索）。原始报错全文仍在 AgentEvent 账本
+      // 与服务端日志（审计/诊断无损），UI 展示层收敛为用户语言。
+      const text =
+        d.retry_hint ||
+        TURN_ERROR_TYPE_LABELS[d.error_type ?? ''] ||
+        d.message ||
+        '执行出错'
       // 错误事件必须收敛所有悬挂的角色卡生成中占位，杜绝永久「生成中」
       for (const p of timeline.parts) {
         if (p.kind === 'character_card' && p.status === 'generating') {
@@ -1530,7 +1553,8 @@ export function applyTimelineEvent(timeline: TurnTimeline, event: TimelineEvent)
         id: nextPartId('notice'),
         text,
         tone: 'error',
-        retryLabel: d.retry_hint,
+        // retry_hint 已作主文案时不再重复附注（否则同一句渲染两遍）
+        retryLabel: d.retry_hint && d.retry_hint !== text ? d.retry_hint : undefined,
       })
       return
     }
