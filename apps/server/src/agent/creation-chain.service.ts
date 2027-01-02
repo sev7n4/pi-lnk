@@ -46,7 +46,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { transactGovernedCanvasOps } from '../sessions/canvas-op-write'
 import { DeliveryExecutionService } from './delivery-execution.service'
 import { DeliveryRunnerService } from './delivery-runner.service'
-import { computeScriptFreezeManifestHash, readScriptFreezeApproval, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
+import { computeScriptFreezeManifestHash, gateHasScriptFreezeIntent, readScriptFreezeApproval, ScriptFreezeProjectionService, verifyScriptFreeze } from './script-freeze-projection.service'
 
 /** S1 阶段 id（D16：S1 的完成判据 = Story 行就绪 ⇒ 建链即完成 ⇒ 链从 S2 开始推进）。 */
 const S1_STAGE_ID = 'S1' as const
@@ -480,7 +480,11 @@ export class CreationChainService {
 	 *   (a) `questionsJson` 存在「单集格式/时长」题（`id='format'|'duration'` 或题面+选项语义命中）
 	 *       且该题答案非空（2026-12-29 原始唯一判据）；
 	 *   (b) 本轮门或同线程近期门的题面/选项含 `短剧|漫剧|微短剧` 语义（D6 复测：普通用户
-	 *       实际参数卡常是 `subject`/`scale`/`genre` 而不含 format 题，只认 (a) 会永不触发）。
+	 *       实际参数卡常是 `subject`/`scale`/`genre` 而不含 format 题，只认 (a) 会永不触发）；
+	 *   (c) 本轮门或同线程近期门带 `intent: 'script_freeze'`（冻结确认卡的结构标识，复用
+	 *       `gateHasScriptFreezeIntent`）。s3 实测普通用户路径的问答门题面/选项**全无**
+	 *       「短剧」字样（agent 首轮甚至只回纯文本不出卡），仅凭 (a)(b) 仍会漏；冻结门
+	 *       是短剧创作行至 S4 的确定性结构信号。
 	 * ⛔ 只读 `PendingInterruption` 结构化字段，绝不读用户提示词、不猜模型意图。
 	 * D6（2027-01-02）：无 Story 归属的普通新建项目在作答参数卡时自动补建 Story（见
 	 * `ensureStoryForDramaParameterAnswer`）⇒ 普通用户从「新建项目」也能进入七步链。
@@ -520,6 +524,7 @@ export class CreationChainService {
 		const formatAnswer = formatQuestion ? answerMap[formatQuestion.id] : undefined
 		let triggered = Array.isArray(formatAnswer) && formatAnswer.length > 0
 		if (!triggered && questionsCarryDramaSignal(questions)) triggered = true
+		if (!triggered && gateHasScriptFreezeIntent(gate.questionsJson ?? null)) triggered = true
 		if (!triggered) {
 			const threadKey = threadId?.trim() || gate.threadId?.trim() || sessionId
 			const recentGates = (await this.prisma.pendingInterruption?.findMany?.({
@@ -529,6 +534,7 @@ export class CreationChainService {
 			})) ?? []
 			triggered = recentGates.some((row: { questionsJson?: string | null }) => {
 				if (!row?.questionsJson) return false
+				if (gateHasScriptFreezeIntent(row.questionsJson)) return true
 				try {
 					return questionsCarryDramaSignal(JSON.parse(row.questionsJson))
 				} catch {

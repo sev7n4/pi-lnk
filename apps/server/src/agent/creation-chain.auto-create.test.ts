@@ -207,6 +207,80 @@ describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决
 		expect(tx.creationChain.create).not.toHaveBeenCalled()
 	})
 
+	it('A7-10（D6 s3 实测形态）：作答门是 script_freeze 冻结确认（无任何「短剧」字样/无 format 题）⇒ 自动补建 Story 并建链', async () => {
+		const { prisma, tx, created } = fixture({
+			hasStory: false,
+			questions: [
+				{
+					id: 'plan_confirm',
+					intent: 'script_freeze',
+					question: '是否按此方案执行？',
+					options: [{ label: '开始执行', value: 'execute' }],
+				},
+			],
+			answers: { plan_confirm: ['execute'] },
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.story.create).toHaveBeenCalledTimes(1)
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+
+	it('A7-11（D6 s3 实测形态）：本轮门为 direction（无短剧词）被作答 + 同线程近期门含 script_freeze ⇒ 触发建链', async () => {
+		const { prisma, tx, created } = fixture({
+			hasStory: false,
+			questions: [
+				{
+					id: 'ep01_storyboard_scope',
+					question: 'EP01 分镜先做几个镜头？',
+					options: [{ label: '按标准 8–12 镜', value: 'standard' }],
+				},
+			],
+			answers: { ep01_storyboard_scope: ['standard'] },
+			priorGates: [
+				{
+					questionsJson: JSON.stringify([
+						{
+							id: 'plan_confirm',
+							intent: 'script_freeze',
+							question: '是否按此方案执行？',
+							options: [{ label: '开始执行', value: 'execute' }],
+						},
+					]),
+				},
+			],
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.story.create).toHaveBeenCalledTimes(1)
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
+	})
+
+	it('A7-12（零误建）：plan_confirm 门无 script_freeze intent + 线程内无短剧语义/无 script_freeze 门 ⇒ 不建链、不建 Story', async () => {
+		const { prisma, tx } = fixture({
+			hasStory: false,
+			questions: [
+				{
+					id: 'plan_confirm',
+					question: '是否按此方案执行？',
+					options: [{ label: '开始执行', value: 'execute' }],
+				},
+			],
+			answers: { plan_confirm: ['execute'] },
+			priorGates: [
+				{
+					questionsJson: JSON.stringify([
+						{ id: 'style', question: '画面风格？', options: [{ label: '写实', value: '写实' }] },
+					]),
+				},
+			],
+		})
+		const svc = new CreationChainService(prisma as never)
+		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
+		expect(tx.story.create).not.toHaveBeenCalled()
+		expect(tx.creationChain.create).not.toHaveBeenCalled()
+	})
+
 	it('A7-7（D6）：duration 参数卡命中且无 Story ⇒ 同款自动补建 Story 并建链', async () => {
 		const { prisma, tx, created } = fixture({
 			questions: [{ id: 'duration', question: '单集时长按哪种标准？', options: [{ label: '60–90 秒/集 短剧', value: '60-90s' }] }],
