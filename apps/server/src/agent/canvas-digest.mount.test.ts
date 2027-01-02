@@ -190,7 +190,11 @@ describe('Canvas Digest 收束契约', () => {
 
     expect(hasImport, '缺 import { CanvasDigestService }').toBe(true)
     expect(hasInjection, '缺构造函数 @Inject(CanvasDigestService)').toBe(true)
-    expect(finalizeTurnCalls, 'owner / detached / drain 三条路径必须都经 finalizeTurn').toBe(3)
+    // 2027-01-02 孤儿回合对账新增第 4 条路径（scanOrphanRuns，spec
+    // 2027-01-02-orphan-turn-message-reconciliation-design.md §4.3）：对账器重建的
+    // 助手消息同样**必须**走 finalizeTurn 唯一收束点（本契约的意图正是「所有落库
+    // 都过这一个口」）——新增路径计入而非豁免。
+    expect(finalizeTurnCalls, 'owner / detached / drain / orphan 四条路径必须都经 finalizeTurn').toBe(4)
     expect(finalizeBody, '唯一触发源必须落在 finalizeTurn 内').toContain('.maybeRender(')
     expect(drainBody, 'drain 不得再自行外挂 maybeRender').not.toContain('maybeRender')
     expect(countMaybeRenderCalls(sf), '全文件只允许一处 maybeRender（防再次分散）').toBe(1)

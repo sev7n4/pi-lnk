@@ -21,6 +21,12 @@ import {
   findUnfilledTextNodes,
   verifyBackfilledContent,
 } from './turn-text-node-closure'
+import {
+  ORPHAN_SCAN_DEFAULTS,
+  reconstructSnapshotFromLedger,
+  selectOrphanRuns,
+  type OrphanScanRow,
+} from './orphan-run-reconciliation'
 
 /**
  * canvasData 解析（与 AgentCanvasToolsService 的私有 parseCanvas 同语义）。
@@ -532,6 +538,24 @@ export class AgentService implements OnModuleInit {
   private readonly outOfTurnProjecting = new Set<string>()
 
   /**
+   * 孤儿回合消息对账（2027-01-02 spec §4.3）：本进程内**持有 owner 流**的 threadKey 集合。
+   *
+   * 为什么需要：对账器扫「账本有 runId、无 AgentMessage 行、已静默」的孤儿 run 并重建落库。
+   * 若某 run 的 owner 流其实还活着（只是静默 >quiet 窗，例如一个超长的工具等待），对账器
+   * 抢先落一条前缀（truncated）⇒ owner 收束时 `findTurnByRunId` 命中 no-op ⇒
+   * **完整文本被前缀顶掉**（首写者赢）。 ⇒ 活跃 owner 的 thread 必须跳过（AC-5）。
+   *
+   * 维护点：`streamConversation` 在 prompt 被接受（turnMode='run'，D4 owner 判定）时 add，
+   * 生成器 finally 必摘（异常/断连路径也要摘，否则守卫泄漏 ⇒ 该 thread 永远被跳过）。
+   * 单实例部署下进程内 Set 即全量；多实例需换共享标记（刻意不做，见 spec §4.3 残余竞态）。
+   */
+  private readonly activeOwnerThreads = new Set<string>()
+
+  /** 孤儿对账扫描定时器（unref：不阻止进程退出；测试环境 45s 首扫不会触发）。 */
+  private orphanScanTimer?: NodeJS.Timeout
+  private orphanScanInterval?: NodeJS.Timeout
+
+  /**
    * armed 状态（2026-11-03 Layer 3 订阅时序竞态）：订阅已挂、SSE 已 open，
    * 等 reaper 的 notify-generation 触发简报轮。
    *
@@ -567,11 +591,137 @@ export class AgentService implements OnModuleInit {
   private static readonly OUT_OF_TURN_ARM_TTL_MS = 10_000
 
   onModuleInit(): void {
+    // 孤儿对账扫描（2027-01-02 spec §4.1）：不依赖 reaper，fail-soft 注册。
+    this.registerOrphanRunScanner()
     // 钩子注册 fail-soft：reaper 缺席（单测/降级装配）= 只通报不投影（行为同今天）。
     if (!this.generationReaper) return
     this.generationReaper.outOfTurnArmHook = (threadId) => this.armOutOfTurnProjection(threadId)
     this.generationReaper.outOfTurnProjectionHook = (threadId) =>
       this.projectOutOfTurnRuns(threadId)
+  }
+
+  /**
+   * 孤儿对账扫描注册（2027-01-02 spec §4.1）。fail-soft：prisma/agentEvent 缺席
+   * （单测桩/降级装配）⇒ 直接返回，零副作用。定时器 unref ⇒ 不阻止进程退出，
+   * 首扫延迟 45s ⇒ 单测进程在触发前已结束。
+   */
+  registerOrphanRunScanner(): void {
+    if (!this.prisma?.agentEvent) return
+    const scan = () => {
+      void this.scanOrphanRuns().catch((err: unknown) => {
+        this.piLogger?.warn?.(
+          `orphan_run_scan_failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      })
+    }
+    this.orphanScanTimer = setTimeout(scan, ORPHAN_SCAN_DEFAULTS.firstScanDelayMs)
+    this.orphanScanTimer.unref?.()
+    this.orphanScanInterval = setInterval(scan, ORPHAN_SCAN_DEFAULTS.scanIntervalMs)
+    this.orphanScanInterval.unref?.()
+  }
+
+  /**
+   * 孤儿 run 扫描与重建落库（spec §4.1 数据流）。两阶段查询：
+   * phase 1 只取分组/过滤所需最小字段（24h 窗、runId 非空，`@@index([threadId, runId])`）；
+   * phase 2 仅对候选取全量账本行（含 data 大字段）。
+   * 幂等：候选过滤 + `findTurnByRunId` 复查 + `(threadId, runId)` 唯一索引三层防重
+   * （spec §4.3）；同一孤儿重复扫描只落一份。
+   */
+  async scanOrphanRuns(
+    opts: { quietMs?: number } = {},
+  ): Promise<{ candidates: number; persisted: number; skipped: number }> {
+    if (!this.prisma?.agentEvent) return { candidates: 0, persisted: 0, skipped: 0 }
+    const quietMs = opts.quietMs ?? ORPHAN_SCAN_DEFAULTS.quietMs
+    const windowStart = new Date(Date.now() - ORPHAN_SCAN_DEFAULTS.windowMs)
+    // ── phase 1：候选分组 ──
+    const scanRows = (await this.prisma.agentEvent.findMany({
+      where: { runId: { not: null }, ts: { gte: windowStart } },
+      select: { threadId: true, runId: true, type: true, ts: true },
+      orderBy: { ts: 'asc' },
+    })) as unknown as Array<{ threadId: string; runId: string | null; type: string; ts: Date }>
+    const grouped: OrphanScanRow[] = scanRows
+      .filter((r): r is { threadId: string; runId: string; type: string; ts: Date } => Boolean(r.runId))
+      .map((r) => ({ threadId: r.threadId, runId: r.runId, type: r.type, ts: new Date(r.ts).getTime() }))
+    if (!grouped.length) return { candidates: 0, persisted: 0, skipped: 0 }
+    const runIds = [...new Set(grouped.map((r) => r.runId))]
+    const existing = (await this.prisma.agentMessage.findMany({
+      where: { runId: { in: runIds }, role: 'assistant' },
+      select: { threadId: true, runId: true },
+    })) as unknown as Array<{ threadId: string; runId: string | null }>
+    const existingKeys = new Set(existing.map((m) => `${m.threadId}|${m.runId}`))
+    const candidates = selectOrphanRuns(grouped, existingKeys, Date.now(), { quietMs })
+    if (!candidates.length) return { candidates: 0, persisted: 0, skipped: 0 }
+    // ── phase 2：逐候选重建落库 ──
+    let persisted = 0
+    let skipped = 0
+    for (const cand of candidates) {
+      try {
+        // AC-5：本进程有活跃 owner 的 thread 跳过（防抢写前缀顶掉完整文本，spec §4.3）
+        if (this.activeOwnerThreads.has(cand.threadId)) {
+          skipped += 1
+          continue
+        }
+        // 三层防重之二：候选集是扫描起点的快照，扫描期 owner 可能刚落库 ⇒ 复查
+        if (await this.findTurnByRunId(cand.threadId, cand.runId)) {
+          skipped += 1
+          continue
+        }
+        const ledgerRows = (await this.prisma.agentEvent.findMany({
+          where: { threadId: cand.threadId, runId: cand.runId },
+          orderBy: [{ gSeq: 'asc' }, { sSeq: 'asc' }],
+        })) as unknown as Array<{
+          runId: string | null
+          gSeq: number
+          sSeq: number
+          type: string
+          data: string
+          ts: Date
+          messageIndex: number
+        }>
+        const events = ledgerRows.map((row) => ledgerRowToPersistedEvent(row))
+        const snap = reconstructSnapshotFromLedger(events)
+        if (!snap) {
+          skipped += 1
+          continue
+        }
+        const thread = await this.prisma.agentThread.findUnique({
+          where: { id: cand.threadId },
+          select: { sessionId: true, session: { select: { userId: true } } },
+        })
+        if (!thread?.sessionId) {
+          skipped += 1
+          continue
+        }
+        await this.finalizeTurn(thread.sessionId, cand.threadId, thread.session?.userId, snap.assistantText, [], {
+          rewriteCanvasData: false,
+          // 兼容集 executionEvents + truncated 标注（无正向终态时），与 owner 落库同构；
+          // reconciled 标记让读端/排障能区分「重建行」与「owner 原生行」（键不出现纪律）。
+          metadata: {
+            ...buildTurnMetadata({
+              executionEvents: snap.executionEvents.length ? snap.executionEvents : undefined,
+              ...(snap.sawTerminalEvent ? {} : { truncated: true }),
+            }),
+            reconciled: 'ledger',
+          },
+          runId: cand.runId,
+          sawTerminalEvent: snap.sawTerminalEvent,
+          runStarted: true,
+        })
+        persisted += 1
+        this.piLogger?.log?.(
+          `orphan_run_reconciled thread=${cand.threadId} runId=${cand.runId} len=${snap.assistantText.length} events=${snap.executionEvents.length} failed=${snap.failed}`,
+        )
+      } catch (err) {
+        skipped += 1
+        // fail-soft：单个候选失败不阻断整轮扫描（下一轮自然重试——候选仍在、未落库）
+        this.piLogger?.warn?.(
+          `orphan_run_reconcile_failed thread=${cand.threadId} runId=${cand.runId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        )
+      }
+    }
+    return { candidates: candidates.length, persisted, skipped }
   }
 
   /**
@@ -4116,6 +4266,9 @@ export class AgentService implements OnModuleInit {
       })
       // D4（Task 6）：prompt 被接受 ⇒ 本流是新 run 的 owner（唯一落库者）。
       turnMode = 'run'
+      // 孤儿对账守卫（2027-01-02 spec §4.3 AC-5）：本 thread 有活跃 owner ⇒ 对账器跳过，
+      // 防对账器抢先落前缀把 owner 收束时的完整文本顶掉（首写者赢）。
+      this.activeOwnerThreads.add(sessionKey)
       // L1 store-and-forward（spec 2026-11-29-late-notify-store-forward）：prompt 被接受 ⇒
       // 会话**已复活**（BYOK 离线会话也在此经 create/resume 恢复）⇒ 此刻补投
       // 「未送达的终态简报」必然可达——简报 followUp 排在用户本轮之后（one-at-a-time）。
@@ -4701,6 +4854,9 @@ export class AgentService implements OnModuleInit {
       loopCompletedNaturally = true
     } finally {
       textPersister.flush() // 回合收尾：残留正文段（尾段后无边界事件时）落库
+      // 孤儿对账守卫必摘（2027-01-02 spec §4.3）：异常/断连路径也要摘，否则守卫泄漏
+      // ⇒ 该 thread 的后续孤儿永远被跳过。sessionKey 在 try 之前声明（:3935），无 TDZ。
+      this.activeOwnerThreads.delete(sessionKey)
       // D2（Task 2）：落库不得依赖「本流是否见到了 agent_end」。
       //
       // ⛔⛔ 生产取证（2026-10-21，见 .superpowers/sdd ledger）推翻了原计划的机制假设：
