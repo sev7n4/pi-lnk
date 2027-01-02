@@ -1,6 +1,6 @@
 ---
 name: drama-audio-design
-version: "0.5.0"
+version: "0.5.1"
 description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白、台词念白、选声线、调情绪或语速、做音效与配乐、音画对齐、设计静默点、克隆或设计专属音色、对生成音频做转写回读 QC、用 Seed-Audio 1.5 做参考生音频/音频分轨/视频翻配时使用。覆盖 run_audio_generation 的三类能力：voice 配音朗读、design 多角色台词+音效+氛围、music 配乐/BGM，Seed-Audio 1.5 显式任务与分轨/翻配，以及本地声纹引擎的音色克隆/设计与音频转写。
 ---
 
@@ -124,6 +124,10 @@ description: 短剧/漫剧配音与声音设计。当用户要求配音、旁白
 - **Gate 8 Seed-Audio 显式任务**（用 Seed-Audio 1.5 时）：`task_type` 已显式传且与诉求/参考素材一致（`reference_image` 不得同时挂音频/视频 refs；`dubbing_video` 不传 prompt 且带目标语种；分轨 prompt 写了声源特征）；未把 `language`/`emotion`/`speed` 当生效参数承诺；分轨/翻配结果如实说明「派生新节点」而非「替换了源节点」
 
 **评审结论**：PASS / REVISE（指出哪一 gate 哪一镜）/ REJECT。不虚构已生成。
+
+## 配音导演角色（0.5.1 登记）
+
+本 skill 的执行角色是**配音导演**：声音岗位，管「谁出声、怎么出声、何时不出声」——台词逐字保真是输入前提，产出是让每段声音在正确的位置由正确的声线以正确的情绪出现。角色档案（人设 / 目标 / 工具面 / 上下文最小集 / 交付契约 / 触发阶段）见 `references/role-card-voice-director.md`；流程细节以本 skill「流程」与「克隆与设计声线」小节为准，档案不复述。
 
 ## 常见踩坑对照表
 
