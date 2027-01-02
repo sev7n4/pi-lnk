@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Work } from '@lnkpi/shared'
 import SharePage from './SharePage.vue'
+import AppSlider from '@/components/ui/AppSlider.vue'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (rel: string) => readFileSync(join(HERE, rel), 'utf8')
@@ -69,6 +70,7 @@ describe('SharePage 沉浸式作品播放页（参考图 3，排除付费按钮�
     expect(wrapper.text()).toContain('@包包')
     expect(wrapper.text()).toContain('2026-05-07')
     expect(wrapper.find('video').exists()).toBe(true)
+    expect(wrapper.findComponent(AppSlider).exists()).toBe(true)
     expect(wrapper.find('input[type="range"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('1x')
     expect(wrapper.find('[aria-label="循环播放"]').exists()).toBe(true)

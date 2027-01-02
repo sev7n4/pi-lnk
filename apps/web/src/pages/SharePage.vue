@@ -7,6 +7,7 @@ import { worksApi } from '@/services/works-api'
 import { useAuthStore } from '@/stores/auth'
 import { resolveMediaUrl } from '@/services/api-base'
 import { copyTextToClipboard } from '@/utils/copyToClipboard'
+import AppSlider from '@/components/ui/AppSlider.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -65,11 +66,9 @@ function togglePlay() {
   else el.pause()
 }
 
-function onSeek(e: Event) {
-  const el = videoRef.value
-  const val = Number((e.target as HTMLInputElement).value)
+function onSeek(val: number) {
   currentTime.value = val
-  if (el) el.currentTime = val
+  if (videoRef.value) videoRef.value.currentTime = val
 }
 
 function cycleSpeed() {
@@ -209,15 +208,15 @@ onMounted(async () => {
               <path d="M8 5.5v13l10-6.5L8 5.5Z" />
             </svg>
           </button>
-          <input
-            type="range"
-            min="0"
-            :max="duration || 1"
-            :value="currentTime"
+          <AppSlider
             class="seek-bar"
+            :model-value="currentTime"
+            :min="0"
+            :max="duration || 1"
+            :step="0.1"
             aria-label="播放进度"
-            @input="onSeek"
-          >
+            @update:model-value="onSeek"
+          />
           <span class="time-label">{{ fmtTime(currentTime) }} / {{ fmtTime(duration) }}</span>
           <button type="button" class="ctrl-btn" aria-label="切换倍速" @click="cycleSpeed">
             {{ speed }}x
@@ -405,8 +404,6 @@ onMounted(async () => {
 .seek-bar {
   flex: 1 1 auto;
   min-width: var(--lnk-space-10);
-  accent-color: var(--lnk-text-on-signature);
-  cursor: pointer;
 }
 
 .time-label {
