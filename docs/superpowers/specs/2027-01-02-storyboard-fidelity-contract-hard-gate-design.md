@@ -80,7 +80,8 @@ skill 明确规定**每行 Beat 各自从 0 秒起**（行内局部时间轴）�
 `CreationChainService.autoCreateFromParameterAnswer`：在 `ask_user` 门已作答且作答非空、并满足下列任一结构化判据时，自动补建 Story（title 取 session title，默认「未命名项目」）再建链：
 
 1. 参数卡 `format`/`duration` 题（`id` 或题面+选项语义）已被作答（原判据）；
-2. **D6 复测补强（2027-01-02）**：本轮门或同线程近期门的题面/选项含 `短剧|漫剧|微短剧` 语义（生产实测普通用户参数卡常为 `subject`/`scale`/`genre` 而不含 format 题，只认 1 会永不触发）。
+2. **D6 复测补强（2027-01-02）**：本轮门或同线程近期门的题面/选项含 `短剧|漫剧|微短剧` 语义（生产实测普通用户参数卡常为 `subject`/`scale`/`genre` 而不含 format 题，只认 1 会永不触发）；
+3. **D6 复测补强 2（2027-01-02，s3 实测）**：本轮门或同线程近期门带 `intent: 'script_freeze'`（冻结确认卡的结构标识，复用 `script-freeze-projection.service.ts` 的 `gateHasScriptFreezeIntent`）。s3 普通用户路径的问答门题面/选项全无「短剧」字样（agent 首轮只回纯文本不出卡），仅凭 1/2 仍漏 ⇒ 冻结门作为短剧创作行至 S4 的确定性结构信号纳入触发。
 
 ⛔ 仍只读 `PendingInterruption.questionsJson / answerJson`，不读用户提示词。显式建链门（`createForSession` / `GET ?create=true`）不变：仍要求既有 Story。
 
@@ -102,7 +103,7 @@ skill 明确规定**每行 Beat 各自从 0 秒起**（行内局部时间轴）�
 | D1/D2/D4/D5 写入硬门 | `apps/server/src/agent/agent-canvas-tools.service.test.ts`「分镜表内容硬门」7 cases（含三条路径、零落库） |
 | D1 S5 机检 | `apps/server/src/agent/creation-chain.p1.test.ts` S5 忠实度 2 cases |
 | D2 runtime | `services/pi-runtime/src/tools/canvas-write.test.ts` storyboard 透传与非法 episode 回喂 |
-| D6 | `apps/server/src/agent/creation-chain.auto-create.test.ts` A7-3/A7-7（原判据）+ A7-8/A7-9（短剧语义门触发 / 零误建） |
+| D6 | `apps/server/src/agent/creation-chain.auto-create.test.ts` A7-3/A7-7（原判据）+ A7-8/A7-9（短剧语义门触发 / 零误建）+ A7-10/A7-11/A7-12（script_freeze 门触发 / 近期冻结门触发 / 无 intent 零误建） |
 | D7 | `services/pi-runtime/src/tools/ask-user.test.ts` 超时 recommended 断言 |
 | 静态门禁 | `verify-storyboard-beat-contract.ts` / `verify-drama-render-degrade-contract.ts` |
 
