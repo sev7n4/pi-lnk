@@ -63,6 +63,9 @@ import {
   parseUploadRefPath,
 	validateEdgeAdditions,
 	validateSidebarAttachments,
+	validateStoryboardFidelity,
+	resolveEpisodeScriptForStoryboard,
+	looksLikeStoryboardTable,
 	wouldCreateCycle,
 	compareWriteIntent,
 	type WriteVerifiedEvidence,
@@ -1420,6 +1423,15 @@ export class AgentCanvasToolsService {
         if (nodeType !== 'text') throw new BadRequestException('仅 text 节点可携带 storyboard')
         nodeData.storyboard = item.storyboard
       }
+      // 分镜表内容硬门（2027-01-02，D1/D4/D5）：正文是镜头表 ⇒ 落库前必须过确定性校验。
+      if (typeof nodeData.content === 'string' && nodeData.content.length > 0) {
+        this.assertStoryboardContentGate({
+          canvas,
+          content: nodeData.content,
+          nodeTitle: item.title,
+          meta: this.storyboardMetaFromRaw(item.storyboard),
+        })
+      }
       actions.push({
         type: 'add_node',
         payload: {
@@ -1494,6 +1506,142 @@ export class AgentCanvasToolsService {
       actions,
       ...(placementResidual.length > 0 ? { placementResidual } : {}),
     }
+  }
+
+  /**
+   * 分镜表内容硬门（2027-01-02，缺陷 D1/D2/D4/D5）。
+   *
+   * 任何经 agent 工具面写入「含 11 列镜头表」的文本节点（upsert_media_node /
+   * set_node_text / create_nodes_batch）在落库前必须通过确定性校验，失败即 400 回喂
+   * agent 自愈（不落库、不静默通过）：
+   *  - 11 列固定顺序 + `validateStoryboardTable`（Beat 时间轴从 0 起 / Σ=时长 / 分组上限）
+   *    ⇒ 修 D4（S3 把 Beat 写成全剧全局时间轴仍交付）；
+   *  - 剧本台词逐字进入 Audio 列 ⇒ 修 D1（3 个生产会话 23 句台词仅 3 句进入 Audio）；
+   *  - 景别/角度/运动闭集、非 static 运动带动机、连续性锚点含光线、Audio 非空 ⇒ 修 D5；
+   *  - `storyboard.modelKey` 与 `storyboard.episode`（对应集剧本存在时）必填 ⇒ 修 D2。
+   *
+   * 触发口径：只看正文是否像分镜表（`looksLikeStoryboardTable`），不按标题猜——
+   * 存量「分镜表标题 + 普通正文」的元数据写入用例（无表格）不受影响。
+   */
+  private assertStoryboardContentGate(input: {
+    canvas: CanvasData
+    content: string
+    nodeTitle?: string
+    meta?: { modelKey?: string; gatewayModelId?: string; episode?: number } | undefined
+    warningsSink?: string[]
+  }): void {
+    const content = String(input.content ?? '')
+    if (!looksLikeStoryboardTable(content)) return
+
+    const title = String(input.nodeTitle ?? '').trim()
+    const meta = input.meta ?? {}
+    const modelKey = typeof meta.modelKey === 'string' ? meta.modelKey.trim() : ''
+    const gatewayModelId = typeof meta.gatewayModelId === 'string' ? meta.gatewayModelId.trim() : ''
+    const episode = typeof meta.episode === 'number' ? meta.episode : undefined
+
+    const problems: string[] = []
+    if (!modelKey) {
+      problems.push(
+        '缺少 storyboard.modelKey：请在同一次 upsert_media_node 调用带 storyboard: { model_key: <目标视频模型 ref>, episode: <集号> }（ref 用模型选项工具取，勿自造）',
+      )
+    }
+
+    const scriptNodes = (input.canvas.nodes ?? []).map((n) => {
+      const data = (n.data ?? {}) as Record<string, unknown>
+      return {
+        id: n.id,
+        type: String(n.type ?? ''),
+        title: typeof data.title === 'string' ? data.title : (typeof data.prompt === 'string' ? data.prompt : ''),
+        content: typeof data.content === 'string' ? data.content : '',
+      }
+    })
+    const resolution = resolveEpisodeScriptForStoryboard(scriptNodes, {
+      episode: episode ?? null,
+      title,
+    })
+
+    if (episode === undefined) {
+      if (resolution.kind === 'found' && resolution.episode !== null) {
+        problems.push(
+          `缺少 storyboard.episode：本分镜对应 EP0${resolution.episode} 剧本，请传 storyboard.episode = ${resolution.episode}（1..99 整数）`,
+        )
+      } else if (resolution.kind === 'ambiguous') {
+        problems.push(
+          `画布存在 ${resolution.count} 集剧本，无法确定本分镜归属哪一集：请传 storyboard.episode（1..99 整数）`,
+        )
+      }
+    }
+    if (resolution.kind === 'missing_episode') {
+      problems.push(
+        `找不到 EP0${resolution.episode} 剧本节点：先写第 ${resolution.episode} 集剧本，或核对 storyboard.episode 是否正确`,
+      )
+    }
+
+    let maxDuration: number | undefined
+    if (modelKey) {
+      try {
+        const caps = resolveVideoModelCapabilities(modelKey, gatewayModelId || undefined)
+        if (Number.isFinite(caps.maxDuration) && caps.maxDuration > 0) maxDuration = caps.maxDuration
+      } catch {
+        // 未知模型由 storyboard.modelKey 白名单校验兜底；这里不因能力解析失败阻断
+      }
+    }
+
+    const verdict = validateStoryboardFidelity(content, {
+      maxDuration,
+      scriptText: resolution.kind === 'found' ? resolution.content : undefined,
+    })
+    for (const e of verdict.errors) problems.push(e)
+
+    if (problems.length) {
+      const lines = problems.slice(0, 40).map((p, i) => `${i + 1}. ${p}`)
+      if (problems.length > 40) lines.push(`…（其余 ${problems.length - 40} 条略）`)
+      throw new BadRequestException(
+        [
+          '分镜表写入被拒（未落库）：镜头表未通过确定性校验，请按下列条目修正后重试同一写入调用。',
+          ...lines,
+          '注意：A) 每句剧本台词必须逐字写进对应镜头的 Audio 列（不得改写、缩写、用「…」截断）；',
+          'B) Beat 每行必须从 0 秒起（[0-Ns]），不是全剧全局时间；',
+          'C) 运动列 = 闭集运动词 + 动机；连续性锚点每行都要写光线状态；',
+          'D) 写入分镜表的同一次 upsert_media_node 调用要带 storyboard: { model_key, episode }。',
+        ].join('\n'),
+      )
+    }
+    if (input.warningsSink) input.warningsSink.push(...verdict.warnings)
+  }
+
+  /**
+   * 从落库/入参形态的 `storyboard` 记录提取机检所需元数据（容错 camelCase/snake_case 与
+   * `script.episode` 旧形态），供 `assertStoryboardContentGate` 复用。
+   */
+  private storyboardMetaFromRaw(
+    raw: unknown,
+  ): { modelKey?: string; gatewayModelId?: string; episode?: number } | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const r = raw as Record<string, unknown>
+    const script =
+      r.script && typeof r.script === 'object' && !Array.isArray(r.script)
+        ? (r.script as Record<string, unknown>)
+        : undefined
+    const modelKey =
+      typeof r.modelKey === 'string' ? r.modelKey : typeof r.model_key === 'string' ? r.model_key : undefined
+    const gatewayModelId =
+      typeof r.gatewayModelId === 'string'
+        ? r.gatewayModelId
+        : typeof r.gateway_model_id === 'string'
+          ? r.gateway_model_id
+          : undefined
+    const episode =
+      typeof r.episode === 'number'
+        ? r.episode
+        : typeof script?.episode === 'number'
+          ? script.episode
+          : undefined
+    const meta: { modelKey?: string; gatewayModelId?: string; episode?: number } = {}
+    if (modelKey) meta.modelKey = modelKey
+    if (gatewayModelId) meta.gatewayModelId = gatewayModelId
+    if (typeof episode === 'number') meta.episode = episode
+    return Object.keys(meta).length ? meta : undefined
   }
 
   /**
@@ -1631,6 +1779,18 @@ export class AgentCanvasToolsService {
             : {}),
           ...storyboardMeta,
         }
+      }
+      if (hasContent) {
+        const existingData = (existing.data ?? {}) as Record<string, unknown>
+        this.assertStoryboardContentGate({
+          canvas,
+          content: input.content as string,
+          nodeTitle:
+            (typeof data.title === 'string' && data.title) ||
+            (typeof existingData.title === 'string' ? existingData.title : '') ||
+            (typeof existingData.prompt === 'string' ? existingData.prompt : ''),
+          meta: this.storyboardMetaFromRaw(data.storyboard ?? existingData.storyboard),
+        })
       }
       const actions: CanvasAction[] = [
         {
@@ -2319,6 +2479,19 @@ export class AgentCanvasToolsService {
     }
     // 格式白名单复检（规格 §5.3）：绕 HTTP 的内部调用不过 DTO，fail-closed 在此兜底。
     if (input.format !== undefined) assertTextNodeFormat(input.format)
+    // 分镜表内容硬门（2027-01-02，D1/D4/D5）：正文是镜头表 ⇒ 落库前必须过确定性校验
+    //（既有 storyboard 元数据来自表单/H-2 通道，此处只读不写）。
+    {
+      const nodeData = (node.data ?? {}) as Record<string, unknown>
+      this.assertStoryboardContentGate({
+        canvas,
+        content: input.content,
+        nodeTitle:
+          (typeof nodeData.title === 'string' && nodeData.title) ||
+          (typeof nodeData.prompt === 'string' ? nodeData.prompt : ''),
+        meta: this.storyboardMetaFromRaw(nodeData.storyboard),
+      })
+    }
     const actions: CanvasAction[] = [
       {
         type: 'update_node',
