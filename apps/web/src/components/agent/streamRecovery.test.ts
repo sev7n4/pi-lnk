@@ -300,4 +300,20 @@ describe('fetchRuntimeReconcile（P0+P1：transcript 层对账）', () => {
     const weird = okFetch({ outcome: 'bogus' })
     expect(await fetchRuntimeReconcile('T1', 1, weird as unknown as typeof fetch)).toBeNull()
   })
+
+  // ⭐ D11 生产实证（2027-01-02 trial7）：/chat/reconcile 需鉴权，缺 Authorization 头
+  //   ⇒ 401 ⇒ fetchRuntimeReconcile 恒 null ⇒ stale-busy 接管/reconnect 对账全链失效。
+  it('带 Authorization 头（token 读取器注入；生产口径 = localStorage token）', async () => {
+    const fetchMock = okFetch({ outcome: 'missing', lastSeq: 0 })
+    await fetchRuntimeReconcile('T1', null, fetchMock as unknown as typeof fetch, () => 'jwt-abc')
+    const init = fetchMock.mock.calls[0][1] as { headers?: Record<string, string> }
+    expect(init.headers?.Authorization).toBe('Bearer jwt-abc')
+  })
+
+  it('token 缺失 ⇒ 不带 Authorization 头（未登录形态，行为不劣于今日）', async () => {
+    const fetchMock = okFetch({ outcome: 'settled', lastSeq: 1 })
+    await fetchRuntimeReconcile('T1', null, fetchMock as unknown as typeof fetch, () => null)
+    const init = fetchMock.mock.calls[0][1] as { headers?: Record<string, string> }
+    expect(init.headers?.Authorization).toBeUndefined()
+  })
 })

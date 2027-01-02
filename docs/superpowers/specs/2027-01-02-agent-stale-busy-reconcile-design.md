@@ -140,3 +140,19 @@ flowchart TD
 ## 13. 配图规范自检
 
 `pnpm verify-spec-figures --file docs/superpowers/specs/2027-01-02-agent-stale-busy-reconcile-design.md`：✓ 通过（0 错误 0 警告，2027-01-02 实跑）。
+
+## 附录 A · 生产复测发现的继承缺陷（2027-01-02 修复于 fix/reconcile-auth-header）
+
+#1249 合并部署后，生产 CDP 判别试验（trial7，fetch 包装取证）显示：stale-busy 形态下发送时
+接管判定 `$h`（`fetchRuntimeReconcile`）收到 **401 Unauthorized** ⇒ 恒 `null` ⇒ 按真值表
+保守不接管 ⇒ 消息仍静默入队。**#1249 的接线与真值表在生产零缺陷，但依赖的对账通道死了**：
+
+- 根因：`fetchRuntimeReconcile` 的 `fetch` 不带任何 `headers`，而 `GET /api/agent/chat/reconcile`
+  需要鉴权（无头请求宿主直测 401）；该缺陷先于 #1249 存在（reconnect 对账同样受害），
+  #1249 的单元/静态判据全部基于「probe 结果」打桩，未覆盖「probe 自身的传输面」——
+  判据打在结果层而非传输层的假绿变体（复测验证的价值实证）。
+- 修法：`fetchRuntimeReconcile` 增加可注入 `getToken` 读取器（默认读 localStorage token，
+  与 `authHeaders` 同源口径），携带 `Authorization: Bearer`；token 缺失 ⇒ 不带头 ⇒ 401 ⇒
+  null ⇒ 保守不接管（行为不劣于修复前）。
+- 判据：`streamRecovery.test.ts` 新增 2 例（带头 / 无 token 不带头），变异自检
+  「删 headers 接线 ⇒ 目标用例红、还原复绿」实跑留证。
