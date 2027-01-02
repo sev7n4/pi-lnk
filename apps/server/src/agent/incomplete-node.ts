@@ -36,6 +36,17 @@ export interface TraceEventLike {
 	readonly data?: unknown
 }
 
+/**
+ * 本轮画布动作（只取本模块需要的字段；对齐 `CanvasAction` 的 add_node 形状）。
+ */
+export interface CanvasActionLike {
+	readonly type?: string
+	readonly payload?: { readonly id?: unknown; readonly nodeType?: unknown }
+}
+
+/** 本轮 add_node 判定「媒体节点」的类型闭集（text 节点有 turn-text-node-closure 管线，不在此列）。 */
+const MEDIA_NODE_TYPES = new Set(['image', 'video', 'audio'])
+
 /** 节点终态（已有终态 ⇒ 不标 incomplete）。 */
 const TERMINAL_NODE_STATUSES = new Set(['completed', 'failed', 'error'])
 
@@ -70,6 +81,50 @@ export function collectIncompleteNodeIds(
 		incomplete.push(nodeId)
 	}
 	return incomplete
+}
+
+/**
+ * 缺陷2 Part B（2027-01-02 spec d2-media-params-and-incomplete-media §2.2）：
+ * 收集「本轮**已创建但从未提交生成**」的媒体节点 id。
+ *
+ * ## 为什么 `collectIncompleteNodeIds` 覆盖不了（盲区实证）
+ *
+ * E2E R4：agent 先 `upsert_media_node` 建海报节点、`propose_generation` 未及调用
+ * （回合 429 失败）⇒ 节点停在 `draft`、**全程零 `node_status` 事件**（它根本没进
+ * 生成管线）⇒ 既有判据（只看 node_status 的 last status）看不见 ⇒ 无角标，用户
+ * 不知道节点是半成品。
+ *
+ * ## 判据
+ *
+ * - **本轮创建**（canvasActions 里的 `add_node`、媒体类型闭集 image/video/audio）
+ *   —— text 节点由 turn-text-node-closure 管线负责，不在此列；
+ * - **全程零 node_status**：节点进生成管线必有 node_status 事件（带 nodeId+status）⇒
+ *   零事件 = 从未提交生成（可靠反证，不从工具事件猜 nodeId——:48 同款纪律）；
+ * - ⛔ 与既有判据的并集由调用方（finalizeTurn）负责；成功轮不标（调用方 runFailed 闸）。
+ */
+export function collectUnsubmittedMediaNodeIds(input: {
+	canvasActions: readonly CanvasActionLike[]
+	events: readonly TraceEventLike[]
+}): string[] {
+	/** 本轮新建的媒体节点 id（按 add_node 顺序，去重保序）。 */
+	const created: string[] = []
+	for (const action of input.canvasActions) {
+		if (action?.type !== 'add_node') continue
+		const nodeType = typeof action.payload?.nodeType === 'string' ? action.payload.nodeType : ''
+		if (!MEDIA_NODE_TYPES.has(nodeType)) continue
+		const id = typeof action.payload?.id === 'string' ? action.payload.id : ''
+		if (!id) continue
+		if (!created.includes(id)) created.push(id)
+	}
+	if (!created.length) return []
+	/** 有过 node_status 的节点 id（进过生成管线 ⇒ 不算「从未提交」）。 */
+	const touched = new Set<string>()
+	for (const event of input.events) {
+		if (event?.type !== 'node_status') continue
+		const nodeId = (event.data as { nodeId?: unknown } | undefined)?.nodeId
+		if (typeof nodeId === 'string' && nodeId) touched.add(nodeId)
+	}
+	return created.filter((id) => !touched.has(id))
 }
 
 /**

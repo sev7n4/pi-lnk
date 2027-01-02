@@ -7,12 +7,60 @@ import { describe, expect, it } from 'vitest'
 import {
 	buildIncompleteNodeActions,
 	collectIncompleteNodeIds,
+	collectUnsubmittedMediaNodeIds,
 } from './incomplete-node'
 
 /** 造一条 node_status 事件。 */
 function nodeStatus(nodeId: string, status: string) {
 	return { type: 'node_status', data: { nodeId, status } }
 }
+
+/** 造一条 add_node 画布动作（对齐 addNodesBatch 的 payload 形状）。 */
+function addNode(id: string, nodeType: string) {
+	return { type: 'add_node', payload: { id, nodeType, position: { x: 0, y: 0 }, data: { prompt: 'p' } } }
+}
+
+describe('collectUnsubmittedMediaNodeIds（缺陷2 Part B：已创建未提交生成）', () => {
+	it('AC-6a：本轮创建媒体节点 + 零 node_status ⇒ 收集（E2E R4 draft 盲区形态）', () => {
+		const out = collectUnsubmittedMediaNodeIds({
+			canvasActions: [addNode('poster-1', 'image')],
+			events: [],
+		})
+		expect(out).toEqual(['poster-1'])
+	})
+
+	it('AC-6b：进过生成管线（有 node_status）⇒ 不收集（交给既有判据管）', () => {
+		const out = collectUnsubmittedMediaNodeIds({
+			canvasActions: [addNode('n1', 'image')],
+			events: [nodeStatus('n1', 'generating')],
+		})
+		expect(out).toEqual([])
+	})
+
+	it('text 节点不在收集范围（由 turn-text-node-closure 管线负责）', () => {
+		const out = collectUnsubmittedMediaNodeIds({
+			canvasActions: [addNode('t1', 'text')],
+			events: [],
+		})
+		expect(out).toEqual([])
+	})
+
+	it('非 add_node 动作 / 无 id ⇒ 忽略（不从工具事件猜 nodeId 的同款纪律）', () => {
+		const out = collectUnsubmittedMediaNodeIds({
+			canvasActions: [
+				{ type: 'update_node', payload: { id: 'n9', nodeType: 'image' } },
+				addNode('', 'image'),
+				addNode('ok1', 'video'),
+			],
+			events: [],
+		})
+		expect(out).toEqual(['ok1'])
+	})
+
+	it('空画布动作 ⇒ 空集（宁可不标也不乱标）', () => {
+		expect(collectUnsubmittedMediaNodeIds({ canvasActions: [], events: [nodeStatus('x', 'generating')] })).toEqual([])
+	})
+})
 
 describe('collectIncompleteNodeIds（收集未到终态的节点）', () => {
 	it('generating ⇒ 收集', () => {
