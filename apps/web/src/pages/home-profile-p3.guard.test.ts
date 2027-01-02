@@ -194,13 +194,14 @@ describe('P3-H 锚是唯一创作入口（走查「入口是锚」轮）', () =>
 })
 
 describe('P3-I 媒体卡片语言统一（走查「两区块颜色割裂」轮）', () => {
-  // 2026-10-26 规格收敛 v2：SessionCard 退役，创作首页行卡是「列表行」语言（紧凑单行、
-  // 不挂 lnk-media-card）；媒体卡语言只剩作品卡（/community）一个消费方，割裂问题随
-  // 双卡共存形态一并消失 ⇒ 本组只守 WorkCard 侧不变量。
+  // 2026-10-26 规格收敛 v2：SessionCard 退役，媒体卡语言只剩作品卡一个消费方。
+  // 2027-01-02 重设计：用户明确要求「不要外围包裹一个卡片的感觉」⇒ WorkCard 退出
+  // 全局 .lnk-media-card（那是白底+描边+hover 阴影的外卡语言），改全出血 10:7 长方形。
   const WORK = stripComments(WORK_CARD)
 
-  it('作品卡继续挂全局 .lnk-media-card（面 / 描边 / hover 单一真相源）', () => {
-    expect(WORK, 'WorkCard 应挂全局卡片语言').toContain('lnk-media-card')
+  it('作品卡退出全局 .lnk-media-card，改全出血 10:7 长方形', () => {
+    expect(WORK, 'WorkCard 不应再挂外卡语言').not.toContain('lnk-media-card')
+    expect(WORK).toContain('aspect-[10/7]')
     expect(WORK).not.toContain('hover:border-accent')
     expect(WORK).not.toContain('hover:shadow-glow')
   })

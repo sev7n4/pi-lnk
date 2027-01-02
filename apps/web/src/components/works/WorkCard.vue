@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import type { Work } from '@lnkpi/shared'
 import { resolveMediaUrl } from '@/services/api-base'
+import { worksApi } from '@/services/works-api'
+import { useAuthStore } from '@/stores/auth'
+import { copyTextToClipboard } from '@/utils/copyToClipboard'
 
 const props = defineProps<{
   work: Work
@@ -16,6 +20,10 @@ defineEmits<{
 }>()
 
 const videoRef = ref<HTMLVideoElement | null>(null)
+const likes = ref(props.work.likes)
+const liking = ref(false)
+
+watch(() => props.work.likes, (v) => { likes.value = v })
 
 const isVideoPlayback = computed(
   () => props.work.playbackKind === 'video' && !!(props.work.playbackUrl || props.work.coverUrl),
@@ -46,85 +54,135 @@ function onHoverLeave() {
     /* ignore */
   }
 }
+
+async function onLike() {
+  if (liking.value) return
+  // 延迟取 store：列表卡片在无 Pinia 的宿主/单测环境下也能安全挂载
+  const auth = useAuthStore()
+  if (!auth.isLoggedIn) {
+    auth.openLogin()
+    return
+  }
+  liking.value = true
+  try {
+    const { data } = await worksApi.like(props.work.id)
+    if (typeof data?.data?.likes === 'number') likes.value = data.data.likes
+  } catch {
+    ElMessage.error('点赞失败')
+  } finally {
+    liking.value = false
+  }
+}
+
+async function onShare() {
+  const url = `${window.location.origin}/share/${props.work.id}`
+  try {
+    await copyTextToClipboard(url)
+    ElMessage.success('链接已复制')
+  } catch {
+    ElMessage.error('复制失败')
+  }
+}
 </script>
 
 <template>
+  <!-- 竞品全出血长方形卡片：无白底信息栏 / 无 hover 浮层按钮；
+       hover 只驱动视频自动播放，常驻三要素（项目名 / 点赞 / 分享）淡出 -->
   <article
-    class="lnk-media-card group cursor-pointer overflow-hidden rounded-2xl border transition"
+    class="work-tile group relative aspect-[10/7] cursor-pointer overflow-hidden rounded-2xl border border-overlay/8 bg-surface-sunken"
     @click="$emit('viewWork', work.id)"
     @mouseenter="onHoverEnter"
     @mouseleave="onHoverLeave"
   >
-    <div class="relative aspect-video overflow-hidden bg-surface-sunken">
-      <video
-        v-if="isVideoPlayback"
-        ref="videoRef"
-        :src="mediaSrc"
-        muted
-        playsinline
-        loop
-        preload="metadata"
-        class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-      />
-      <img
-        v-else
-        :src="resolveMediaUrl(work.coverUrl)"
-        :alt="work.title"
-        class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-      />
-      <div class="absolute inset-0 bg-gradient-to-t from-dim/80 via-transparent to-transparent" />
+    <video
+      v-if="isVideoPlayback"
+      ref="videoRef"
+      :src="mediaSrc"
+      muted
+      playsinline
+      loop
+      preload="metadata"
+      class="h-full w-full object-cover"
+    />
+    <img
+      v-else
+      :src="resolveMediaUrl(work.coverUrl)"
+      :alt="work.title"
+      class="h-full w-full object-cover"
+    />
 
-      <div class="absolute left-3 top-3 flex gap-2">
-        <span class="rounded-md bg-dim/50 px-2 py-0.5 text-xs backdrop-blur-sm">
-          {{ work.type === 'canvas' ? '画布' : '短片' }}
-        </span>
-      </div>
+    <div class="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-dim/80 via-dim/35 to-transparent" />
 
-      <!-- hover / focus-within 才显现：opacity 过渡，不用 v-if、不用 invisible（保住键盘可达） -->
-      <div
-        data-testid="work-cover-actions"
-        class="absolute inset-0 flex items-center justify-center gap-3 bg-dim/40 opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-within:opacity-100"
+    <div
+      data-testid="work-cover-caption"
+      class="work-caption absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 px-3 pb-3 pt-8"
+    >
+      <h3
+        :title="work.title"
+        class="min-w-0 flex-1 truncate text-sm font-semibold leading-snug text-fg-on"
       >
+        {{ work.title }}
+      </h3>
+      <div class="flex shrink-0 items-center gap-1">
         <button
-          data-testid="work-cover-primary"
+          data-testid="work-like"
           type="button"
-          class="btn-primary"
-          @click.stop="$emit('viewWatch', work.id)"
+          class="inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs text-fg-on transition hover:bg-dim/40"
+          :aria-label="`点赞 ${work.title}`"
+          @click.stop="onLike"
         >
-          观看
+          <!-- 实心红心：填色取状态令牌，不写裸 hex -->
+          <svg
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            class="h-4 w-4 text-danger"
+            aria-hidden="true"
+          >
+            <path d="M12 20.4 4.6 13.3a4.7 4.7 0 0 1 6.6-6.6l.8.8.8-.8a4.7 4.7 0 0 1 6.6 6.6L12 20.4Z" />
+          </svg>
+          <span>{{ likes }}</span>
         </button>
         <button
+          data-testid="work-share"
           type="button"
-          class="btn-ghost border border-overlay/12"
-          aria-label="分享"
-          @click.stop="$emit('viewShare', work.id)"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-full text-fg-on transition hover:bg-dim/40"
+          :aria-label="`分享 ${work.title}`"
+          @click.stop="onShare"
         >
-          <!-- 24 网格 / 1.5px / currentColor（仓库无全局图标组件，本期唯一内联 SVG） -->
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="h-5 w-5" aria-hidden="true">
+          <!-- 24 网格 / 1.5px / currentColor -->
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            class="h-5 w-5"
+            aria-hidden="true"
+          >
             <path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" stroke-linecap="round" />
             <path d="M12 15V4m0 0L8 8m4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
       </div>
     </div>
-
-    <div class="p-4">
-      <div class="mb-2 flex items-center gap-2">
-        <button
-          class="flex h-6 w-6 items-center justify-center rounded-full bg-accent-subtle text-[10px]"
-          @click.stop="$emit('viewAuthor', work.authorId)"
-        >
-          {{ work.authorName[0] }}
-        </button>
-        <button class="text-xs text-fg-3 hover:text-fg-accent" @click.stop="$emit('viewAuthor', work.authorId)">
-          @{{ work.authorName }}
-        </button>
-      </div>
-      <h3 class="line-clamp-2 text-sm font-medium leading-snug">{{ work.title }}</h3>
-      <div class="mt-3 flex items-center gap-4 text-xs text-fg-3">
-        <span>{{ work.likes }} 赞</span>
-        <span>{{ work.views }} 浏览</span>
-      </div>
-    </div>
   </article>
 </template>
+
+<style scoped>
+.work-caption {
+  transition: opacity var(--lnk-duration-fast) var(--lnk-ease-standard);
+}
+
+/* hover 仅发生在真指针设备；触屏端三项恒显，且不残留 :hover 态。
+   焦点在点赞/分享按钮上时保持可见，保住键盘可达。 */
+@media (hover: hover) and (pointer: fine) {
+  .work-tile:hover .work-caption {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .work-tile:focus-within .work-caption {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+</style>

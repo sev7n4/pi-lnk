@@ -8,7 +8,8 @@ import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const auth = useAuthStore()
-const isImmersiveCanvas = computed(() => route.name === 'canvas')
+// 播放页与画布页同为沉浸式全屏形态：隐藏全局顶栏与公告条，由页面自身承载返回入口
+const isImmersiveCanvas = computed(() => route.name === 'canvas' || route.name === 'share')
 
 onMounted(() => {
   void auth.restoreSession()
