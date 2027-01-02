@@ -1,6 +1,6 @@
 ---
 name: drama-storyboard
-version: "0.11.0"
+version: "0.12.0"
 description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提示词与参考对象（角色/场景/道具/音频）。用户要「做一段短剧 / 短片 / 剧情片段 / 镜头」但还没给分镜表时**先看本 skill**——负责拆镜头、生成角色与场景基准卡、给每镜一条可执行提示词。也适用于：拆分镜、出分镜提示词、镜头表、beat 拆解、剧本转分镜、提取资产清单、道具图、配音或音效节点，或提到分镜、storyboard、shot list、镜头语言、景别、轴线。产出静帧分镜包（资产表 + 镜头表 + 提示词 + 参考绑定）；图生视频与 motion 提示词走 drama-motion-video skill。
 ---
 
@@ -78,6 +78,18 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 - **锚点优先级**：结构化 `script.episode`（表单真源）优先于顶层 `episode`；两者都缺 ⇒ 节点是整段形态（用户只能整段回溯，带集号请求会被 400 拒绝——fail-closed，不猜不补）。
 - **旧整段节点不删除不覆盖**：按集重写时新节点追加落盘，原整段节点保留（发现面按集号子集工作）；禁止把多集内容合并写进一个带 `episode` 的节点（集号锚点必须与节点内容真实对应）。
 - **禁止事项不变**：`script` / `table` / `assetNodeIds` / `nodeBindings` 仍不由本 skill 写入（表单与资产派发维护；传了会被 400 拒绝）。
+
+### 分镜单协议（子 run 派发，0.12.0 起）
+
+逐集分镜（**阶段三 分镜表 + 阶段四 逐镜提示词**）可由主会话通过 `spawn_subagent(profile:"storyboard", task:<分镜单>)` 派发子 run 执行（干净空会话 + 分镜面白名单；主会话**不读剧本全文**）。
+
+- **分镜单 = 输入引用 + 契约内联**（子会话没有本 skill 索引，契约必须写进 task）：
+  - **输入引用**：EPk 剧本节点 id、资产节点 id 清单（如有）、集号 k、落点标题 `分镜表 · <剧名>`；子 run 用其白名单内的读工具自行读剧本与模型选项（**本协议不写字面工具名**——读节点 / 模型选项两个读工具在延迟集，A1 红线；子会话 tiering off，白名单内直接可调）。
+  - **输出契约（必守项，整段抄入分镜单）**：11 列固定表头与顺序；**每行 Beat 各自从 0 秒起**、`Σ(beat 区间) == 时长列`；**剧本每句台词逐字进 Audio 列**（不改写 / 不截断）；景别 / 角度闭集、非 `static` 运动带动机词、连续性锚点含光线、Audio 与主体非空；`storyboard: { model_key, episode: k }` 与分镜表**同一次** `upsert_media_node` 调用携带；`script` / `table` / `assetNodeIds` / `nodeBindings` 禁写；逐镜提示词按阶段四六段结构；终报告 ≤4K（落点节点 id / 镜数 / model_key / 逐镜提示词节点数 / 与剧本出入 / 自评结论）。
+- **硬门自纠**：写入 400 回喂逐条问题 + 修正指引 ⇒ 子 run 按条修正后**重试同一调用**。
+- **触发**：S5 逐集分镜 / 用户点名按集分镜；主会话按本协议派发，链 runner 零改动。
+- **v1 边界**：只承阶段三 + 阶段四；阶段一 / 二资产解析与补齐、阶段五参考绑定、阶段六音频对齐仍按原流程由主会话承担（不进子 run）。
+- **落盘**：按集一节点（新增，不覆盖旧整段节点）；**不改 EPk 剧本与本集流水账本节点**。
 
 ### Beat 拆解与 11 列镜头表（既有形态1，兼容并保留）
 
@@ -195,6 +207,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.12.0** (2027-01-02)：**分镜单协议（子 run 派发，流程性变更）**——新增「分镜单协议」小节：逐集分镜（阶段三 分镜表 + 阶段四 逐镜提示词）可由主会话以 `spawn_subagent(profile:"storyboard")` 派发子 run（干净空会话 + 分镜面白名单）；分镜单 = 输入引用（节点 id + 集号 + 落点标题，主会话不读剧本全文）+ 契约内联（子会话无 skill 索引）；硬门 400 回喂为子 run 自纠通道；v1 只承阶段三/四（资产、参考绑定、音频对齐仍主会话）。依据 spec `2027-01-02-p2c2-storyboard-subrun-profile-design.md`。
 - **0.11.0** (2027-01-02)：**分镜表内容硬门 + 双通路契约澄清（流程性变更，D1/D2/D3/D4/D5）**——①阶段三新增「写入硬门」：含 11 列镜头表的正文落盘前服务端确定性校验（11 列固定顺序、每行 Beat 从 0 秒起、`Σ`==时长、`validateStoryboardTable`、`validateStoryboardFidelity`：剧本台词逐字进 Audio / 景别角度闭集 / 运动带动机 / 连续性锚点含光线 / Audio 非空），不合格 400 拒收并回喂条目；元数据 `storyboard: { model_key, episode }` 必须与镜头表同次调用（画布有对应 `EPnn 剧本` 时缺 episode 即 400）；②澄清两条落盘通路（agent 工具通路写 11 列 markdown 表；结构化 `StoryboardScript` 是表单编辑面真源、由表单/资产派发维护，agent 仍不写 `script`/`table`），消除「结构化优先 ⇒ 必须先填表单」的误读；③修正 Beat 列口径：每行各自从 0 秒起（行内局部时间轴），不得写全剧全局时间；④规范示例表按新硬门修正（运动带动机、逐镜光线、Beat 叙事目的）；⑤Gate 1 明确由服务端硬门机器执行。依据验收报告 `docs/discussion/2027-01-01-storyboard-fidelity-e2e-audit.md` D1–D5。
 - **0.10.1** (2027-01-01)：**分镜师 role card 登记 + frontmatter 版本漂移修正（纯文档）**——新增「分镜师角色」小节，角色档案 `references/role-card-storyboard.md`（P2-c.1 同款登记：人设/目标/工具面/上下文最小集/交付契约/触发阶段，机器面锚点引用 `create_nodes_batch` / `validateStoryboardTable` / `verify-storyboard-beat-contract`）。顺带修正 frontmatter 漂移：0.10.0 条目（下条，#1237）登记时漏改 frontmatter（仍为 0.9.0），本次对齐到 0.10.0 再 MINOR bump 0.10.1；同步 `verify-storyboard-beat-contract` / `verify-drama-render-degrade-contract` 版本钉。依据 spec `2027-01-01-drama-role-card-registration-design.md`。零行为变更。
 - **0.10.0** (2027-01-01)：**按集分镜协议（S5 逐集化）**——新增「按集分镜协议」小节：按集产出/重写第 k 集分镜时落盘单集节点且 `storyboard` 元数据带 `episode: k`（1..99 整数；非法 400；`script.episode` 表单真源优先、顶层为 agent 锚点通道），旧整段节点不删除不覆盖。依据 spec `2027-01-01-p2b-storyboard-per-episode-design.md` D6/D8。纯文案 + 元数据白名单扩一键，零流程变更。

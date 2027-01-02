@@ -59,7 +59,7 @@ const CARDS: CardSpec[] = [
   {
     file: 'skills/drama-storyboard/references/role-card-storyboard.md',
     hostSkill: 'skills/drama-storyboard/SKILL.md',
-    anchors: ['create_nodes_batch', 'validateStoryboardTable', 'verify-storyboard-beat-contract'],
+    anchors: ['create_nodes_batch', 'validateStoryboardTable', 'verify-storyboard-beat-contract', 'STORYBOARD_TOOL_WHITELIST'],
   },
   {
     file: 'skills/drama-audio-design/references/role-card-voice-director.md',

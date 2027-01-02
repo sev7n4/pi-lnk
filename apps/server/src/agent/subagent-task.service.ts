@@ -74,7 +74,10 @@ export class SubagentTaskService implements OnModuleInit {
         runId: ctx.runId,
         parentSessionKey: ctx.parentSessionKey,
         taskPreview: typeof args.task === 'string' ? args.task.slice(0, PREVIEW_MAX) : null,
-        profile: args.profile === 'writer' || args.profile === 'explore' ? args.profile : null,
+        profile:
+          args.profile === 'writer' || args.profile === 'storyboard' || args.profile === 'explore'
+            ? args.profile
+            : null,
       })
       return
     }

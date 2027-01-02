@@ -330,6 +330,28 @@ describe("P2-c spawn profile 参数（spec §3.1）", () => {
 		assert.ok(prof, "profile 参数存在");
 		const literals = JSON.stringify(prof);
 		assert.ok(literals.includes("writer") && literals.includes("explore"), "枚举含 explore/writer");
+		assert.ok(literals.includes("storyboard"), "枚举含 storyboard（P2-c.2）");
 		assert.ok(!literals.includes("boss"), "非法值不在 schema");
+	});
+	it("profile=storyboard 透传 coordinator（P2-c.2 §3.1）", async () => {
+		const c = new SubagentCoordinator();
+		let capturedProfile: unknown;
+		c.attach({
+			runSubagent: async (_k: string, _t: string, opts?: { profile?: unknown }) => {
+				capturedProfile = opts?.profile;
+				return { report: "分镜表已落", turns: 3, durationMs: 5, status: "completed" as const };
+			},
+		});
+		const tool = createSpawnSubagentTool(c, new Metrics());
+		const res = await tool.execute(
+			"c3",
+			{ task: "出 EP01 分镜表", profile: "storyboard" } as never,
+			noopUpdate,
+			{ piSessionKey: "k" } as never,
+			invocation as never,
+			chordCtx as never,
+		);
+		assert.equal(textOf(res).ok, true);
+		assert.equal(capturedProfile, "storyboard");
 	});
 });
