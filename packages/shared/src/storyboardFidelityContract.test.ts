@@ -31,6 +31,8 @@ function row(overrides: Partial<Record<string, string>> = {}): string {
 
 const SCRIPT_FORMATS = `# EP01 剧本 · 测试剧
 
+**片长**：60–90 秒 | **字数**：约 180 字 | **情绪目标**：冲突锚定 → 绝境揭穿 → 首集钩子
+
 ## 场景 1 · 内景·客厅·日
 - 林屿：「冷静期第七天。孩子抚养权归我，你净身出户。签了。」
 - 江眠（画外，平静）：「我以为你会留后手。」
@@ -246,5 +248,30 @@ describe('parseStoryboardRows', () => {
     const p = parseStoryboardRows(md)!
     expect(p.rows).toHaveLength(1)
     expect(p.rows[0]!.byName['Shot ID']).toBe('V01·S01')
+  })
+})
+
+describe('2027-01-02 s3 实测回归（硬门误拒死锁）', () => {
+  it('顶部 `片长：… | 字数：… | 情绪目标：…` 元信息行不被当作台词（否则每张表都过不了台词逐字门）', () => {
+    const script =
+      '# 《回声鉴定所》EP01 · 剧本草稿\n\n' +
+      '**片长**：60–90 秒 | **字数**：约 180 字 | **情绪目标**：冲突锚定 → 绝境揭穿 → 首集钩子\n\n' +
+      '**周敬山**：（平静）"结论已批。意外坠楼。签字，归档。"\n'
+    const lines = extractScriptDialogues(script)
+    expect(lines.map((l) => l.speaker)).toEqual(['周敬山'])
+  })
+
+  it('单元格含未转义 | ⇒ 报「列数 ≠ 表头」结构错误，不再误报「连续性锚点缺少光线状态」', () => {
+    const bad = row({ Audio: '片长：60–90 秒 | 字数：约 180 字 | SFX 耳鸣蜂鸣' })
+    const v = validateStoryboardFidelity(HEADER + bad, { maxDuration: 12 })
+    expect(v.ok).toBe(false)
+    expect(v.errors.some((e) => /列数 \d+ ≠ 表头 11 列/.test(e))).toBe(true)
+    expect(v.errors.some((e) => /缺少光线状态/.test(e))).toBe(false)
+  })
+
+  it('列数正常时行为不变（guard：同款内容把 | 换成全角｜ ⇒ 可过工艺项）', () => {
+    const good = row({ Audio: '片长：60–90 秒｜字数：约 180 字｜SFX 耳鸣蜂鸣' })
+    const v = validateStoryboardFidelity(HEADER + good, { maxDuration: 12 })
+    expect(v.errors.some((e) => /列数|缺少光线状态/.test(e))).toBe(false)
   })
 })
