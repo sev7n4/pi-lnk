@@ -120,7 +120,11 @@ import {
   type ReconcilePrisma,
   type ReconcileTurnState,
 } from './history-reconciliation'
-import { buildIncompleteNodeActions, collectIncompleteNodeIds } from './incomplete-node'
+import {
+	buildIncompleteNodeActions,
+	collectIncompleteNodeIds,
+	collectUnsubmittedMediaNodeIds,
+} from './incomplete-node'
 import { AgentMemoryService } from './agent-memory.service'
 import { isSuppressed } from './memory-suppression'
 import { resolveRuleGroups } from './pi-runtime/rule-groups'
@@ -5045,6 +5049,23 @@ export class AgentService implements OnModuleInit {
       // ⛔ 标不到节点就不标：本轮可能没碰画布（纯聊天）⇒ 宁可不标也不乱标。
       if (runFailed) {
         const incompleteNodeIds = collectIncompleteNodeIds(executionEvents)
+        // 缺陷2 Part B（spec d2-media-params-and-incomplete-media §2.2）：「本轮创建、
+        // 全程零 node_status」的媒体节点 = 已建未提交生成的半成品（E2E R4：海报节点
+        // draft 到天荒地老无角标）⇒ 并入标记，专用 reason 与「生成被打断」区分开。
+        const unsubmittedMediaIds = collectUnsubmittedMediaNodeIds({ canvasActions, events: executionEvents })
+        if (unsubmittedMediaIds.length > 0) {
+          for (const action of buildIncompleteNodeActions({
+            nodeIds: unsubmittedMediaIds,
+            reason: '节点已创建但回合中断，尚未提交生成——需要的话让我继续，或手动点节点上的生成',
+            at: Date.now(),
+          })) {
+            canvasActions.push(action as unknown as CanvasAction)
+          }
+          this.piLogger.warn(
+            `unsubmitted_media_nodes_marked key=${sessionKey} nodes=${unsubmittedMediaIds.length} ` +
+              `ids=${unsubmittedMediaIds.slice(0, 3).join(',')}`,
+          )
+        }
         if (incompleteNodeIds.length > 0) {
           for (const action of buildIncompleteNodeActions({
             nodeIds: incompleteNodeIds,

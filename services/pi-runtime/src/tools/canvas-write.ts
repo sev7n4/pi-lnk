@@ -256,6 +256,24 @@ export function createCanvasWriteTools(
 						},
 					),
 				),
+				// 缺陷2 Part A（spec 2027-01-02-d2-media-params-and-incomplete-media §2.1）：
+				// 画幅参数——用户显式要求画幅时必须传，否则服务端按账号偏好默认值落库
+				//（生产实证：「竖版 9:16」被静默覆盖成 1:1）。IMAGE 节点专用。
+				image_aspect: Type.Optional(
+					Type.String({
+						description:
+							"IMAGE nodes ONLY: aspect ratio, one of 1:1 | 2:3 | 3:2 | 3:4 | 4:3 | 4:5 | 5:4 | 9:16 | 16:9 | 21:9 | auto. " +
+							"Pass it whenever the user specifies a framing (e.g. 竖版/横版/方形) — omitting it applies the account default silently.",
+					}),
+				),
+				// VIDEO 节点专用画幅（落到 videoSettings.aspectRatio）。
+				video_aspect: Type.Optional(
+					Type.String({
+						description:
+							"VIDEO nodes ONLY: aspect ratio, one of 1:1 | 2:3 | 3:2 | 3:4 | 4:3 | 4:5 | 5:4 | 9:16 | 16:9 | 21:9 | auto. " +
+							"Pass it whenever the user specifies a framing (e.g. 竖版/横版) — omitting it applies the account default silently.",
+					}),
+				),
 			}),
 			// 闸门一：别名归一（上游原生 prepareArguments 落点，见 write-intent-guard.ts 头注）。
 			// 生产观测模型会传 `type`（8 次）而不是 `target_type` ⇒ 当前被静默忽略 ⇒ 节点类型丢失。
@@ -270,6 +288,8 @@ export function createCanvasWriteTools(
 					content?: string
 					format?: string
 					storyboard?: { model_key?: string; gateway_model_id?: string; episode?: number }
+					image_aspect?: string
+					video_aspect?: string
 				},
 				_u,
 				tc: LnkpiToolContext,
@@ -288,6 +308,9 @@ export function createCanvasWriteTools(
 				setIfPresent(body, "nodeId", p.node_id);
 				setIfPresent(body, "content", p.content);
 				setIfPresent(body, "format", p.format);
+				// 缺陷2 Part A：画幅透传（白名单/错投校验在 server，fail-closed 400 回喂自愈）。
+				setIfPresent(body, "imageAspect", p.image_aspect);
+				setIfPresent(body, "videoAspect", p.video_aspect);
 				// 2027-01-01：storyboard 元数据（仅 model_key / gateway_model_id / episode；其余键报错回喂，不静默丢弃）。
 				if (p.storyboard !== undefined) {
 					if (!p.storyboard || typeof p.storyboard !== "object" || Array.isArray(p.storyboard)) {

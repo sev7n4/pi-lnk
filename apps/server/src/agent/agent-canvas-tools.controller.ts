@@ -76,6 +76,20 @@ class UpsertMediaNodeDto {
   @IsOptional()
   @IsBoolean()
   stage?: boolean
+
+  /**
+   * 缺陷2 Part A（2027-01-02 spec d2-media-params-and-incomplete-media §2.1）：
+   * 画幅参数透传（仅 image 节点合法；白名单校验在 service，fail-closed 400）。
+   * E2E R4 实证：不透传 ⇒ 用户「竖版 9:16」被账号 prefs 默认静默覆盖。
+   */
+  @IsOptional()
+  @IsString()
+  imageAspect?: string
+
+  /** 画幅参数透传（仅 video 节点合法；落到 videoSettings.aspectRatio）。 */
+  @IsOptional()
+  @IsString()
+  videoAspect?: string
 }
 
 /**

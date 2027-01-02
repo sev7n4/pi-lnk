@@ -1673,6 +1673,14 @@ export class AgentCanvasToolsService {
      * 数据驱动）与 S5 机检的 modelKey 闸在「表单首次保存之前」就有合法输入。
      */
     storyboard?: Record<string, unknown>
+    /**
+     * 缺陷2 Part A（2027-01-02 spec d2-media-params-and-incomplete-media §2.1）：
+     * 画幅参数透传——E2E R4 实证「竖版 9:16」被账号 prefs 默认静默覆盖。
+     * 白名单 = `SUPPORTED_ASPECT_RATIOS`（image/video 同一闭集），fail-closed 400；
+     * 错投（画幅类型与 targetType 不符）⇒ 400（与 content 闸门二同纪律，不静默丢弃）。
+     */
+    imageAspect?: string
+    videoAspect?: string
     position?: { x: number; y: number }
     stage?: boolean
   }): Promise<{ nodeId: string; actions: CanvasAction[]; writeVerified?: WriteVerifiedEvidence }> {
@@ -1681,6 +1689,23 @@ export class AgentCanvasToolsService {
     if (!allowed.has(targetType)) {
       throw new BadRequestException('targetType 必须是 image|video|text|audio')
     }
+    // ── 缺陷2 Part A：画幅校验（白名单 + 错投 fail-closed）────────────────
+    const assertAspect = (kind: 'imageAspect' | 'videoAspect', value: string | undefined, expectType: 'image' | 'video') => {
+      if (value === undefined) return
+      if (targetType !== expectType) {
+        throw new BadRequestException(
+          `${kind} 只属于 ${expectType} 节点；当前 targetType=${targetType}` +
+            (expectType === 'video' ? '（视频画幅请用 videoAspect）' : '（图片画幅请用 imageAspect）'),
+        )
+      }
+      if (typeof value !== 'string' || !SUPPORTED_ASPECT_RATIOS.has(value)) {
+        throw new BadRequestException(
+          `${kind} "${String(value)}" 不在合法画幅清单内（允许：${[...SUPPORTED_ASPECT_RATIOS].join(' / ')}）`,
+        )
+      }
+    }
+    assertAspect('imageAspect', input.imageAspect, 'image')
+    assertAspect('videoAspect', input.videoAspect, 'video')
 
     // 闸门二 fail-closed：正文只属于文本节点。媒体节点带 content/format ⇒ 明确报错，
     // 而不是静默丢弃（静默丢弃就是本次事故的形态）。
@@ -1780,6 +1805,17 @@ export class AgentCanvasToolsService {
           ...storyboardMeta,
         }
       }
+      // 缺陷2 Part A：update 路径画幅合并（videoSettings 保留既有其余键，只覆写 aspectRatio）。
+      if (input.imageAspect !== undefined) data.imageAspect = input.imageAspect
+      if (input.videoAspect !== undefined) {
+        const prevVs = (existing.data as Record<string, unknown> | undefined)?.videoSettings
+        data.videoSettings = {
+          ...(prevVs && typeof prevVs === 'object' && !Array.isArray(prevVs)
+            ? (prevVs as Record<string, unknown>)
+            : {}),
+          aspectRatio: input.videoAspect,
+        }
+      }
       if (hasContent) {
         const existingData = (existing.data ?? {}) as Record<string, unknown>
         this.assertStoryboardContentGate({
@@ -1821,6 +1857,9 @@ export class AgentCanvasToolsService {
           ...(hasContent ? { content: input.content } : {}),
           ...(input.format !== undefined ? { format: input.format } : {}),
           ...(storyboardMeta ? { storyboard: storyboardMeta as Record<string, unknown> } : {}),
+          // 缺陷2 Part A：显式画幅压过 prefs 默认（modalityDefaults 只在缺省时生效）
+          ...(input.imageAspect ? { imageAspect: input.imageAspect } : {}),
+          ...(input.videoAspect ? { videoSettings: { aspectRatio: input.videoAspect } } : {}),
           position: input.position,
         },
       ],
