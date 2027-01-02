@@ -87,6 +87,13 @@ export class CreationChainRunner implements OnModuleInit, OnModuleDestroy {
 			this.tickCount++
 			if (this.tickCount === 1 || this.tickCount % RECOVER_EVERY_TICKS === 0) {
 				await this.recover().catch((err) => console.warn('[creation-chain] recover failed', err))
+				// ⭐ D6 回扫（2027-01-02，规格 2027-01-02-creation-chain-rescue-scan-design）：
+				// 合格门作答发生在触发判据部署窗口前 / 作答时刻建链被吞（controller catch）的会话，
+				// 由本节奏 ≤60s 补建。判据零复制（回扫内部只调既有 autoCreateFromParameterAnswer）；
+				// 异常被吞不影响 tick 主循环（与 recover 同纪律）。
+				await this.service
+					.rescueMissingChains()
+					.catch((err) => console.warn('[creation-chain] rescue failed', err))
 			}
 			for (const chainId of [...this.active]) {
 				try {
