@@ -16,7 +16,7 @@ import { displayCanvasTitle } from '@/utils/displayCanvasTitle'
  */
 export function useProjectManager() {
   const router = useRouter()
-  const { projects, loading, list, rename, remove } = useProjectWorkspace()
+  const { projects, loading, list, rename, setCover, remove } = useProjectWorkspace()
 
   const search = ref('')
   const openMenuId = ref<string | null>(null)
@@ -25,6 +25,8 @@ export function useProjectManager() {
   /** 行内重命名（2026-11-20）：菜单只发起编辑，名称在卡片上原地改，不再弹 prompt 卡 */
   const editingId = ref<string | null>(null)
   const editingTitle = ref('')
+  /** 自定义封面选择器（当前打开的项目 id；null = 关闭） */
+  const coverPickerId = ref<string | null>(null)
 
   const filtered = computed(() => {
     const q = search.value.trim().toLowerCase()
@@ -105,6 +107,27 @@ export function useProjectManager() {
     }
   }
 
+  function startSetCover(p: { id: string }): void {
+    closeMenu()
+    coverPickerId.value = p.id
+  }
+
+  function closeCoverPicker(): void {
+    coverPickerId.value = null
+  }
+
+  async function applyCover(coverNodeId: string | null): Promise<void> {
+    const id = coverPickerId.value
+    if (!id) return
+    try {
+      await setCover(id, coverNodeId)
+      ElMessage.success(coverNodeId ? '已更换项目封面' : '已恢复自动封面')
+      closeCoverPicker()
+    } catch {
+      ElMessage.error('更换封面失败，请稍后重试')
+    }
+  }
+
   async function duplicateProject(id: string): Promise<string | undefined> {
     closeMenu()
     try {
@@ -153,6 +176,7 @@ export function useProjectManager() {
     projects, loading, search, openMenuId, manageMode, selectedIds, filtered,
     toggleMenu, closeMenu, toggleManage, toggleSelect,
     batchDelete, editingId, editingTitle, startRename, cancelRename, commitRename,
+    coverPickerId, startSetCover, closeCoverPicker, applyCover,
     duplicateProject, removeProject,
   }
 }

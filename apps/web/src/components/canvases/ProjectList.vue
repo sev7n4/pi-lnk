@@ -7,6 +7,7 @@
  * 2026-10-27 生产实证）——本组件是从页面原样搬迁，任何一条不得删。
  * PC（≥768px）由 ProjectGrid 承载；二者共享同一数据源与 mgr 状态机。
  */
+import { ref } from 'vue'
 import CanvasCoverFallback from '@/components/workflow/CanvasCoverFallback.vue'
 import { displayCanvasTitle } from '@/utils/displayCanvasTitle'
 import ProjectCardMenu from './ProjectCardMenu.vue'
@@ -17,6 +18,9 @@ defineProps<{
   rows: ProjectRowVM[]
   mgr: ProjectManagerApi
 }>()
+
+/** 死链图片回退平台默认图（C-4：避免 <img> 裂图） */
+const brokenCoverIds = ref(new Set<string>())
 
 defineEmits<{
   /** 打开项目（管理模式下父级仍按选择语义分流） */
@@ -63,12 +67,13 @@ defineEmits<{
         @click="mgr.manageMode.value ? mgr.toggleSelect(p.id) : $emit('open', p)"
       >
         <img
-          v-if="p.cover.type === 'image'"
+          v-if="p.cover.type === 'image' && !brokenCoverIds.has(p.id)"
           :src="p.cover.value"
           class="h-full w-full object-cover"
           alt=""
+          @error="brokenCoverIds.add(p.id)"
         />
-        <CanvasCoverFallback v-else :seed="p.id" />
+        <CanvasCoverFallback v-else :seed="p.id" :title="displayCanvasTitle(p.title)" :compact="true" />
       </button>
       <!-- 名称：重命名时原地变输入框（两端同构，菜单只负责发起） -->
       <input
@@ -108,6 +113,7 @@ defineEmits<{
         <ProjectCardMenu
           v-if="mgr.openMenuId.value === p.id"
           @rename="mgr.startRename(p)"
+          @set-cover="mgr.startSetCover(p)"
           @duplicate="mgr.duplicateProject(p.id)"
           @remove="mgr.removeProject(p)"
         />

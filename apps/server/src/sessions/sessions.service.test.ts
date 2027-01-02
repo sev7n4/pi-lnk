@@ -2,7 +2,9 @@ import 'reflect-metadata'
 import { NotFoundException } from '@nestjs/common'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
+import { formatSystemProjectTitle } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
+import { CanvasService } from '../canvas/canvas.service'
 import { SessionsService } from './sessions.service'
 import { canvasPatchMetrics } from './canvas-patch-metrics'
 
@@ -18,7 +20,17 @@ function makeService() {
   return {
     create,
     moduleRef: Test.createTestingModule({
-      providers: [SessionsService, { provide: PrismaService, useValue: { session: { create } } }],
+      providers: [
+        SessionsService,
+        {
+          provide: PrismaService,
+          useValue: {
+            session: { create },
+            story: { findMany: vi.fn(async () => []) },
+            agentMessage: { findMany: vi.fn(async () => []) },
+          },
+        },
+      ],
     }),
   }
 }
@@ -36,13 +48,13 @@ describe('SessionsService.create —— 新建画布不种提示词节点（spec
     expect(out.title).toBe('未命名项目')
   })
 
-  it('不传 title 时默认落库「未命名项目」（IA v4 项目语义；list 兜底据此编号）', async () => {
+  it('不传 title 时落库稳定时间锚点（与 CanvasService.create 同口径）', async () => {
     const { create, moduleRef } = makeService()
     const svc = (await moduleRef.compile()).get(SessionsService)
     const out = await svc.create('u1')
     const data = create.mock.calls[0][0].data as Record<string, unknown>
-    expect(data.title).toBe('未命名项目')
-    expect(out.title).toBe('未命名项目')
+    expect(data.title).toBe(formatSystemProjectTitle(data.createdAt as Date))
+    expect(out.title).toBe(data.title)
   })
 
   it('即使调用方仍传第三参（旧签名 prompt），也不再种节点', async () => {
@@ -173,7 +185,17 @@ describe('SessionsService.findAll —— 列表不带 canvasData，只回卡片�
     const findMany = vi.fn(async () => rows)
     const svc = (
       await Test.createTestingModule({
-        providers: [SessionsService, { provide: PrismaService, useValue: { session: { findMany } } }],
+        providers: [
+          SessionsService,
+          {
+            provide: PrismaService,
+            useValue: {
+              session: { findMany },
+              story: { findMany: vi.fn(async () => []) },
+              agentMessage: { findMany: vi.fn(async () => []) },
+            },
+          },
+        ],
       }).compile()
     ).get(SessionsService)
     return { svc, findMany, out: await svc.findAll('u1') }
@@ -182,7 +204,16 @@ describe('SessionsService.findAll —— 列表不带 canvasData，只回卡片�
   it('响应体不含 canvasData（整份画布 JSON 不出服务端）', async () => {
     const { out } = await findAllWith([ROW])
     expect(out[0]).not.toHaveProperty('canvasData')
-    expect(Object.keys(out[0]!).sort()).toEqual(['coverUrl', 'createdAt', 'id', 'title', 'updatedAt', 'userId'])
+    expect(Object.keys(out[0]!).sort()).toEqual([
+      'coverNodeId',
+      'coverUrl',
+      'createdAt',
+      'id',
+      'pinnedCoverNodeId',
+      'title',
+      'updatedAt',
+      'userId',
+    ])
   })
 
   it('封面由服务端算好，只回一个 URL（与 CanvasService.list 同口径）', async () => {
@@ -229,6 +260,35 @@ describe('SessionsService.findAll —— 列表不带 canvasData，只回卡片�
     const { out } = await findAllWith([{ ...ROW, canvasData: null }])
     expect(out[0]!.coverUrl).toBeNull()
     expect(out[0]!.title).toBe('大闸蟹礼盒')
+  })
+
+  it('T-6: /api/sessions 与 GET /agent/canvas/list 的标题逐字一致（含派生与用户真实名）', async () => {
+    const prismaValue = {
+      session: {
+        findMany: vi.fn(async () => [
+          { ...ROW, id: 's1', title: '未命名项目', createdAt: new Date('2027-01-01T13:05:00Z') },
+          { ...ROW, id: 's2', title: '我的真实项目', canvasData: null },
+        ]),
+      },
+      story: { findMany: vi.fn(async () => [{ sessionId: 's1', title: '第一环的真相' }]) },
+      agentMessage: { findMany: vi.fn(async () => []) },
+    }
+    const sessionsSvc = (
+      await Test.createTestingModule({
+        providers: [SessionsService, { provide: PrismaService, useValue: prismaValue }],
+      }).compile()
+    ).get(SessionsService)
+    const canvasSvc = (
+      await Test.createTestingModule({
+        providers: [CanvasService, { provide: PrismaService, useValue: prismaValue }],
+      }).compile()
+    ).get(CanvasService)
+    const a = await sessionsSvc.findAll('u1')
+    const b = await canvasSvc.list('u1')
+    expect(a.map((r) => r.title)).toEqual(b.map((r) => r.title))
+    expect(a[0]!.title).toBe('第一环的真相')
+    expect(a[1]!.title).toBe('我的真实项目')
+    expect(formatSystemProjectTitle('2027-01-01T13:05:00Z')).toBe('1月1日 21:05 新建')
   })
 })
 

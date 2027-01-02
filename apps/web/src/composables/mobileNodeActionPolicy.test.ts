@@ -159,7 +159,19 @@ describe('resolveMobileNodeMenuTiers（一级 / 二级分层 · §4.11.3）', ()
         type: 'image',
         data: { status: 'completed', url: 'x.png' },
       })
-      expect([...confirmed].sort()).toEqual([...FULL].sort())
+      // 2027-01-01：completed 图片节点额外提供「设为项目封面」（C-6）
+      expect([...confirmed].sort()).toEqual([...FULL, 'pin-cover'].sort())
+      expect(confirmed).toContain('pin-cover')
+      expect(pending).not.toContain('pin-cover')
+    })
+
+    it('C-6: pin-cover 仅对已完成的可渲染图片节点开放，视频/音频/未完成节点不给', () => {
+      expect(resolveMobileNodeActions({ type: 'image', data: { status: 'completed', url: 'x.mp4' } }))
+        .not.toContain('pin-cover')
+      expect(resolveMobileNodeActions({ type: 'video', data: { status: 'completed', url: 'x.mp4' } }))
+        .not.toContain('pin-cover')
+      expect(resolveMobileNodeActions({ type: 'image', data: { status: 'completed', url: 'blob:https://x/abc' } }))
+        .not.toContain('pin-cover')
     })
 
     it('error 态 = 全集（含重试引导，§5.1）', () => {
@@ -184,6 +196,7 @@ describe('context: viewer（规格 v1.5 §4.12.2 / G-19）', () => {
     const viewer = resolveMobileNodeActions(confirmedNode, 'viewer')
     expect(viewer).not.toContain('multi-select')
     expect(viewer).not.toContain('rename')
+    expect(viewer).not.toContain('pin-cover')
     for (const k of ['edit', 'reference', 'duplicate', 'duplicate-upstream', 'save-asset', 'save-local', 'delete']) {
       expect(viewer).toContain(k)
     }

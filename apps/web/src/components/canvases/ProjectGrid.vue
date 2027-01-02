@@ -8,6 +8,7 @@
  * 封面 `relative` 包裹（CanvasCoverFallback absolute inset-0 兜底，⛔ 缺它黑屏）、
  * 菜单弹层共享 ProjectCardMenu——两视图只许形态分叉，不许行为分叉。
  */
+import { ref } from 'vue'
 import CanvasCoverFallback from '@/components/workflow/CanvasCoverFallback.vue'
 import { displayCanvasTitle } from '@/utils/displayCanvasTitle'
 import ProjectCardMenu from './ProjectCardMenu.vue'
@@ -18,6 +19,9 @@ defineProps<{
   rows: ProjectRowVM[]
   mgr: ProjectManagerApi
 }>()
+
+/** 死链图片回退平台默认图（C-4：避免 <img> 裂图） */
+const brokenCoverIds = ref(new Set<string>())
 
 defineEmits<{
   open: [p: ProjectRowVM]
@@ -78,12 +82,13 @@ defineEmits<{
         @click="mgr.manageMode.value ? mgr.toggleSelect(p.id) : $emit('open', p)"
       >
         <img
-          v-if="p.cover.type === 'image'"
+          v-if="p.cover.type === 'image' && !brokenCoverIds.has(p.id)"
           :src="p.cover.value"
           class="h-full w-full object-cover transition group-hover:scale-[1.02]"
           alt=""
+          @error="brokenCoverIds.add(p.id)"
         />
-        <CanvasCoverFallback v-else :seed="p.id" />
+        <CanvasCoverFallback v-else :seed="p.id" :title="displayCanvasTitle(p.title)" />
       </button>
 
       <!-- 名称 + 时间 + ⋯ -->
@@ -125,6 +130,7 @@ defineEmits<{
             v-if="mgr.openMenuId.value === p.id"
             placement="top"
             @rename="mgr.startRename(p)"
+            @set-cover="mgr.startSetCover(p)"
             @duplicate="mgr.duplicateProject(p.id)"
             @remove="mgr.removeProject(p)"
           />

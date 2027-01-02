@@ -1,19 +1,9 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common'
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common'
+import { formatSystemProjectTitle, isImageCoverUrl } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 // 2026-10-25：封面抽取抽到 `canvas-cover.ts`，与 `SessionsService.findAll` 共用同一口径。
 import { readCover } from './canvas-cover'
-
-/** create() 不传 title 时的默认落库值（IA v4 2026-10-23：项目=画布+对话，
- *  全仓文案收口到「项目」）。list 的标题兜底据此判定「未命名」——
- *  前端多处 create() 不传 title ⇒ 存储里恒是这个串（非空）⇒
- *  兜底只判空串会让编号永不触发（2026-10-23 真机走查实证：作品带里多条
- *  同名未命名不可分）。用户主动把标题改成同名串是病态用例，不区分。 */
-const DEFAULT_PROJECT_TITLE = '未命名项目'
-/** 历史默认落库值：IA v4 之前 create() 写的是「未命名画布」，存量项目标题恒为该串
- *  （2026-10-23 用户真机截图里那几条就是）。只认新默认值 ⇒ 存量项目永远显示旧名字、
- *  编号兜底对它们失效 ⇒ 未命名判定必须同时认这两个值。
- *  ⚠️ 精确匹配而非 includes：「未命名画布pro」一类「像而不是」的标题不受影响。 */
-const LEGACY_DEFAULT_PROJECT_TITLE = '未命名画布'
+import { loadTitleContext, resolveProjectTitle } from './canvas-title'
 
 @Injectable()
 export class CanvasService {
@@ -34,34 +24,38 @@ export class CanvasService {
     const rows = await this.prisma.session.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, title: true, createdAt: true, updatedAt: true, canvasData: true },
+      select: {
+        id: true,
+        title: true,
+        createdAt: true,
+        updatedAt: true,
+        canvasData: true,
+        pinnedCoverNodeId: true,
+      },
     })
-    // 标题兜底：未命名（空串 / create() 默认落库值 / 历史默认落库值）按时间倒序
-    // 编号（「项目 1 / 2 / 3」）——一排同名未命名等于没有识别线索，
-    // 而识别线索是封面图之外唯一可认的东西。
-    let untitledSeq = 0
+    const titleContext = await loadTitleContext(this.prisma, rows.map((r) => r.id))
     return rows.map((row) => {
-      const cover = readCover(row.canvasData)
-      const rawTitle = typeof row.title === 'string' ? row.title.trim() : ''
-      const isUntitled =
-        !rawTitle ||
-        rawTitle === DEFAULT_PROJECT_TITLE ||
-        rawTitle === LEGACY_DEFAULT_PROJECT_TITLE
-      const title = isUntitled ? `项目 ${(untitledSeq += 1)}` : rawTitle
+      const cover = readCover(row.canvasData, row.pinnedCoverNodeId)
       return {
         id: row.id,
-        title,
+        title: resolveProjectTitle(row, titleContext),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         coverUrl: cover.coverUrl,
         coverNodeId: cover.coverNodeId,
+        pinnedCoverNodeId: row.pinnedCoverNodeId ?? null,
       }
     })
   }
 
   async create(userId: string, title?: string) {
+    const now = new Date()
     return this.prisma.session.create({
-      data: { userId, title: title ?? DEFAULT_PROJECT_TITLE },
+      data: {
+        userId,
+        title: title?.trim() || formatSystemProjectTitle(now),
+        createdAt: now,
+      },
     })
   }
 
@@ -82,6 +76,47 @@ export class CanvasService {
       this.logger.warn(`canvas_put_rejected sessionId=${id} nodes=${nodes}`)
     }
     return this.prisma.session.update({ where: { id }, data: { title: data.title } })
+  }
+
+  /**
+   * 自定义项目封面（spec §5.2 / §6.2 第 0 层）：只写 `Session.pinnedCoverNodeId` 指针，
+   * 绝不触碰 `canvasData`（避开 P1-C 治理面与丢更新窗口）；节点删除后自动降级到自动封面。
+   */
+  async setCover(id: string, userId: string, coverNodeId: string | null) {
+    const session = await this.prisma.session.findFirst({
+      where: { id, userId },
+      select: { id: true, canvasData: true },
+    })
+    if (!session) throw new NotFoundException('Session not found')
+
+    if (coverNodeId !== null) {
+      const target = typeof coverNodeId === 'string' ? coverNodeId.trim() : ''
+      if (!target) throw new BadRequestException('cover node is not a renderable image')
+      let nodes: unknown[] = []
+      try {
+        const parsed = JSON.parse(session.canvasData ?? '{}') as { nodes?: unknown }
+        if (Array.isArray(parsed?.nodes)) nodes = parsed.nodes
+      } catch {
+        throw new BadRequestException('cover node is not a renderable image')
+      }
+      const node = nodes.find(
+        (raw) => raw && typeof raw === 'object' && (raw as { id?: unknown }).id === target,
+      ) as { data?: Record<string, unknown> } | undefined
+      const data = node?.data
+      const isRenderable =
+        data &&
+        typeof data === 'object' &&
+        data.status === 'completed' &&
+        [data.url, data.coverUrl].some(
+          (u) => typeof u === 'string' && isImageCoverUrl(u),
+        )
+      if (!isRenderable) throw new BadRequestException('cover node is not a renderable image')
+    }
+
+    return this.prisma.session.update({
+      where: { id },
+      data: { pinnedCoverNodeId: coverNodeId },
+    })
   }
 
   /** SP-D（ADR-0014）：浏览器侧连线端点（connect-nodes）的属主校验，与 update 同口径。 */

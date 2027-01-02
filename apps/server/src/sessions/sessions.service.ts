@@ -1,9 +1,10 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
-import type { CanvasData } from '@lnkpi/shared'
+import { formatSystemProjectTitle, type CanvasData } from '@lnkpi/shared'
 import { applyCanvasActions } from '@lnkpi/agent'
 // 2026-10-25：与 `CanvasService.list` 共用同一套封面抽取口径（响应体不带 canvasData）。
 import { readCover } from '../canvas/canvas-cover'
+import { loadTitleContext, resolveProjectTitle } from '../canvas/canvas-title'
 // P1-C C1a（§3.1）：PATCH ops 白名单收敛。
 import { sanitizeClientOps } from './sessions-canvas-patch'
 // SP-E 阶段 1：PATCH 主通道埋点（事务成功后记录，失败/异常不影响主流程）。
@@ -44,10 +45,12 @@ export class SessionsService {
    * 故此处删除该种子不丢内容。见 spec 场景 A/B。
    */
   async create(userId: string, title?: string) {
+    const now = new Date()
     const session = await this.prisma.session.create({
       data: {
         userId,
-        title: title || '未命名项目',
+        title: title?.trim() || formatSystemProjectTitle(now),
+        createdAt: now,
       },
     })
 
@@ -81,16 +84,23 @@ export class SessionsService {
         updatedAt: true,
         // 只为了在服务端解析出封面：这个字段**不会**出现在响应体里。
         canvasData: true,
+        pinnedCoverNodeId: true,
       },
     })
-    return sessions.map((s) => ({
-      id: s.id,
-      title: s.title,
-      userId: s.userId,
-      createdAt: s.createdAt.toISOString(),
-      updatedAt: s.updatedAt.toISOString(),
-      coverUrl: readCover(s.canvasData).coverUrl,
-    }))
+    const titleContext = await loadTitleContext(this.prisma, sessions.map((s) => s.id))
+    return sessions.map((s) => {
+      const cover = readCover(s.canvasData, s.pinnedCoverNodeId)
+      return {
+        id: s.id,
+        title: resolveProjectTitle(s, titleContext),
+        userId: s.userId,
+        createdAt: s.createdAt.toISOString(),
+        updatedAt: s.updatedAt.toISOString(),
+        coverUrl: cover.coverUrl,
+        coverNodeId: cover.coverNodeId,
+        pinnedCoverNodeId: s.pinnedCoverNodeId ?? null,
+      }
+    })
   }
 
   async findOne(id: string, userId?: string) {
@@ -99,7 +109,7 @@ export class SessionsService {
     if (userId && session.userId !== userId) {
       throw new ForbiddenException('此画布不属于当前账号')
     }
-    return this.formatSession(session)
+    return this.formatOwnedSession(session)
   }
 
   /**
@@ -123,7 +133,7 @@ export class SessionsService {
     // 仅已验签的属主才读全量 canvasData（画布页 / MCP 桥零回归）
     const full = await this.prisma.session.findUnique({ where: { id } })
     if (!full) throw new NotFoundException('会话不存在')
-    return this.formatSession(full)
+    return this.formatOwnedSession(full)
   }
 
   async update(id: string, userId: string, data: { title?: string; canvasData?: unknown }) {
@@ -285,5 +295,18 @@ export class SessionsService {
       createdAt: session.createdAt.toISOString(),
       updatedAt: session.updatedAt.toISOString(),
     }
+  }
+
+  /** 属主单条视图：与列表共用派生口径（只读不写库），保证列表与画布页顶部标题一致。 */
+  private async formatOwnedSession(session: {
+    id: string
+    title: string
+    userId: string
+    canvasData: string | null
+    createdAt: Date
+    updatedAt: Date
+  }) {
+    const ctx = await loadTitleContext(this.prisma, [session.id])
+    return { ...this.formatSession(session), title: resolveProjectTitle(session, ctx) }
   }
 }

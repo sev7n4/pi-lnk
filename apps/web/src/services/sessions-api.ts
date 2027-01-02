@@ -11,6 +11,8 @@ export const sessionsApi = {
   // 可选 config 允许调用方为「用户主动创建」这类动作设短超时（弱网/连接池卡死时快速失败）
   create: (data: { title?: string }, config?: AxiosRequestConfig) =>
     api.post<{ data: Session }>('/sessions', data, config),
+  findOne: (id: string) =>
+    api.get<{ data: Session }>(`/sessions/${encodeURIComponent(id)}`),
   update: (id: string, data: { title?: string; canvasData?: unknown }) =>
     api.put<{ data: Session }>(`/sessions/${id}`, data),
   remove: (id: string) => api.delete(`/sessions/${id}`),

@@ -18,7 +18,11 @@ const SESSION = {
 
 function makeFixture() {
   const findUnique = vi.fn(async () => ({ ...SESSION }))
-  const svc = new SessionsService({ session: { findUnique } } as unknown as PrismaService)
+  const svc = new SessionsService({
+    session: { findUnique },
+    story: { findMany: vi.fn(async () => []) },
+    agentMessage: { findMany: vi.fn(async () => []) },
+  } as unknown as PrismaService)
   const jwt = new JwtService({ secret: 'test-secret' })
   const ctrl = new SessionsController(svc, jwt)
   return { findUnique, svc, jwt, ctrl }
@@ -73,7 +77,17 @@ describe('GET /sessions/:id —— 公开回放投影与属主全量分离', () 
     const moduleRef = await Test.createTestingModule({
       imports: [JwtModule.register({ global: true, secret: 'test-secret' })],
       controllers: [SessionsController],
-      providers: [SessionsService, { provide: PrismaService, useValue: { session: { findUnique } } }],
+      providers: [
+        SessionsService,
+        {
+          provide: PrismaService,
+          useValue: {
+            session: { findUnique },
+            story: { findMany: vi.fn(async () => []) },
+            agentMessage: { findMany: vi.fn(async () => []) },
+          },
+        },
+      ],
     }).compile()
     const ctrl = moduleRef.get(SessionsController)
     const res = await ctrl.findOne('s1', { headers: { authorization: 'Bearer ' + new JwtService({ secret: 'test-secret' }).sign({ sub: 'u-owner' }) } })

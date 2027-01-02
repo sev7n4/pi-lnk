@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Inject, Optional, Param, Post, Put, Req, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Inject, Optional, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common'
 import { ModuleRef } from '@nestjs/core'
-import { ArrayMaxSize, IsArray, IsOptional, IsString, ValidateNested } from 'class-validator'
+import { ArrayMaxSize, IsArray, IsOptional, IsString, ValidateIf, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
 import { AuthGuard } from '../auth/auth.guard'
 import { createCancelFlag } from '../points/charge-session'
@@ -24,6 +24,16 @@ class UpdateCanvasDto {
 
   @IsOptional()
   canvasData?: unknown
+}
+
+class SetCoverDto {
+  @IsString()
+  id!: string
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsString()
+  coverNodeId?: string | null
 }
 
 class ConnectEdgeDto {
@@ -87,6 +97,18 @@ export class CanvasController {
       title: dto.title,
       canvasData,
     })
+    return { code: 0, message: 'ok', data }
+  }
+
+  /** 自定义项目封面：{ id, coverNodeId: string | null }；null = 恢复自动。 */
+  @Patch('cover')
+  @UseGuards(AuthGuard)
+  async setCover(@Req() req: { user: { sub: string } }, @Body() dto: SetCoverDto) {
+    const data = await this.canvasService.setCover(
+      dto.id,
+      req.user.sub,
+      dto.coverNodeId ?? null,
+    )
     return { code: 0, message: 'ok', data }
   }
 

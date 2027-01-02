@@ -11,6 +11,9 @@ export const canvasApi = {
     api.post('/agent/canvas/create', { title }, config),
   update: (id: string, data: { title?: string; canvasData?: unknown }) =>
     api.put('/agent/canvas/update', { id, ...data }),
+  /** 自定义项目封面（null = 恢复自动）；只写 Session.pinnedCoverNodeId 指针。 */
+  setCover: (id: string, coverNodeId: string | null) =>
+    api.patch('/agent/canvas/cover', { id, coverNodeId }),
   /**
    * P1-C C1b（规格 2026-11-02 §3.2）：ops 级画布写主通道。
    * 载荷 ops 由 canvasDiff 产出（服务端白名单再收敛一次）；空 diff 由调用方拦下（零请求）。
