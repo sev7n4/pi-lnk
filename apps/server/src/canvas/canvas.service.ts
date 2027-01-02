@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common'
-import { formatSystemProjectTitle, isImageCoverUrl } from '@lnkpi/shared'
+import { UNTITLED_PROJECT_TITLE, isImageCoverUrl } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 // 2026-10-25：封面抽取抽到 `canvas-cover.ts`，与 `SessionsService.findAll` 共用同一口径。
 import { readCover } from './canvas-cover'
@@ -53,7 +53,7 @@ export class CanvasService {
     return this.prisma.session.create({
       data: {
         userId,
-        title: title?.trim() || formatSystemProjectTitle(now),
+        title: title?.trim() || UNTITLED_PROJECT_TITLE,
         createdAt: now,
       },
     })

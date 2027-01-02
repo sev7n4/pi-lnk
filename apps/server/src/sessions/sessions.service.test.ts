@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { NotFoundException } from '@nestjs/common'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
-import { formatSystemProjectTitle } from '@lnkpi/shared'
+import { UNTITLED_PROJECT_TITLE, formatProjectCreatedAt } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { CanvasService } from '../canvas/canvas.service'
 import { SessionsService } from './sessions.service'
@@ -48,12 +48,13 @@ describe('SessionsService.create —— 新建画布不种提示词节点（spec
     expect(out.title).toBe('未命名项目')
   })
 
-  it('不传 title 时落库稳定时间锚点（与 CanvasService.create 同口径）', async () => {
+  it('不传 title 时落未命名项目（与 CanvasService.create 同口径，创建时间不进名字）', async () => {
     const { create, moduleRef } = makeService()
     const svc = (await moduleRef.compile()).get(SessionsService)
     const out = await svc.create('u1')
     const data = create.mock.calls[0][0].data as Record<string, unknown>
-    expect(data.title).toBe(formatSystemProjectTitle(data.createdAt as Date))
+    expect(data.title).toBe(UNTITLED_PROJECT_TITLE)
+    expect(data.createdAt).toBeInstanceOf(Date)
     expect(out.title).toBe(data.title)
   })
 
@@ -288,7 +289,7 @@ describe('SessionsService.findAll —— 列表不带 canvasData，只回卡片�
     expect(a.map((r) => r.title)).toEqual(b.map((r) => r.title))
     expect(a[0]!.title).toBe('第一环的真相')
     expect(a[1]!.title).toBe('我的真实项目')
-    expect(formatSystemProjectTitle('2027-01-01T13:05:00Z')).toBe('1月1日 21:05 新建')
+    expect(formatProjectCreatedAt('2027-01-01T13:05:00Z')).toBe('1月1日 21:05')
   })
 })
 

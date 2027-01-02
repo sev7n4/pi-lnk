@@ -19,7 +19,7 @@
 import 'reflect-metadata'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
-import { formatSystemProjectTitle } from '@lnkpi/shared'
+import { UNTITLED_PROJECT_TITLE } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { CanvasService } from './canvas.service'
 
@@ -135,7 +135,7 @@ describe('CanvasService.list → 回访作品带封面字段（A3）', () => {
     ])
 
     const rows = await svc.list('u1')
-    const expected = formatSystemProjectTitle(SESSION.createdAt)
+    const expected = UNTITLED_PROJECT_TITLE
     expect(rows[0].title).toBe(expected)
     expect(rows[1].title).toBe(expected)
     expect(rows[2].title).toBe('有名字的')
@@ -152,7 +152,7 @@ describe('CanvasService.list → 回访作品带封面字段（A3）', () => {
     ])
 
     const rows = await svc.list('u1')
-    const expected = formatSystemProjectTitle(SESSION.createdAt)
+    const expected = UNTITLED_PROJECT_TITLE
     expect(rows[0].title).toBe(expected)
     expect(rows[1].title).toBe(expected)
     expect(rows[2].title).toBe('未命名项目pro')
