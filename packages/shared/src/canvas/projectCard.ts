@@ -20,7 +20,8 @@ const NON_IMAGE_EXT_RE = /^(?:mp4|webm|mov|m4v|avi|mkv|wav|mp3|m4a|aac|ogg|flac|
 const IMAGE_EXT_RE = /^(?:png|jpe?g|webp|gif|svg|bmp|avif)$/i
 
 /** 卡片元信息用的紧凑绝对创建时间：`M月D日 HH:mm`（固定 UTC+8，不带「新建」）。 */
-export function formatProjectCreatedAt(createdAt: Date | string): string {
+export function formatProjectCreatedAt(createdAt: Date | string | null | undefined): string {
+  if (createdAt === null || createdAt === undefined) return ''
   const ts = typeof createdAt === 'string' ? Date.parse(createdAt) : createdAt.getTime()
   if (!Number.isFinite(ts)) return ''
   const shifted = new Date(ts + UTC8_OFFSET_MS)
@@ -33,7 +34,7 @@ export function formatProjectCreatedAt(createdAt: Date | string): string {
  * @deprecated 仅用于识别存量历史时间锚点标题（2027-01-01 前落库），新代码禁止生成该格式作为项目名。
  * 2027-01-02 起创建时间改由 `formatProjectCreatedAt` 独立展示于卡片元信息位。
  */
-export function formatSystemProjectTitle(createdAt: Date | string): string {
+export function formatSystemProjectTitle(createdAt: Date | string | null | undefined): string {
   const formatted = formatProjectCreatedAt(createdAt)
   return formatted ? `${formatted} 新建` : ''
 }

@@ -18,6 +18,14 @@ describe('UNTITLED_PROJECT_TITLE 与 formatProjectCreatedAt（N-1）', () => {
     expect(formatProjectCreatedAt('2027-01-01T13:05:00.000Z')).toBe('1月1日 21:05')
     expect(formatProjectCreatedAt(new Date('2027-01-01T13:05:00.000Z'))).toBe('1月1日 21:05')
     expect(formatProjectCreatedAt('invalid')).toBe('')
+    expect(formatProjectCreatedAt('')).toBe('')
+  })
+
+  it('createdAt 缺失时返回空串而不抛错（兼容旧 fixture / 缺字段行）', () => {
+    expect(formatProjectCreatedAt(null)).toBe('')
+    expect(formatProjectCreatedAt(undefined)).toBe('')
+    expect(formatSystemProjectTitle(null)).toBe('')
+    expect(formatSystemProjectTitle(undefined)).toBe('')
   })
 
   it('formatSystemProjectTitle 仅作存量兼容别名，不再供新命名使用', () => {
