@@ -313,7 +313,7 @@ onMounted(fetchWorks)
 }
 
 .skeleton-card {
-  aspect-ratio: 3 / 4;
+  aspect-ratio: 10 / 7;
   border-radius: var(--lnk-radius-card);
   background: var(--lnk-surface-raised);
 }

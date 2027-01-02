@@ -105,7 +105,7 @@ onMounted(fetchWorks)
     </div>
 
     <div v-if="loading" class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-      <div v-for="i in 8" :key="i" class="aspect-video animate-pulse rounded-2xl bg-surface-card" />
+      <div v-for="i in 8" :key="i" class="aspect-[10/7] animate-pulse rounded-2xl bg-surface-card" />
     </div>
 
     <div v-else-if="works.length" class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
