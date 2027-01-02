@@ -933,8 +933,14 @@ export class AgentController {
     })
     // ⭐ 2026-12-29 裁决：参数卡 format 回答成功后自动建链（结构化事实，零 canvas UI 入口）。
     // 失败绝不影响作答响应本身（链是记账观察者，不是交付前置条件）。
+    // ⭐ 2027-01-02：失败不再静默 —— 补 warn 日志（此前 .catch(() => null) 吞掉瞬时 DB 错误 ⇒
+    // 无日志、无自愈观测；建链本体由 runner 回扫 ≤60s 兜底，见 creation-chain.rescue 规格）。
     await this.creationChain.autoCreateFromParameterAnswer(sessionId, req.user.sub, dto.threadId)
-      .catch(() => null)
+      .catch((err: unknown) =>
+        this.logger.warn(
+          `auto create chain failed (session=${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      )
     return { code: 0, message: 'ok', data }
   }
 
