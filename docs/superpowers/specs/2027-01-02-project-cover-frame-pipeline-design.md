@@ -140,6 +140,7 @@ flowchart TD
 | B-1 | `scanCompletedVideos` 只选 `completed` + 有 `url` + 无 `coverUrl` + 无匹配 `frameCapture` 的视频节点 | 去掉 `completed` 过滤 ⇒ 判据红 |
 | B-2 | `blob:` / 非 http(s) URL 被排除；`dryRun` 模式零 `capture` 调用 | 去掉 `blob:` 过滤或让 dryRun 调用 capture ⇒ 判据红 |
 | B-3 | 单条 `capture` 失败不中断批次，汇总计数正确（fail-soft） | 把 try/catch 移到循环外 ⇒ 判据红 |
+| B-4 | `ProjectCoverBackfillModule` 的真实 Nest 应用上下文可解析 `ProjectCoverBackfillService` 与 `VideoFrameCaptureService`（与 `VideoTimelineWorkerModule` 同构，直接 provide `MediaService`/`PersistRemoteService`，不导入带 controller 的 `MediaModule`/`AssetsModule`） | 去掉 `MediaService` 或 `PersistRemoteService` provider ⇒ 判据红 |
 | U-1 | `uploadCover` 校验属主 + MIME + 魔数，非法输入 400/404 且零落盘、零画布写 | 去掉魔数校验 ⇒ 判据红 |
 | U-2 | 合法图片经 `UploadService.saveUserFile` → `transactGovernedCanvasOps` `add_node` → `setCover` 置顶，返回 `coverNodeId` 且 `readCover` 第 0 层命中 | 去掉 `setCover` ⇒ 判据红 |
 | U-3 | `ProjectCoverPicker` 有上传入口并调用 `canvasApi.uploadCover`，成功后 `emit('pick', coverNodeId)` | 删按钮或改 emit 参数 ⇒ 判据红 |
