@@ -108,6 +108,13 @@ function findParameterFormatQuestion(questions: unknown): { id: string } | null 
  */
 const AUTO_CREATE_DRAMA_GATE_SIGNAL = /短剧|漫剧|微短剧/
 
+/**
+ * 回扫（rescueMissingChains）缺省窗口：与 `CreationChainRunner.RECOVER_LOOKBACK_MS` 同语义（2h）
+ * ——更早的存量会话走显式建链门 `?create=true`（产品合法路径），不做全量历史回扫。
+ */
+const RESCUE_DEFAULT_LOOKBACK_MS = 2 * 60 * 60 * 1000
+const RESCUE_DEFAULT_TAKE = 50
+
 function questionsCarryDramaSignal(questions: unknown): boolean {
 	if (!Array.isArray(questions)) return false
 	for (const q of questions) {
@@ -553,6 +560,67 @@ export class CreationChainService {
 		}
 		if (existing) return existing
 		return this.createForSession(sessionId, userId, 'drama_short')
+	}
+
+	/**
+	 * D6 残余缺口回扫（2027-01-02，规格 2027-01-02-creation-chain-rescue-scan-design）：
+	 * 合格门作答可能发生在触发判据部署窗口之前（s3 实证：冻结门作答早于 #1244 部署），
+	 * 且近期门遍历只在「下一次作答」时执行 ⇒ 此后再无作答的会话永远漏建链。
+	 * 本方法由 runner 在 recover 节奏（≈60s）调用：有界扫描窗口内 answered 门 →
+	 * threadId 映射 session（AgentThread 缺行退 threadId 本身，与 autoCreate 同口径）→
+	 * 逐候选调用既有 `autoCreateFromParameterAnswer`（判据零复制、`createForSession` 单一 producer 不破）。
+	 * ⛔ 本方法不写任何一条「什么算短剧意图」的判定；单候选失败 catch + warn 不炸整轮。
+	 * @returns 本轮**新建**链数（扫前快照差集计数；`autoCreate` 对已有链也返回行，不能直接当新建数）。
+	 */
+	async rescueMissingChains(
+		now: Date = new Date(),
+		opts?: { lookbackMs?: number; take?: number },
+	): Promise<number> {
+		const lookbackMs = opts?.lookbackMs ?? RESCUE_DEFAULT_LOOKBACK_MS
+		const take = opts?.take ?? RESCUE_DEFAULT_TAKE
+		const cutoff = new Date(now.getTime() - lookbackMs)
+		const gates = (await this.prisma.pendingInterruption?.findMany?.({
+			where: { status: 'answered', updatedAt: { gte: cutoff } },
+			orderBy: { updatedAt: 'desc' },
+			take,
+		})) ?? []
+		const threadIds = [...new Set(gates.map((g) => String((g as { threadId?: string }).threadId ?? '')).filter(Boolean))]
+		if (threadIds.length === 0) return 0
+		const candidates: Array<{ sessionId: string; userId: string; threadId: string }> = []
+		for (const threadId of threadIds) {
+			const thread = await this.prisma.agentThread?.findUnique?.({ where: { id: threadId } })
+			const sessionId =
+				typeof (thread as { sessionId?: unknown } | null)?.sessionId === 'string' &&
+				(thread as { sessionId: string }).sessionId.trim() !== ''
+					? (thread as { sessionId: string }).sessionId
+					: threadId
+			const session = await this.prisma.session?.findUnique?.({ where: { id: sessionId } })
+			const userId = (session as { userId?: unknown } | null)?.userId
+			if (typeof userId !== 'string' || userId.trim() === '') continue
+			candidates.push({ sessionId, userId, threadId })
+		}
+		if (candidates.length === 0) return 0
+		// 扫前快照：只有「扫前无链」的会话在调用后拿到链才算新建（幂等可重入）。
+		const before = new Set(
+			((await this.prisma.creationChain?.findMany?.({
+				where: { sessionId: { in: candidates.map((c) => c.sessionId) } },
+				select: { sessionId: true },
+			})) ?? []).map((row: { sessionId?: string }) => String(row.sessionId ?? '')),
+		)
+		let created = 0
+		for (const candidate of candidates) {
+			try {
+				const row = await this.autoCreateFromParameterAnswer(
+					candidate.sessionId,
+					candidate.userId,
+					candidate.threadId,
+				)
+				if (row && !before.has(candidate.sessionId)) created++
+			} catch (err) {
+				console.warn(`[creation-chain] rescue candidate failed session=${candidate.sessionId}`, err)
+			}
+		}
+		return created
 	}
 
 	async readFacts(chainId: string, plan: ChainPlan, digest: string): Promise<ChainExecutionFacts> {

@@ -203,20 +203,35 @@ export type RuntimeReconcileResult = {
   evidence?: { idempotencyStatus?: string }
 }
 
+/** 生产口径的 token 读取器：与 AgentSideRail 内联 `authHeaders` / agentCommandClient 同源（读 localStorage token）。 */
+function readStoredToken(): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : (localStorage.getItem('token') ?? null)
+  } catch {
+    return null
+  }
+}
+
 export async function fetchRuntimeReconcile(
   threadId: string,
   sinceSeq: number | null,
   fetchImpl: typeof fetch = fetch,
+  // ⭐ D11 生产实证（2027-01-02 trial7）：/chat/reconcile 需鉴权；此前不带 Authorization 头
+  //   ⇒ 401 ⇒ 本函数恒 null ⇒ stale-busy 接管（#1249）与 reconnect 对账全链在生产失效。
+  //   token 读取器可注入（node 环境测试无 localStorage）。
+  getToken: () => string | null = readStoredToken,
 ): Promise<RuntimeReconcileResult | null> {
   try {
     const params = new URLSearchParams({ threadId })
     if (typeof sinceSeq === 'number' && Number.isInteger(sinceSeq) && sinceSeq >= 0) {
       params.set('sinceSeq', String(sinceSeq))
     }
+    const token = getToken()
     const res = await fetchImpl(apiUrl(`/api/agent/chat/reconcile?${params.toString()}`), {
       // ⛔ 禁缓存：同 loadHistory——304 空体会让 json() 抛错、静默中断对账
       cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
     if (!res.ok) return null
     const json = (await res.json()) as { code?: number; data?: RuntimeReconcileResult }
