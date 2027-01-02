@@ -66,18 +66,19 @@ describe("canvas-write: body 形态与条件字段", () => {
 		});
 	});
 
-	it("upsert_media_node 带 storyboard ⇒ body 透传 { modelKey, gatewayModelId }；白名单外键回喂报错（2027-01-01 规格 §2 B）", async () => {
+	it("upsert_media_node 带 storyboard ⇒ body 透传 { modelKey, gatewayModelId, episode }；白名单外键/非法集号回喂报错（2027-01-01 规格 §2 B + D2）", async () => {
 		const { client, calls } = makeClient();
 		const tools = createCanvasWriteTools(client);
 		await run(findTool(tools, "upsert_media_node"), {
 			target_type: "text",
 			prompt: "分镜表 · 杯盏之间",
 			content: "表正文",
-			storyboard: { model_key: "agnes-video-2.5-flash", gateway_model_id: "gw-1" },
+			storyboard: { model_key: "agnes-video-2.5-flash", gateway_model_id: "gw-1", episode: 2 },
 		});
 		assert.deepEqual(calls[0].body.storyboard, {
 			modelKey: "agnes-video-2.5-flash",
 			gatewayModelId: "gw-1",
+			episode: 2,
 		});
 		// 不带 storyboard ⇒ body 里没有这个键（存量语义不变）
 		await run(findTool(tools, "upsert_media_node"), { target_type: "text", prompt: "t2", content: "c2" });
@@ -91,6 +92,17 @@ describe("canvas-write: body 形态与条件字段", () => {
 			}),
 			/unsupported storyboard field/,
 		);
+		// D2：episode 必须是 1..99 整数（非法值 runtime 层 fail-closed 回喂）
+		for (const bad of [0, 100, 1.5, "2"]) {
+			await assert.rejects(
+				run(findTool(tools, "upsert_media_node"), {
+					target_type: "text",
+					prompt: "分镜表",
+					storyboard: { episode: bad },
+				}),
+				/storyboard\.episode must be an integer between 1 and 99/,
+			);
+		}
 	});
 
 	it("set_node_text 只传 prompt → set-node-prompt（不带 userId，对齐老 client）", async () => {

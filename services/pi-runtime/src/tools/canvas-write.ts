@@ -223,10 +223,12 @@ export function createCanvasWriteTools(
 					),
 				),
 				// 2027-01-01（spec 2027-01-01-storyboard-script-reachability §2 B）：
-				// 分镜表 text 节点的机检输入元数据（**仅** model_key / gateway_model_id）。
+				// 分镜表 text 节点的机检输入元数据（**仅** model_key / gateway_model_id / episode）。
 				// 作用：S5 发现（data.storyboard 数据驱动）与 S5 机检的 modelKey 闸在
 				// 「表单首次保存之前」就有合法输入，打破「入口要 artifactNodeId、artifactNodeId
 				// 要 data.storyboard、data.storyboard 只有表单能写」的死锁。
+				// D2 契约修复（2027-01-02）：server 白名单与 S5 集内回溯都需要 episode（1..99），
+				// runtime schema 同步放开，不再「先拒未知键、再降级重试」。
 				storyboard: Type.Optional(
 					Type.Object(
 						{
@@ -239,10 +241,18 @@ export function createCanvasWriteTools(
 							gateway_model_id: Type.Optional(
 								Type.String({ description: "Optional upstream gateway model id of the selected video model." }),
 							),
+							episode: Type.Optional(
+								Type.Integer({
+									minimum: 1,
+									maximum: 99,
+									description:
+										"Episode number (1..99) this 分镜表 belongs to; REQUIRED whenever the canvas has the matching EPnn 剧本 node.",
+								}),
+							),
 						},
 						{
 							description:
-								"TEXT NODES ONLY: storyboard machine-check input metadata (model_key / gateway_model_id). Pass it in the same call that creates the S5 分镜表 text node; script/table/assetNodeIds are NOT writable here.",
+								"TEXT NODES ONLY: storyboard machine-check input metadata (model_key / gateway_model_id / episode). Pass it in the same call that creates the S5 分镜表 text node; script/table/assetNodeIds are NOT writable here.",
 						},
 					),
 				),
@@ -259,7 +269,7 @@ export function createCanvasWriteTools(
 					node_id?: string
 					content?: string
 					format?: string
-					storyboard?: { model_key?: string; gateway_model_id?: string }
+					storyboard?: { model_key?: string; gateway_model_id?: string; episode?: number }
 				},
 				_u,
 				tc: LnkpiToolContext,
@@ -278,25 +288,37 @@ export function createCanvasWriteTools(
 				setIfPresent(body, "nodeId", p.node_id);
 				setIfPresent(body, "content", p.content);
 				setIfPresent(body, "format", p.format);
-				// 2027-01-01：storyboard 元数据（仅 model_key / gateway_model_id；其余键报错回喂，不静默丢弃）。
+				// 2027-01-01：storyboard 元数据（仅 model_key / gateway_model_id / episode；其余键报错回喂，不静默丢弃）。
 				if (p.storyboard !== undefined) {
 					if (!p.storyboard || typeof p.storyboard !== "object" || Array.isArray(p.storyboard)) {
 						throw new Error(
-							"upsert_media_node: storyboard must be an object { model_key?, gateway_model_id? }",
+							"upsert_media_node: storyboard must be an object { model_key?, gateway_model_id?, episode? }",
 						);
 					}
 					const unknownKeys = Object.keys(p.storyboard).filter(
-						(k) => k !== "model_key" && k !== "gateway_model_id",
+						(k) => k !== "model_key" && k !== "gateway_model_id" && k !== "episode",
 					);
 					if (unknownKeys.length) {
 						throw new Error(
 							`upsert_media_node: unsupported storyboard field(s): ${unknownKeys.join(", ")} ` +
-								"(only model_key / gateway_model_id; script/table/assetNodeIds are form/asset-manager territory)",
+								"(only model_key / gateway_model_id / episode; script/table/assetNodeIds are form/asset-manager territory)",
+						);
+					}
+					if (
+						p.storyboard.episode !== undefined &&
+						(typeof p.storyboard.episode !== "number" ||
+							!Number.isInteger(p.storyboard.episode) ||
+							p.storyboard.episode < 1 ||
+							p.storyboard.episode > 99)
+					) {
+						throw new Error(
+							"upsert_media_node: storyboard.episode must be an integer between 1 and 99 (分镜所属集号)",
 						);
 					}
 					const sb: Record<string, unknown> = {};
 					setIfPresent(sb, "modelKey", p.storyboard.model_key);
 					setIfPresent(sb, "gatewayModelId", p.storyboard.gateway_model_id);
+					setIfPresent(sb, "episode", p.storyboard.episode);
 					if (Object.keys(sb).length) body.storyboard = sb;
 				}
 				const done = await client.post("/agent/internal/upsert-media-node", body);

@@ -10,6 +10,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { validateStoryboardTable } from '../packages/shared/src/storyboardBeatContract'
+import { validateStoryboardFidelity } from '../packages/shared/src/storyboardFidelityContract'
 
 const root = process.cwd()
 const storyboardPath = `${root}/skills/drama-storyboard/SKILL.md`
@@ -39,11 +40,13 @@ if (!example) {
   if (verdict.groups.length !== 1 || verdict.groups[0].videoNodeId !== 'V01') {
     missing.push(`规范示例表应有 V01 分组，实际 ${verdict.groups.map((g) => g.videoNodeId).join(',')}`)
   }
+  const fidelity = validateStoryboardFidelity(example, { maxDuration: 12 })
+  if (!fidelity.ok) missing.push(`规范示例表未通过内容硬门（validateStoryboardFidelity）：${fidelity.errors.join('；')}`)
   if (verdict.groups[0]?.beats.length !== 4) {
     missing.push(`规范示例表 V01 应有 4 个 beat，实际 ${verdict.groups[0]?.beats.length ?? 0}`)
   }
   // 变异自检：把末行 [0-4s] 改短为 [0-3s]，真校验器必须转红
-  const mutated = example.replace('[0-4s] 报站声起，手机滑落触发', '[0-3s] 报站声起，手机滑落触发')
+  const mutated = example.replace('[0-4s] 触发：报站声起，手机滑落', '[0-3s] 触发：报站声起，手机滑落')
   if (mutated === example) {
     missing.push('变异自检失败：示例表找不到末行 [0-4s] 标记')
   } else if (validateStoryboardTable(mutated, { maxDuration: 12 }).ok) {
@@ -56,7 +59,7 @@ const checks: Array<[string, string, string[]]> = [
     'skills/drama-storyboard/SKILL.md',
     storyboard,
     [
-      'version: "0.9.0"',
+      'version: "0.11.0"',
       '时间轴 + 叙事目的',
       '节点分组前缀',
       'Σ(beat 区间) == 时长列数值',
@@ -67,6 +70,10 @@ const checks: Array<[string, string, string[]]> = [
       '勿直呼其名',
       'StoryboardScript',
       'validateStoryboardScript',
+      'validateStoryboardFidelity',
+      '台词忠实度',
+      '写入硬门',
+      '每行 Beat 各自从 0 秒起',
       '＋ 补镜头',
     ],
   ],

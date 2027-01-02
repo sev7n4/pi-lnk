@@ -417,7 +417,7 @@ describe('CreationChainService (S1-S4)', () => {
 		const table = [
 			'| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |',
 			'|---|---|---|---|---|---|---|---|---|---|---|',
-			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
+			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 雨夜冷光·锚点 |',
 		].join('\n')
 		s.canvas.nodes.push({ id: 'asset-s01', type: 'image', position: { x: 0, y: 0 }, data: { shotId: 'S01' } })
 		svc.setStageDirective('chain-1', 'S5', {
@@ -744,7 +744,7 @@ describe('Critical 1 端到端服务集成：S4/S7 确认恢复，无 awaiting_u
 		const table = [
 			'| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |',
 			'|---|---|---|---|---|---|---|---|---|---|---|',
-			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
+			'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 雨夜冷光·锚点 |',
 		].join('\n')
 		const timelineExport = {
 			fileName: 'drama-s6', resolution: '720p' as const, format: 'mp4' as const,

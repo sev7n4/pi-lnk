@@ -89,6 +89,11 @@ describe("ask_user 阻塞分支（B-1/B-5）", () => {
 		// 两题都在 skipped 里（不是只标没答的那几题）
 		assert.match(text, /"id":"style","skipped":true/);
 		assert.match(text, /"id":"count","skipped":true/);
+		// D7：每题附确定性推荐默认（首选项 label，不带 value ⇒ 不冒充用户答案/偏好）
+		assert.match(text, /"recommended":\{"label":"水墨"\}/);
+		assert.match(text, /"recommended":\{"label":"1"\}/);
+		assert.match(text, /不得声称用户已选/);
+		assert.match(text, /逐字复述所采用选项的完整名称/);
 	});
 
 	it("waiting 事件带题面（meta.questionTitle）——前端状态行能显示「等待你作答：…」", async () => {

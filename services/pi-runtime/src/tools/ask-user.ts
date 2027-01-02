@@ -141,13 +141,20 @@ export function createAskUserTools(
 			if (resolution.status === "timeout") {
 				// 超时即**全部未答**：没有 partial 通道，逐题标 skipped 让模型明确「这轮什么都没拿到」，
 				// 而不是拿着半个答案去推进（旧实现承诺带回 answered-so-far，但那条通道从未接通）
-				const skipped = p.questions.map((q) => ({ id: q.id, skipped: true }));
+				// D7（2027-01-02）：附带确定性推荐默认（首选项 = 工具描述约定「推荐放首位」），
+				// 消除模型自选与叙述矛盾（S1 称默认 A 实际落 C）；授权类仍不得把超时当同意。
+				const skipped = p.questions.map((q) => ({
+					id: q.id,
+					skipped: true as const,
+					recommended: { label: q.options[0]?.label ?? "" },
+				}));
 				return {
 					content: [{
 						type: "text",
 						text: JSON.stringify({
 							ok: true, answered: true, answers: {}, skipped,
-							message: "用户未作答（超时），所有题目都按跳过处理；请基于现有信息自主决策继续，不要假设任何一题的答案。用户之后补充回答时会作为新消息到达。若本题涉及执行授权（如方案/生成确认），超时≠同意，不得据此执行授权动作。",
+							message:
+								"用户未作答（超时），所有题目都按跳过处理；请基于现有信息继续，不要假设任何一题已有用户答案（不得声称用户已选）。若要沿默认方向推进，只能采用每题 skipped[].recommended.label 给出的推荐默认项（首选项），并在回复中逐字复述所采用选项的完整名称，不得把 A 说成 B；用户之后补充回答时会作为新消息到达。若本题涉及执行授权（如方案/生成确认），超时≠同意，不得据此执行授权动作。不要再次调用 ask_user 重问同一批题。",
 						}),
 					}],
 					details: { ok: true, answered: true, skippedCount: skipped.length },

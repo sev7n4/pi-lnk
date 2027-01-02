@@ -3924,6 +3924,163 @@ describe('AgentCanvasToolsService', () => {
       expect('storyboard' in node.data).toBe(false)
     })
   })
+
+  describe('分镜表内容硬门（2027-01-02，缺陷 D1/D2/D4/D5）', () => {
+    const GATE_HEADER =
+      '| Shot ID | Beat | 景别 | 角度 | 主体 | 运动 | 时长 | Action | Blocking | Audio | 连续性锚点 |'
+    const GATE_SEP = '|---|---|---|---|---|---|---|---|---|---|---|'
+    const SCRIPT_TITLE = 'EP01 剧本 · 杯盏之间'
+    const SCRIPT_BODY = ['EP01 剧本', '林晚：我们离婚吧。', '周深：你确定？'].join('\n')
+    const compliantRows = (overrides: { audio2?: string; beat2?: string; move2?: string } = {}) => [
+      GATE_HEADER,
+      GATE_SEP,
+      '| V01·S01 | [0-3s] 施压：提出离婚 | MS | 平视 | 林晚 | static | 3s | 林晚把协议推过去 | 沙发两侧 | 林晚：我们离婚吧。 | 雨夜冷光·协议在桌 |',
+      `| V01·S02 | ${overrides.beat2 ?? '[0-3s] 施压：追问确认'} | CU | OTS | 周深 | ${overrides.move2 ?? 'dolly·揭示'} | 3s | 周深追问 | 越过林晚肩 | ${overrides.audio2 ?? '周深：你确定？'} | 雨夜冷光·周深侧脸 |`,
+    ].join('\n')
+    const seedScript = async () => {
+      await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: SCRIPT_TITLE,
+        title: SCRIPT_TITLE,
+        content: SCRIPT_BODY,
+      })
+    }
+
+    it('合规镜头表 + storyboard.modelKey/episode ⇒ 落库成功', async () => {
+      await seedScript()
+      const res = await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '分镜表 · EP01',
+        title: 'EP01 分镜表 · 杯盏之间',
+        content: compliantRows(),
+        storyboard: { modelKey: 'agnes-video-v2.0', episode: 1 },
+      })
+      const node = canvas.nodes.find((n) => n.id === res.nodeId)!
+      expect(node.data.storyboard).toMatchObject({ modelKey: 'agnes-video-v2.0', episode: 1 })
+      expect(node.data.content).toContain('林晚：我们离婚吧。')
+    })
+
+    it('D1 台词被「…」截断 ⇒ 400 回喂且零落库', async () => {
+      await seedScript()
+      const before = sessionUpdate.mock.calls.length
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表 · EP01',
+          title: 'EP01 分镜表 · 杯盏之间',
+          content: compliantRows({ audio2: '周深：你…' }),
+          storyboard: { modelKey: 'agnes-video-v2.0', episode: 1 },
+        }),
+      ).rejects.toThrow(/台词未逐字进入 Audio 列/)
+      expect(sessionUpdate.mock.calls.length).toBe(before)
+    })
+
+    it('D4 Beat 写成全剧全局时间（不从 0 秒起）⇒ 400 回喂且零落库', async () => {
+      await seedScript()
+      const before = sessionUpdate.mock.calls.length
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表 · EP01',
+          title: 'EP01 分镜表 · 杯盏之间',
+          content: compliantRows({ beat2: '[3-6s] 施压：追问确认' }),
+          storyboard: { modelKey: 'agnes-video-v2.0', episode: 1 },
+        }),
+      ).rejects.toThrow(/第一个时间分段必须从 0 秒开始|镜头表时间轴/)
+      expect(sessionUpdate.mock.calls.length).toBe(before)
+    })
+
+    it('D5 非 static 运动缺动机 ⇒ 400 回喂且零落库', async () => {
+      await seedScript()
+      const before = sessionUpdate.mock.calls.length
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表 · EP01',
+          title: 'EP01 分镜表 · 杯盏之间',
+          content: compliantRows({ move2: 'dolly' }),
+          storyboard: { modelKey: 'agnes-video-v2.0', episode: 1 },
+        }),
+      ).rejects.toThrow(/缺少动机词/)
+      expect(sessionUpdate.mock.calls.length).toBe(before)
+    })
+
+    it('D2 画布有 EP01 剧本但未传 storyboard.episode ⇒ 400 要求补集号', async () => {
+      await seedScript()
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表 · EP01',
+          title: 'EP01 分镜表 · 杯盏之间',
+          content: compliantRows(),
+          storyboard: { modelKey: 'agnes-video-v2.0' },
+        }),
+      ).rejects.toThrow(/缺少 storyboard\.episode/)
+    })
+
+    it('写表未带 storyboard.modelKey ⇒ 400 要求同次调用带元数据', async () => {
+      await seedScript()
+      await expect(() =>
+        svc.upsertMediaNode({
+          sessionId: 's1',
+          userId: 'u1',
+          targetType: 'text',
+          prompt: '分镜表 · EP01',
+          title: 'EP01 分镜表 · 杯盏之间',
+          content: compliantRows(),
+        }),
+      ).rejects.toThrow(/缺少 storyboard\.modelKey/)
+    })
+
+    it('三条写路径全部受门控：set_node_content 与 add_nodes_batch 写非法表同样被拒零落库', async () => {
+      await seedScript()
+      const created = await svc.upsertMediaNode({
+        sessionId: 's1',
+        userId: 'u1',
+        targetType: 'text',
+        prompt: '分镜表占位',
+        title: 'EP01 分镜表 · 杯盏之间',
+        content: '占位正文',
+      })
+      const before = sessionUpdate.mock.calls.length
+      await expect(() =>
+        svc.setNodeContent({
+          sessionId: 's1',
+          userId: 'u1',
+          nodeId: created.nodeId,
+          content: compliantRows({ audio2: '周深：你…' }),
+        }),
+      ).rejects.toThrow(/分镜表写入被拒/)
+      await expect(() =>
+        svc.addNodesBatch({
+          sessionId: 's1',
+          userId: 'u1',
+          items: [
+            {
+              key: 'storyboard',
+              title: 'EP01 分镜表 · 杯盏之间',
+              targetType: 'text',
+              prompt: '分镜表',
+              content: compliantRows({ audio2: '周深：你…' }),
+            },
+          ],
+        }),
+      ).rejects.toThrow(/分镜表写入被拒/)
+      expect(sessionUpdate.mock.calls.length).toBe(before)
+    })
+  })
 })
 
 describe('stripServerOwnedAssetFields（P1 单一写者白名单）', () => {

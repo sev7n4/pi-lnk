@@ -19,14 +19,14 @@ const SEP = '|---|---|---|---|---|---|---|---|---|---|---|'
 const TABLE = [
 	HEADER,
 	SEP,
-	'| V01·S01 | [0-3s] 车厢全景推近 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 锚点 |',
-	'| V01·S02 | [0-4s] 手机滑落 | MS | 平视 | 主体 | static | 4s | 变化 | 调度 | 静默 | 锚点 |',
-	'| S03 | [0-5s] 苏晚抬头 | MS | 平视 | 主体 | static | 5s | 变化 | 调度 | 静默 | 锚点 |',
+	'| V01·S01 | [0-3s] 车厢全景推近 | MS | 平视 | 主体 | static | 3s | 变化 | 调度 | 静默 | 雨夜冷光·锚点 |',
+	'| V01·S02 | [0-4s] 手机滑落 | MS | 平视 | 主体 | static | 4s | 变化 | 调度 | 静默 | 雨夜冷光·锚点 |',
+	'| S03 | [0-5s] 苏晚抬头 | MS | 平视 | 主体 | static | 5s | 变化 | 调度 | 静默 | 雨夜冷光·锚点 |',
 ].join('\n')
 const INVALID_TABLE = [
 	HEADER,
 	SEP,
-	'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 5s | 变化 | 调度 | 静默 | 锚点 |',
+	'| S01 | [0-3s] 甲 | MS | 平视 | 主体 | static | 5s | 变化 | 调度 | 静默 | 雨夜冷光·锚点 |',
 ].join('\n')
 
 const TIMELINE_EXPORT = {
@@ -469,6 +469,53 @@ describe('CreationChainService S5 机检 · 结构化分镜脚本（AC-5）', ()
 		withAssets(s)
 		const svc = new CreationChainService(makePrisma(s) as never)
 		injectS5(svc)
+		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
+	})
+})
+
+describe('CreationChainService S5 机检 · 剧本忠实度硬门（2027-01-02，缺陷 D1）', () => {
+	const EP_SCRIPT_TITLE = 'EP01 剧本 · 杯盏之间'
+	const EP_SCRIPT = ['EP01 剧本', '林晚：我们离婚吧。'].join('\n')
+	const row = (audio: string) =>
+		`| V01·S01 | [0-3s] 施压：提出离婚 | MS | 平视 | 林晚 | static | 3s | 把协议推过去 | 两人对峙 | ${audio} | 雨夜冷光·协议在桌 |`
+	const tableWith = (audio: string) => [HEADER, SEP, row(audio)].join('\n')
+
+	function stateWithScript() {
+		const s = makeState('S5')
+		withAssets(s)
+		s.canvas.nodes.push({
+			id: 'node-ep01-script',
+			type: 'text',
+			position: { x: 0, y: 0 },
+			data: { title: EP_SCRIPT_TITLE, content: EP_SCRIPT },
+		})
+		return s
+	}
+
+	it('镜头表漏掉剧本台词（Audio 写静默）⇒ repair「storyboard_fidelity_invalid」且零画布写入', async () => {
+		const s = stateWithScript()
+		const svc = new CreationChainService(makePrisma(s) as never)
+		injectS5(svc, {
+			table: tableWith('静默'),
+			content: tableWith('静默'),
+			assetNodeIds: ['asset-v01'],
+			nodeBindings: { V01: 'asset-v01' },
+		})
+		const decision = await svc.tick('chain-1')
+		expect(decision).toMatchObject({ kind: 'repair', stageId: 'S5', reason: 'storyboard_fidelity_invalid' })
+		expect(s.sessionUpdates).toBe(0)
+	})
+
+	it('镜头表把剧本台词逐字写进 Audio ⇒ 通过机检并 dispatch', async () => {
+		const s = stateWithScript()
+		const svc = new CreationChainService(makePrisma(s) as never)
+		const good = tableWith('林晚：我们离婚吧。')
+		injectS5(svc, {
+			table: good,
+			content: good,
+			assetNodeIds: ['asset-v01'],
+			nodeBindings: { V01: 'asset-v01' },
+		})
 		expect(await svc.tick('chain-1')).toMatchObject({ kind: 'dispatch', stageId: 'S5' })
 	})
 })

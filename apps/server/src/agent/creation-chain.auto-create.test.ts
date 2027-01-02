@@ -27,6 +27,10 @@ function fixture(opts: {
 		currentStage: 'S2',
 	}
 	const createdStages: Array<Record<string, unknown>> = []
+	let storyRow: Record<string, unknown> | null = opts.hasStory === false ? null : {
+		id: 'story-1', sessionId: 'session-1', userId: 'owner-1',
+		title: '某剧', synopsis: '', episodeCount: 3,
+	}
 	const gate = opts.gateStatus === undefined ? {
 		threadId: 'session-1',
 		status: 'answered',
@@ -48,18 +52,28 @@ function fixture(opts: {
 			}),
 		},
 		story: {
-			findFirst: vi.fn(async () => opts.hasStory === false ? null : {
-				id: 'story-1', sessionId: 'session-1', userId: 'owner-1',
-				title: '某剧', synopsis: '', episodeCount: 3,
+			findFirst: vi.fn(async () => storyRow),
+			create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+				storyRow = { id: 'story-auto', ...data }
+				return storyRow
 			}),
-			update: vi.fn(async () => ({ id: 'story-1' })),
+			update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+				if (storyRow) Object.assign(storyRow, data)
+				return { id: storyRow?.id ?? 'story-1' }
+			}),
+		},
+		session: {
+			findUnique: vi.fn(async () => ({ title: '某剧' })),
 		},
 		pendingInterruption: {
 			findFirst: vi.fn(async () => gate),
 			findMany: vi.fn(async () => []),
 		},
 	}
-	const prisma = { ...tx, $transaction: vi.fn(async (fn: (c: typeof tx) => Promise<unknown>) => fn(tx)) }
+	const prisma = {
+		...tx,
+		$transaction: vi.fn(async (fn: (c: typeof tx) => Promise<unknown>) => fn(tx)),
+	}
 	return { prisma, tx, created, createdStages }
 }
 
@@ -87,11 +101,15 @@ describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决
 		expect(tx.creationChain.create).not.toHaveBeenCalled()
 	})
 
-	it('A7-3（AC-9）：无 Story 归属（商业/纯生成画布）⇒ 静默不建链', async () => {
-		const { prisma, tx } = fixture({ hasStory: false })
+	it('A7-3（D6，2027-01-02）：无 Story 归属但已作答短剧参数卡 ⇒ 自动补建 Story 并建链（普通用户新建项目可达）', async () => {
+		const { prisma, tx, created } = fixture({ hasStory: false })
 		const svc = new CreationChainService(prisma as never)
-		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
-		expect(tx.creationChain.create).not.toHaveBeenCalled()
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.story.create).toHaveBeenCalledTimes(1)
+		expect(tx.story.create).toHaveBeenCalledWith({
+			data: expect.objectContaining({ userId: 'owner-1', sessionId: 'session-1', title: '某剧' }),
+		})
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
 	})
 
 	it('A7-4（零猜测）：非参数卡门（无 format 题 / format 答案空 / 门未 answered）⇒ 不建链', async () => {
@@ -138,15 +156,16 @@ describe('CreationChainService.autoCreateFromParameterAnswer（2026-12-29 裁决
 		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
 	})
 
-	it('A7-7（AC-9 护栏）：即使题面语义命中，无 Story 归属的商业画布仍不建链', async () => {
-		const { prisma, tx } = fixture({
+	it('A7-7（D6）：duration 参数卡命中且无 Story ⇒ 同款自动补建 Story 并建链', async () => {
+		const { prisma, tx, created } = fixture({
 			questions: [{ id: 'duration', question: '单集时长按哪种标准？', options: [{ label: '60–90 秒/集 短剧', value: '60-90s' }] }],
 			answers: { duration: ['60-90s'] },
 			hasStory: false,
 		})
 		const svc = new CreationChainService(prisma as never)
-		expect(await svc.autoCreateFromParameterAnswer('session-1', 'owner-1')).toBeNull()
-		expect(tx.creationChain.create).not.toHaveBeenCalled()
+		expect((await svc.autoCreateFromParameterAnswer('session-1', 'owner-1'))?.id).toBe(created.id)
+		expect(tx.story.create).toHaveBeenCalledTimes(1)
+		expect(tx.creationChain.create).toHaveBeenCalledTimes(1)
 	})
 })
 

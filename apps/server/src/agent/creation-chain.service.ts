@@ -18,12 +18,14 @@ import {
 	discoveryNodeTitle,
 	isVideoTimelineRenderEnabled,
 	resolveVideoModelCapabilities,
+	resolveEpisodeScriptForStoryboard,
 	stageArtifactNodeIds,
 	serializeStoryboardScriptToTable,
 	storyboardEpisodeOf,
 	storyboardToClips,
 	validateChainPlan,
 	validateDeliveryPlan,
+	validateStoryboardFidelity,
 	validateStoryboardScript,
 	validateStoryboardTable,
 	type CanvasAction,
@@ -181,6 +183,8 @@ export interface ChainStoryboardMeta {
 	table?: string
 	modelKey?: string
 	gatewayModelId?: string
+	/** 可选：分镜所属集号锚点（1..99；D2 契约，表单/agent 写入） */
+	episode?: number
 	assetNodeIds?: string[]
 	nodeBindings?: Record<string, string>
 	/** 可选：结构化分镜脚本（编辑面真源）。缺省 = 旧路径（纯 markdown 镜头表继续合法）。 */
@@ -406,11 +410,50 @@ export class CreationChainService {
 	}
 
 	/**
+	 * D6（2027-01-02）：普通用户从「新建项目」（`POST /agent/canvas/create`）进入时画布没有 Story；
+	 * 一旦作答了短剧参数卡（`format`/`duration` 结构化回答），短剧创作意图已明确 ⇒
+	 * 自动补建 Story 归属本 session，后续 `createForSession` 才能建七步链。
+	 * ⚠️ 不放开「显式建链」门：`createForSession` / `GET /creation-chains/:sessionId?create=true`
+	 *   仍要求既有 Story（商业画布 400 session_not_story_project 语义不变）。
+	 */
+	private async ensureStoryForDramaParameterAnswer(sessionId: string, userId: string) {
+		const existing = await this.prisma.story?.findFirst?.({ where: { sessionId, userId } })
+		if (existing) return existing
+		let title = ''
+		try {
+			const session = await this.prisma.session?.findUnique?.({
+				where: { id: sessionId },
+				select: { title: true },
+			})
+			const raw = (session as { title?: unknown } | null)?.title
+			title = typeof raw === 'string' ? raw.trim() : ''
+		} catch {
+			title = ''
+		}
+		try {
+			const created = await this.prisma.story?.create?.({
+				data: {
+					userId,
+					title: title || '未命名项目',
+					synopsis: '',
+					sessionId,
+					episodeCount: 1,
+				},
+			})
+			return created ?? null
+		} catch {
+			// 并发双建/唯一约束失败：重查一次，查不到按无 Story 处理（不抛 500）
+			return (await this.prisma.story?.findFirst?.({ where: { sessionId, userId } })) ?? null
+		}
+	}
+
+	/**
 	 * ⭐ 2026-12-29 裁决：**自动建链唯一触发点 = skill 参数卡的 `format` 结构化回答**。
 	 * 判据是 `PendingInterruption.questionsJson` 存在「单集格式/时长」结构化题
 	 * （生产实测 `id='format'` 旧卡 / `id='duration'` 当前卡，或题面+选项语义命中），
 	 * 且 `answerJson[该题 id]` 为非空数组 ⇒ 零用户提示词关键词猜测、零模型判断「这是不是剧情」。
-	 * 非短剧画布/未回答参数卡 ⇒ 静默返回 null（AC-9「不静默建链」保持）。
+	 * D6（2027-01-02）：无 Story 归属的普通新建项目在作答参数卡时自动补建 Story（见
+	 * `ensureStoryForDramaParameterAnswer`）⇒ 普通用户从「新建项目」也能进入七步链。
 	 * `format` 沿用 `parseChainFormat` 缺省 `drama_short`（不自造「短剧/漫剧/短片」臆测映射）。
 	 * 新建链由 `CreationChainRunner.recover()`（≤60s）自动纳入活跃集合，零循环依赖。
 	 */
@@ -439,7 +482,7 @@ export class CreationChainService {
 			? (answers as Record<string, unknown>)[formatQuestion.id]
 			: undefined
 		if (!Array.isArray(formatAnswer) || formatAnswer.length === 0) return existing
-		const story = await this.prisma.story?.findFirst?.({ where: { sessionId, userId } })
+		const story = await this.ensureStoryForDramaParameterAnswer(sessionId, userId)
 		if (!story) return existing
 		// ⭐ D9（2027-01-01）：先把参数卡「集数」写回 `Story.episodeCount` 再建链
 		//   （S1 的 artifactHash 含 episodeCount ⇒ 必须**先更新后建链**，否则摘要用的还是缺省 1）。
@@ -1516,6 +1559,36 @@ export class CreationChainService {
 		}
 		if (!validateStoryboardTable(table, { maxDuration: capabilities.maxDuration }).ok) return 'storyboard_table_invalid'
 		if (sb.table && sb.table.trim() !== table.trim()) return 'storyboard_table_drift'
+		// 2027-01-02（缺陷 D1/D4/D5）：与 agent 写入硬门共用同一确定性内容契约。
+		// 分镜表必须把对应集剧本的台词逐字还原进 Audio 列 + 逐行工艺项过关；
+		// 集剧本从画布数据解析（storyboard.episode / script.episode 为锚点，不按标题猜）。
+		const scriptNodes = canvas.nodes.map((n) => {
+			const d = (n.data ?? {}) as Record<string, unknown>
+			return {
+				id: n.id,
+				type: String(n.type ?? ''),
+				title: typeof d.title === 'string' ? d.title : '',
+				content: typeof d.content === 'string' ? d.content : '',
+			}
+		})
+		const hintEpisode =
+			typeof sb.episode === 'number' && Number.isInteger(sb.episode)
+				? sb.episode
+				: typeof sb.script?.episode === 'number' && Number.isInteger(sb.script.episode)
+					? sb.script.episode
+					: null
+		const resolution = resolveEpisodeScriptForStoryboard(scriptNodes, { episode: hintEpisode })
+		if (resolution.kind === 'missing_episode' || resolution.kind === 'ambiguous') {
+			return 'storyboard_fidelity_invalid'
+		}
+		const fidelity = validateStoryboardFidelity(table, {
+			maxDuration: capabilities.maxDuration,
+			scriptText: resolution.kind === 'found' ? resolution.content : undefined,
+			// 结构化分镜脚本（编辑面真源）序列化表：景别/角度/主体为占位 `—`，逐行工艺项由
+			// validateStoryboardScript 在脚本层校验；此处仍校验 11 列 / 时间轴 / 台词覆盖。
+			skipTechnique: Boolean(sb.script),
+		})
+		if (!fidelity.ok) return 'storyboard_fidelity_invalid'
 		const assetIds = new Set(sb.assetNodeIds ?? [])
 		if (!assetIds.size) return 'storyboard_asset_anchor_missing'
 		for (const id of assetIds) {
