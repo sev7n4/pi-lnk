@@ -387,6 +387,8 @@ model Session {
   userId               String
   user                 User           @relation(fields: [userId], references: [id])
   canvasData           String?
+  /** 用户自定义项目封面指向的画布节点 id（指针，删除后自动降级到自动封面） */
+  pinnedCoverNodeId    String?
   compositionPreview   String?
   compositionPending   String?
   stagedActions        String?

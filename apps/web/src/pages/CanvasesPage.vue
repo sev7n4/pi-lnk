@@ -10,6 +10,7 @@ import { projectCoverFallback } from '@/utils/projectCoverFallback'
 import AppEmptyState from '@/components/common/AppEmptyState.vue'
 import ProjectList from '@/components/canvases/ProjectList.vue'
 import ProjectGrid from '@/components/canvases/ProjectGrid.vue'
+import ProjectCoverPicker from '@/components/canvases/ProjectCoverPicker.vue'
 import MobileCanvasCreateFab from '@/components/mobile/MobileCanvasCreateFab.vue'
 
 /**
@@ -267,6 +268,15 @@ const rows = computed(() =>
     >
       更多（还有 {{ hiddenCount }} 个）
     </button>
+
+    <!-- 自定义封面选择器：项目卡菜单「更换封面」发起，两视图共享 -->
+    <ProjectCoverPicker
+      v-if="mgr.coverPickerId.value"
+      :session-id="mgr.coverPickerId.value"
+      :pinned-cover-node-id="mgr.projects.value.find((p) => p.id === mgr.coverPickerId.value)?.pinnedCoverNodeId"
+      @close="mgr.closeCoverPicker()"
+      @pick="mgr.applyCover($event)"
+    />
 
     <!-- 移动端新建项目：右下圆形 FAB，与画布页 ＋ 同款视觉（顶栏 ＋ 已删除） -->
     <MobileCanvasCreateFab

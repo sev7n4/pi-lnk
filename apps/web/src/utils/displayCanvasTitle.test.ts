@@ -43,4 +43,9 @@ describe('displayCanvasTitle', () => {
     expect(displayCanvasTitle('山海经·墨影')).toBe('山海经·墨影')
     expect(displayCanvasTitle('  暮色航线  ')).toBe('暮色航线')
   })
+
+  it('T-7: 系统时间锚点与内容派生名均原样展示（不再收口为「未命名项目」）', () => {
+    expect(displayCanvasTitle('1月1日 21:05 新建')).toBe('1月1日 21:05 新建')
+    expect(displayCanvasTitle('第一环的真相')).toBe('第一环的真相')
+  })
 })

@@ -34,9 +34,12 @@ import { useAuthStore } from '@/stores/auth'
 export interface ProjectCard {
   id: string
   title: string
+  createdAt: string
   updatedAt: string
   coverUrl: string | null
   coverNodeId: string | null
+  /** 用户自定义封面指向的节点 id；null = 自动封面 */
+  pinnedCoverNodeId: string | null
 }
 
 /**
@@ -151,9 +154,8 @@ export function useProjectWorkspace() {
   /**
    * 新建项目（**唯一 create 通道**）。
    *
-   * ⛔ 不传 title：标题由后端默认值决定（IA v4 = 「未命名项目」）。
-   *    前端传死「未命名画布」是 IA v4 之前的旧行为，且会让后端 list 的
-   *    「未命名 → 项目 N」编号兜底对新建项失效（`canvas.service.ts:37-43`）。
+   * ⛔ 不传 title：标题由后端按 `createdAt` 落库稳定时间锚点（`M月D日 HH:mm 新建`），
+   *    乐观插入直接用服务端返回的 created ⇒ 首屏与 list 天然一致，无「项目 N」混排。
    *
    * @param opts.timeoutMs 客户端超时（毫秒）。**调用方应显式带上**：axios 默认
    *    120s，弱网下会让用户「上百秒零反馈」（10-24 修复要求明确报错 + 20s 超时）。
@@ -180,6 +182,12 @@ export function useProjectWorkspace() {
     await canvasApi.update(id, { title })
     const hit = projects.value.find((p) => p.id === id)
     if (hit) hit.title = title
+  }
+
+  /** 自定义项目封面：写入后重新拉列表（绕开 30s 新鲜期），确保封面与派生口径对齐。 */
+  async function setCover(id: string, coverNodeId: string | null): Promise<void> {
+    await canvasApi.setCover(id, coverNodeId)
+    await list()
   }
 
   /** 删除走 `sessionsApi.remove` —— canvas 侧无删除端点（见文件头通道边界）。 */
@@ -239,6 +247,7 @@ export function useProjectWorkspace() {
     loadIfStale,
     create,
     rename,
+    setCover,
     remove,
     rememberProject,
     resolveLastProjectId,

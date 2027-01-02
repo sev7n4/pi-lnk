@@ -1,9 +1,11 @@
+import { isImageCoverUrl } from '@lnkpi/shared'
 import { resolveMobileNodeState } from '@/composables/mobileNodeState'
 
 export type MobileNodeActionKey =
   | 'edit'
   | 'rename'
   | 'reference'
+  | 'pin-cover'
   | 'duplicate'
   | 'duplicate-upstream'
   | 'save-asset'
@@ -21,6 +23,7 @@ export type MobileNodeActionKey =
  */
 export const MOBILE_NODE_SECONDARY_ACTION_KEYS: readonly MobileNodeActionKey[] = [
   'rename',
+  'pin-cover',
   'duplicate-upstream',
   'save-asset',
   'save-local',
@@ -72,13 +75,18 @@ export function resolveMobileNodeActions(
     if (!isSystemDigest) keys.push('duplicate', 'duplicate-upstream')
     keys.push('save-asset', 'save-local')
   }
+  // 自定义项目封面：仅已完成的图片节点可见（与服务端 PATCH cover 校验同口径）
+  const coverUrl = [node.data?.url, node.data?.coverUrl].find(
+    (u): u is string => typeof u === 'string' && isImageCoverUrl(u),
+  )
+  if (state === 'confirmed' && coverUrl && !isSystemDigest) keys.push('pin-cover')
   keys.push('multi-select')
   // 生成中不删（中断一个已消耗积分的任务）—— 规格 §6.4 / 拍板项 B1
   if (state !== 'generating') keys.push('delete')
   // 规格 v1.5 §4.12.2（拍板项 O）：查看器是单节点全屏，无批量 / 画布态语义
-  // ⇒ 剔除「多选」与「重命名」。同一套操作定义按上下文过滤，不新建第二套（G-19）。
+  // ⇒ 剔除「多选」「重命名」「设为项目封面」。同一套操作定义按上下文过滤（G-19）。
   if (context === 'viewer') {
-    return keys.filter((k) => k !== 'multi-select' && k !== 'rename')
+    return keys.filter((k) => k !== 'multi-select' && k !== 'rename' && k !== 'pin-cover')
   }
   return keys
 }
@@ -129,6 +137,7 @@ export const MOBILE_NODE_ACTION_LABELS: Record<Exclude<MobileNodeActionKey, 'mul
   edit: '编辑提示词',
   rename: '重命名',
   reference: '引用到对话',
+  'pin-cover': '设为项目封面',
   duplicate: '创建副本',
   'duplicate-upstream': '创建副本（含上游）',
   'save-asset': '存入资产库',

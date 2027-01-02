@@ -12,6 +12,7 @@ withDefaults(defineProps<{
 
 defineEmits<{
   rename: []
+  'set-cover': []
   duplicate: []
   remove: []
 }>()
@@ -28,6 +29,14 @@ defineEmits<{
       @click="$emit('rename')"
     >
       重命名
+    </button>
+    <button
+      type="button"
+      class="block w-full px-3 py-1.5 text-left text-xs text-fg transition hover:bg-hover"
+      data-testid="canvases-set-cover"
+      @click="$emit('set-cover')"
+    >
+      更换封面
     </button>
     <button
       type="button"

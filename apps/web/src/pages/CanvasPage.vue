@@ -5655,6 +5655,19 @@ function removeSingleNode(nodeId: string) {
   persistUserEdit()
 }
 
+/** 设为项目封面（PC 右键与移动端二级「更多」共用；只写 Session.pinnedCoverNodeId 指针） */
+async function pinProjectCover(nodeId: string): Promise<void> {
+  const sid = sessionId.value
+  if (!sid) return
+  try {
+    await canvasApi.setCover(sid, nodeId)
+    ElMessage.success('已设为项目封面')
+    await refreshProjectList()
+  } catch {
+    ElMessage.error('设为项目封面失败，请稍后重试')
+  }
+}
+
 function handleContextAction(action: string) {
   const menu = contextMenu.value
   contextMenu.value = null
@@ -5696,6 +5709,11 @@ function handleContextAction(action: string) {
 
   if (action === 'save-asset' && menu.nodeId) {
     saveNodeAsset(menu.nodeId)
+    return
+  }
+
+  if (action === 'pin-cover' && menu.nodeId) {
+    void pinProjectCover(menu.nodeId)
     return
   }
 
@@ -5786,6 +5804,10 @@ function handleMobileNodeAction(action: string, nodeId: string) {
     case 'save-asset':
       // D6：存入资产库 —— 复用 PC 既有能力（CanvasContextMenu 的 'save-asset' 同一条）
       saveNodeAsset(nodeId)
+      break
+    case 'pin-cover':
+      // 自定义项目封面 —— 与 PC 右键 'pin-cover' 同一条
+      void pinProjectCover(nodeId)
       break
     case 'save-local':
       // D6：保存到本地 —— 复用 PC 既有能力（CanvasContextMenu 的 'download-image' 同一条）
@@ -6723,7 +6745,7 @@ provide(CANVAS_REF_PICK_REJECT_KEY, pickRejectNodeId)
  * 返回创作首页（/canvases）再点另一个；原面板状态机（open/close/create/open/
  * rename/remove/retry）随之删除，管理能力由创作首页行卡承载。
  */
-const { rememberProject } = useProjectWorkspace()
+const { rememberProject, list: refreshProjectList } = useProjectWorkspace()
 
 function backToCreationHome() {
   void router.push('/canvases')

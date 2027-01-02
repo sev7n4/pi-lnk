@@ -3,9 +3,9 @@ import { projectCoverFallback } from './projectCoverFallback'
 
 describe('projectCoverFallback', () => {
   it('coverUrl 非空 → image', () =>
-    expect(projectCoverFallback({ coverUrl: 'u' })).toEqual({
+    expect(projectCoverFallback({ coverUrl: '/uploads/u.png' })).toEqual({
       type: 'image',
-      value: 'u',
+      value: '/uploads/u.png',
     }))
 
   it('coverUrl 空串 → 兜底（画布墨点纸纹，非头像位语言——见 home-profile-p3 守卫）', () =>
@@ -41,4 +41,13 @@ describe('projectCoverFallback', () => {
       type: 'image',
       value: 'https://x/mp4-cover/image.png',
     }))
+
+  it('C-4: blob: URL 与 data:video/* 走兜底，与服务端 isImageCoverUrl 同口径', () => {
+    expect(projectCoverFallback({ coverUrl: 'blob:https://lnkpi-web.vercel.app/abc' })).toEqual({ type: 'fallback' })
+    expect(projectCoverFallback({ coverUrl: 'data:video/mp4;base64,AAAA' })).toEqual({ type: 'fallback' })
+    expect(projectCoverFallback({ coverUrl: 'https://picsum.photos/seed/lnkpi/800/800' })).toEqual({
+      type: 'image',
+      value: 'https://picsum.photos/seed/lnkpi/800/800',
+    })
+  })
 })

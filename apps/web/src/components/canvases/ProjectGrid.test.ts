@@ -64,6 +64,33 @@ describe('ProjectGrid（PC 卡墙 · §13.3/C1）', () => {
   })
 })
 
+describe('自定义封面入口与图片回退（C-4/C-6）', () => {
+  it('两视图共享菜单「更换封面」与 @set-cover 分发（行为同构）', () => {
+    for (const src of [grid, list]) {
+      expect(src).toContain('@set-cover="mgr.startSetCover(p)"')
+      expect(src).toContain('@error="brokenCoverIds.add(p.id)"')
+      expect(src).toContain('<CanvasCoverFallback')
+    }
+    const menu = read('ProjectCardMenu.vue')
+    expect(menu).toContain('更换封面')
+    expect(menu).toContain("'set-cover': []")
+    expect(grid).toContain(':title="displayCanvasTitle(p.title)"')
+    expect(list).toContain(':compact="true"')
+  })
+
+  it('选择器只消费可渲染图片节点与恢复自动；PC 右键与移动端二级入口同构', () => {
+    const picker = read('ProjectCoverPicker.vue')
+    expect(picker).toContain('isImageCoverUrl')
+    expect(picker).toContain("data.status !== 'completed'")
+    expect(picker).toContain('恢复自动')
+    expect(read('../../components/canvas/CanvasContextMenu.vue')).toContain("run('pin-cover')")
+    const page = read('../../pages/CanvasPage.vue')
+    expect(page).toContain("if (action === 'pin-cover' && menu.nodeId)")
+    expect(page).toContain("case 'pin-cover':")
+    expect(page).toContain('await canvasApi.setCover(sid, nodeId)')
+  })
+})
+
 describe('CanvasesPage 视图切换（§13.3/C3）', () => {
   it('断点切换：isMobileLayout → ProjectList，否则 ProjectGrid；两视图接同一组事件', () => {
     expect(page).toContain('useAgentMobileLayout')
