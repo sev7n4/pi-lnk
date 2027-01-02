@@ -69,6 +69,9 @@ jobs:
       - name: Verify drama B docs contract (multi-beat + multi-role voice)
         run: pnpm verify-drama-b-docs
 
+      - name: Verify drama role cards contract (审校/分镜/配音 role card 登记)
+        run: pnpm verify-drama-role-cards
+
       - name: Verify drama render degrade contract (成片口径按渲染开关分档)
         run: pnpm verify-drama-render-degrade-contract
 

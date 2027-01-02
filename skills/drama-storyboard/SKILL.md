@@ -1,6 +1,6 @@
 ---
 name: drama-storyboard
-version: "0.9.0"
+version: "0.10.1"
 description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提示词与参考对象（角色/场景/道具/音频）。用户要「做一段短剧 / 短片 / 剧情片段 / 镜头」但还没给分镜表时**先看本 skill**——负责拆镜头、生成角色与场景基准卡、给每镜一条可执行提示词。也适用于：拆分镜、出分镜提示词、镜头表、beat 拆解、剧本转分镜、提取资产清单、道具图、配音或音效节点，或提到分镜、storyboard、shot list、镜头语言、景别、轴线。产出静帧分镜包（资产表 + 镜头表 + 提示词 + 参考绑定）；图生视频与 motion 提示词走 drama-motion-video skill。
 ---
 
@@ -155,6 +155,10 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 
 **评审结论**：PASS 交付 / REVISE 局部重画（指出哪一 gate 哪一镜）/ REJECT 重做。不虚构已修复。
 
+## 分镜师角色（0.9.1 登记）
+
+本 skill 的执行角色是**分镜师**：镜头语言执行者，把剧本叙事要点翻译成可生成的镜头表——台词一个字不改，只做镜头化呈现；每一镜都有信息职责。角色档案（人设 / 目标 / 工具面 / 上下文最小集 / 交付契约 / 触发阶段）见 `references/role-card-storyboard.md`；工序细节以本 skill 四阶段为准，档案不复述。
+
 ## 常见踩坑对照表
 
 | 踩坑 | 后果 | 对策 |
@@ -185,6 +189,7 @@ description: 短剧/漫剧分镜拆解：把剧本或一句创意拆成分镜提
 
 **版本号语义**：`0.MAJOR.MINOR` —— MAJOR 表示流程性变更，MINOR 表示文案微调。
 
+- **0.10.1** (2027-01-01)：**分镜师 role card 登记 + frontmatter 版本漂移修正（纯文档）**——新增「分镜师角色」小节，角色档案 `references/role-card-storyboard.md`（P2-c.1 同款登记：人设/目标/工具面/上下文最小集/交付契约/触发阶段，机器面锚点引用 `create_nodes_batch` / `validateStoryboardTable` / `verify-storyboard-beat-contract`）。顺带修正 frontmatter 漂移：0.10.0 条目（下条，#1237）登记时漏改 frontmatter（仍为 0.9.0），本次对齐到 0.10.0 再 MINOR bump 0.10.1；同步 `verify-storyboard-beat-contract` / `verify-drama-render-degrade-contract` 版本钉。依据 spec `2027-01-01-drama-role-card-registration-design.md`。零行为变更。
 - **0.10.0** (2027-01-01)：**按集分镜协议（S5 逐集化）**——新增「按集分镜协议」小节：按集产出/重写第 k 集分镜时落盘单集节点且 `storyboard` 元数据带 `episode: k`（1..99 整数；非法 400；`script.episode` 表单真源优先、顶层为 agent 锚点通道），旧整段节点不删除不覆盖。依据 spec `2027-01-01-p2b-storyboard-per-episode-design.md` D6/D8。纯文案 + 元数据白名单扩一键，零流程变更。
 - **0.9.0** (2027-01-01)：**分镜表节点带 `storyboard.model_key`（S5 机检输入元数据）**——`upsert_media_node` 落 `分镜表 · <剧名>` 文本节点时同次调用带 `storyboard: { model_key: <目标视频模型 ref> }`（ref 由 `tool_search` 搜「模型选项」读取，勿直呼勿自造），让 S5 发现（`data.storyboard` 数据驱动）与 S5 机检 modelKey 闸在表单首次保存之前就可用；`script`/`table`/`assetNodeIds`/`nodeBindings` 不由本 skill 写入（表单与资产派发维护）。依据 spec `2027-01-01-storyboard-script-reachability-design.md` §2 B。纯文案，零平台代码。
 - **0.8.0** (2026-12-31)：**结构化分镜脚本表单口径（流程性变更）**——①阶段三改为优先产出/回填结构化 `StoryboardScript`（七列表单：分镜号｜时长｜剧情描述｜光影氛围｜运镜｜台词/旁白｜音乐音效；术语：分镜 `unit` = 视频节点、分镜镜头 `beat` = 时间线段），11 列镜头表降为确定性派生产物且必须与结构化脚本逐字一致，校验口径统一委托 `@lnkpi/shared`；②新增分镜镜头字段契约：`action` / `lighting` / `camera` 逐段必填、台词/旁白三型动态必填（对白⇒对话对象、独白⇒内心开关、同段 ≥2 非旁白⇒站位、旁白 speaker 可省）、音效闭集 `sfx/bgm/ambience/silence`（silence 独占）与既有三类音频映射；③删除「Σ 分镜时长 = 单集时长」等值校验（单集时长只作规划目标，「＋ 补镜头」= 续号追加、不要求补齐总额、底栏只显示分镜数）；④段密度改为软建议（4–5s 2–3 段、8–10s 3–5 段、每段一条主指令；过密仅警告），并明确形态2 与镜头摄影推理本期不启用；⑤阶段一/四/交接改为直接消费结构化字段、不反向解析 markdown；同步静态门禁 `scripts/verify-storyboard-beat-contract.ts`。依据 spec `2026-12-31-drama-storyboard-structured-script-form-design.md`。

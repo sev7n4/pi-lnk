@@ -56,7 +56,7 @@ function checkContract(text: string): string[] {
   }
 
   // 版本与 description 硬分流原文
-  expect('version 必须为 "0.9.0"', /^version:\s*"0\.9\.0"\s*$/m)
+  expect('version 必须为 "0.10.0"', /^version:\s*"0\.10\.0"\s*$/m)
   const descLine = text.split(/\r?\n/).find((l) => l.startsWith('description: '))
   if (!descLine) {
     missing.push('找不到 description 行')
@@ -157,6 +157,7 @@ function checkReferences(): string[] {
     ['rubric-compliance.md', '红线'],
     ['rubric-produce.md', '可拍性'],
     ['role-card-writer.md', 'WRITER_TOOL_WHITELIST'],
+    ['role-card-continuity.md', '连续性审校'],
   ]
   for (const [file, title] of files) {
     const path = resolve(root, 'skills/drama-script-writing/references', file)
