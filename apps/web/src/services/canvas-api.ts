@@ -14,6 +14,16 @@ export const canvasApi = {
   /** 自定义项目封面（null = 恢复自动）；只写 Session.pinnedCoverNodeId 指针。 */
   setCover: (id: string, coverNodeId: string | null) =>
     api.patch('/agent/canvas/cover', { id, coverNodeId }),
+  /** 上传本地图片作为项目封面：落盘 + 治理写图片节点 + 置顶指针。 */
+  uploadCover: (id: string, file: File) => {
+    const form = new FormData()
+    form.append('id', id)
+    form.append('file', file)
+    return api.post<{ data: { coverUrl: string; coverNodeId: string; pinnedCoverNodeId: string } }>(
+      '/agent/canvas/cover/upload',
+      form,
+    )
+  },
   /**
    * P1-C C1b（规格 2026-11-02 §3.2）：ops 级画布写主通道。
    * 载荷 ops 由 canvasDiff 产出（服务端白名单再收敛一次）；空 diff 由调用方拦下（零请求）。

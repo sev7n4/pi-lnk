@@ -12,6 +12,7 @@
     "db:seed:pricing": "tsx prisma/seed-pricing.ts",
     "db:seed:pricing:v2-draft": "tsx prisma/seed-pricing-v2-draft.ts",
     "backfill:point-transactions": "tsx scripts/backfill-point-transactions.ts",
+    "backfill:project-cover-frames": "tsx src/agent/project-cover-backfill.worker.ts",
     "lint": "echo 'no lint configured'",
     "test": "vitest run"
   },

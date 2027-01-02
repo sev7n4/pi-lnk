@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Inject, Optional, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Inject, Optional, Param, Patch, Post, Put, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common'
 import { ModuleRef } from '@nestjs/core'
+import { FileInterceptor } from '@nestjs/platform-express'
 import { ArrayMaxSize, IsArray, IsOptional, IsString, ValidateIf, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
+import { memoryStorage } from 'multer'
 import { AuthGuard } from '../auth/auth.guard'
 import { createCancelFlag } from '../points/charge-session'
 import { AgentCanvasToolsService } from '../agent/agent-canvas-tools.service'
@@ -34,6 +36,11 @@ class SetCoverDto {
   @ValidateIf((_, value) => value !== null)
   @IsString()
   coverNodeId?: string | null
+}
+
+class UploadCoverDto {
+  @IsString()
+  id!: string
 }
 
 class ConnectEdgeDto {
@@ -109,6 +116,31 @@ export class CanvasController {
       req.user.sub,
       dto.coverNodeId ?? null,
     )
+    return { code: 0, message: 'ok', data }
+  }
+
+  /** 上传本地图片作为项目封面（spec 2027-01-02 §4.3）：落盘 + 治理写图片节点 + 置顶指针。 */
+  @Post('cover/upload')
+  @UseGuards(AuthGuard)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  async uploadCover(
+    @Req() req: { user: { sub: string } },
+    @Body() dto: UploadCoverDto,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) {
+      return { code: 1, message: '未收到封面图片', data: null }
+    }
+    const data = await this.canvasService.uploadCover(dto.id, req.user.sub, {
+      buffer: file.buffer,
+      originalname: file.originalname,
+      mimetype: file.mimetype,
+    })
     return { code: 0, message: 'ok', data }
   }
 
