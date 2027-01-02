@@ -117,6 +117,7 @@ import {
   shouldKeepReconciling,
   fetchRuntimeReconcile,
 } from '@/components/agent/streamRecovery'
+import { isStaleBusyTurn, STALE_BUSY_TAKEOVER_HINT } from './staleBusyTurn'
 // 注：shouldPollRuntimeHealth（streamRecovery.ts）已无 SideRail 调用方——P1#11 重连改造后
 // 旧 reconcile 唯一消费点被轮询终态判定替代（该状态读取又随 H1-c 退役，现为按上限兜底）。
 // 函数 + 测试保留以备未来手动重连或别处复用；本期只删 SideRail 死 import（I-3 fix）。
@@ -1636,24 +1637,60 @@ async function cancelActiveStream() {
   if (apiOk) await threadApi.refreshThreadCheckpoint()
 }
 
+/**
+ * ⭐ D11（2027-01-02，规格 2027-01-02-agent-stale-busy-reconcile-design §5）：
+ * 发送入口的 stale busy 对账接管。agentBusy 是前端单方面声明（isStreaming || activeRunScope），
+ * 回合 error / SSE 断流 / ack 模式终态事件缺失时它可能残留——此时挂队列 = 消息被静默吞掉。
+ * 这里用服务端权威双源裁决（GET /chat/reconcile）证伪：settled/missing ⇒ 清残留态并接管；
+ * probe 失败（null）或 outcome=active ⇒ 不接管（挂队列语义与修复前逐字节等价）。
+ * @returns true = 已接管（agentBusy 已解除，调用方落回正常发送）；false = 维持既有分支。
+ */
+async function resolveStaleBusyTurn(): Promise<boolean> {
+  if (!agentBusy.value) return false
+  if (!agentThreadId.value) return false
+  const rt = await fetchRuntimeReconcile(agentThreadId.value, lastMainSeq.value)
+  if (!isStaleBusyTurn(rt)) return false
+  // 服务端权威：回合已结束/不存在 ⇒ 清残留 busy（清场序列对齐 reconnectStream）。
+  streamAbortController?.abort()
+  agentStream.stop()
+  agentStream.reset()
+  agent.finishStreaming()
+  observer.releaseObserverTurn()
+  activeRunScope.value = null
+  streamBrokenUnexpectedly.value = false
+  // 断连期权威历史补齐：残缺气泡先落到终态，再让新消息发出（否则半截气泡永远悬着）。
+  await reconcileLatestAssistant()
+  emit('turnComplete')
+  ElMessage.info(STALE_BUSY_TAKEOVER_HINT)
+  return true
+}
+
 async function send() {
   if (isUploading.value) return
   // P3：待发门只认「当前会话仍绑定的 run」，不再裸读散落写入的 isStreaming。
   if (agentBusy.value) {
-    // 流式中若有草稿：底部按钮临时呈发送态，点按 = 与回车等价（挂待发气泡），不中断 turn；
-    // 草稿为空才保留停止语义（中止即发，抄 WorkBuddy）。
-    //
-    // ⭐ 2026-10-21 hotfix：**只有「无草稿」（'empty'）才允许中止 turn**。
-    // 此前这里写的是 `if (await queueDraftAsPending()) return`，把 boolean 的 false
-    // 一律当成「没有草稿可挂」；而 queueDraftAsPending 有**两个** false 出口
-    // （无草稿 / 槽位已满）⇒ 槽位排满时点按钮会顺带把用户正在跑的那一轮停掉 ——
-    // 恰好是「流式中可插话」这条链路要根治的行为。
-    // 现在改成三态：'full'（槽位已满）由 queueDraftAsPending 自己 warning + 保留草稿，
-    // **不**落到中止分支；只有 'empty' 才中止。
-    const outcome = await queue.queueDraftAsPending()
-    if (outcome !== 'empty') return
-    await cancelActiveStream()
-    return
+    // ⭐ D11（2027-01-02，规格 2027-01-02-agent-stale-busy-reconcile-design）：挂队列前先对账。
+    // 回合 error / SSE 断流后前端 busy 是残留态，此时挂队列 = 消息被静默吞掉
+    // （s3 实测：零网络请求、零提示）。服务端权威证伪 busy（settled/missing）⇒ 清残留态，
+    // 落到下方正常发送路径（草稿随消息直发）；probe 失败 / outcome=active ⇒ 既有挂队列语义原样。
+    if (await resolveStaleBusyTurn()) {
+      // 接管完成：agentBusy 已解除，继续走正常发送
+    } else {
+      // 流式中若有草稿：底部按钮临时呈发送态，点按 = 与回车等价（挂待发气泡），不中断 turn；
+      // 草稿为空才保留停止语义（中止即发，抄 WorkBuddy）。
+      //
+      // ⭐ 2026-10-21 hotfix：**只有「无草稿」（'empty'）才允许中止 turn**。
+      // 此前这里写的是 `if (await queueDraftAsPending()) return`，把 boolean 的 false
+      // 一律当成「没有草稿可挂」；而 queueDraftAsPending 有**两个** false 出口
+      // （无草稿 / 槽位已满）⇒ 槽位排满时点按钮会顺带把用户正在跑的那一轮停掉 ——
+      // 恰好是「流式中可插话」这条链路要根治的行为。
+      // 现在改成三态：'full'（槽位已满）由 queueDraftAsPending 自己 warning + 保留草稿，
+      // **不**落到中止分支；只有 'empty' 才中止。
+      const outcome = await queue.queueDraftAsPending()
+      if (outcome !== 'empty') return
+      await cancelActiveStream()
+      return
+    }
   }
   if (!composer.canSubmitComposer) return
   if (!auth.isLoggedIn) {
@@ -1707,8 +1744,14 @@ async function persistUserEntryId(entryId: string): Promise<void> {
  */
 async function onComposerSubmit() {
   if (agentBusy.value) {
-    await queue.queueDraftAsPending()
-    return
+    // ⭐ D11：与 send() 同口径——先对账接管残留 busy，接管后落回正常发送；
+    // 未接管（probe 失败 / 服务端真活跃）才挂待发气泡。
+    if (await resolveStaleBusyTurn()) {
+      // agentBusy 已解除：落到下方 send() 走正常发送路径
+    } else {
+      await queue.queueDraftAsPending()
+      return
+    }
   }
   await send()
 }
