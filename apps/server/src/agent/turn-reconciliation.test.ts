@@ -128,6 +128,29 @@ describe('reconcileLatestAssistant', () => {
     expect(r.outcome).toBe('settled')
   }, 10_000)
 
+  it('⭐ 2027-01-02 s3 实证：409 重放窗口过期合成的 snapshot 帧不算增量 ⇒ 走 completed ⇒ settled（防永久 in_progress 卡死）', async () => {
+    const service = makeService()
+    idempotencyRecordFindMany.mockResolvedValue([
+      { status: 'completed', createdAt: RECENT.createdAt },
+    ])
+    stubProbe(service, [{ type: 'snapshot', data: { lane: 'main', tipId: 'tip-x' } }])
+    const r = await service.reconcileLatestAssistant('T1', 0)
+    expect(r.outcome).toBe('settled')
+    expect(r.evidence?.idempotencyStatus).toBe('completed')
+  })
+
+  it('snapshot resync 后紧跟真实增量帧 ⇒ 仍判 active（不因修复过度放宽）', async () => {
+    const service = makeService()
+    idempotencyRecordFindMany.mockResolvedValue([])
+    stubProbe(service, [
+      { type: 'snapshot', data: { lane: 'main', tipId: 'tip-x' } },
+      { type: 'text_delta', seq: 9 },
+    ])
+    const r = await service.reconcileLatestAssistant('T1', 0)
+    expect(r.outcome).toBe('active')
+    expect(r.lastSeq).toBe(9)
+  })
+
   it('双源全空 ⇒ missing', async () => {
     const service = makeService()
     idempotencyRecordFindMany.mockResolvedValue([])
