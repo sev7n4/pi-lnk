@@ -72,7 +72,9 @@ describe('发送入口 stale-busy 对账接管（D11）', () => {
     expect(body).toContain('agentStream.reset()')
     expect(body).toContain('releaseObserverTurn')
     expect(body).toContain('activeRunScope.value = null')
-    expect(body).toContain('reconcileLatestAssistant')
+    // ⭐ 必须是单次拉取形态（maxPolls=0）：默认 36 轮询 × 5s ≈ 3min ⇒ 接管后用户消息
+    //   被对账轮询静默阻塞数分钟才发出（trial8 生产实证）——与 D11 要消灭的「静默不发」同族。
+    expect(body).toContain('reconcileLatestAssistant(0)')
 
     // 接管提示：接管是「语义变化」，必须让用户看见（s3 缺陷的一半正是零提示）
     expect(body).toContain('STALE_BUSY_TAKEOVER_HINT')
