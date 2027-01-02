@@ -99,6 +99,33 @@ function findParameterFormatQuestion(questions: unknown): { id: string } | null 
 }
 
 /**
+ * D6 复测补强（2027-01-02）：真实普通用户流程里，`drama-script-writing` 步骤 1 的参数卡
+ * 并不总带 `format`/`duration` 题——生产实测 s1 首卡是 `subject`「短剧的题材/内容从哪来？」
+ * + `scale`「篇幅/集数怎么定？」（超时），续卡 `genre`「选哪个原创题材方向？」被作答。
+ * 只认 format 题 ⇒ 自动建链永不触发。故补一条**结构化戏剧信号**：本轮 answered 门的作答
+ * 非空，且当前门或同线程近期门的题面/选项含 `短剧|漫剧|微短剧` 语义 ⇒ 视为短剧参数作答。
+ * 仍只读 `PendingInterruption.questionsJson / answerJson`，不读用户提示词、不猜模型意图。
+ */
+const AUTO_CREATE_DRAMA_GATE_SIGNAL = /短剧|漫剧|微短剧/
+
+function questionsCarryDramaSignal(questions: unknown): boolean {
+	if (!Array.isArray(questions)) return false
+	for (const q of questions) {
+		if (!q || typeof q !== 'object') continue
+		const item = q as { question?: unknown; options?: unknown }
+		if (typeof item.question === 'string' && AUTO_CREATE_DRAMA_GATE_SIGNAL.test(item.question)) return true
+		if (!Array.isArray(item.options)) continue
+		for (const o of item.options) {
+			if (!o || typeof o !== 'object') continue
+			const opt = o as { label?: unknown; value?: unknown; description?: unknown }
+			const text = `${String(opt.label ?? '')} ${String(opt.value ?? '')} ${String(opt.description ?? '')}`
+			if (AUTO_CREATE_DRAMA_GATE_SIGNAL.test(text)) return true
+		}
+	}
+	return false
+}
+
+/**
  * ⭐ 2027-01-01（规格 D9 / 修 F-11）：参数卡「集数」结构化题（skill 步骤 1 约定题 id = `episode_count`）。
  * `Story.episodeCount` 是既有列（Prisma 缺省 1，此前只由 StoriesPage 创建时填）⇒
  * 不补写入源，逐集 `partial` 判定对「缺省 1」的链就是死代码。
@@ -448,10 +475,13 @@ export class CreationChainService {
 	}
 
 	/**
-	 * ⭐ 2026-12-29 裁决：**自动建链唯一触发点 = skill 参数卡的 `format` 结构化回答**。
-	 * 判据是 `PendingInterruption.questionsJson` 存在「单集格式/时长」结构化题
-	 * （生产实测 `id='format'` 旧卡 / `id='duration'` 当前卡，或题面+选项语义命中），
-	 * 且 `answerJson[该题 id]` 为非空数组 ⇒ 零用户提示词关键词猜测、零模型判断「这是不是剧情」。
+	 * 自动建链触发点（2026-12-29 裁决 + 2027-01-02 D6 复测补强）：
+	 * 用户在 `ask_user` 门作答（`status='answered'` 且作答非空），且满足下列任一结构化判据：
+	 *   (a) `questionsJson` 存在「单集格式/时长」题（`id='format'|'duration'` 或题面+选项语义命中）
+	 *       且该题答案非空（2026-12-29 原始唯一判据）；
+	 *   (b) 本轮门或同线程近期门的题面/选项含 `短剧|漫剧|微短剧` 语义（D6 复测：普通用户
+	 *       实际参数卡常是 `subject`/`scale`/`genre` 而不含 format 题，只认 (a) 会永不触发）。
+	 * ⛔ 只读 `PendingInterruption` 结构化字段，绝不读用户提示词、不猜模型意图。
 	 * D6（2027-01-02）：无 Story 归属的普通新建项目在作答参数卡时自动补建 Story（见
 	 * `ensureStoryForDramaParameterAnswer`）⇒ 普通用户从「新建项目」也能进入七步链。
 	 * `format` 沿用 `parseChainFormat` 缺省 `drama_short`（不自造「短剧/漫剧/短片」臆测映射）。
@@ -476,12 +506,37 @@ export class CreationChainService {
 		} catch {
 			return existing
 		}
+		const answerMap = answers && typeof answers === 'object' && !Array.isArray(answers)
+			? (answers as Record<string, unknown>)
+			: null
+		if (!answerMap) return existing
+		const hasAnyAnswer = Object.values(answerMap).some((v) =>
+			Array.isArray(v)
+				? v.some((x) => String(x ?? '').trim().length > 0)
+				: typeof v === 'string' && v.trim().length > 0,
+		)
+		if (!hasAnyAnswer) return existing
 		const formatQuestion = findParameterFormatQuestion(questions)
-		if (!formatQuestion) return existing
-		const formatAnswer = answers && typeof answers === 'object'
-			? (answers as Record<string, unknown>)[formatQuestion.id]
-			: undefined
-		if (!Array.isArray(formatAnswer) || formatAnswer.length === 0) return existing
+		const formatAnswer = formatQuestion ? answerMap[formatQuestion.id] : undefined
+		let triggered = Array.isArray(formatAnswer) && formatAnswer.length > 0
+		if (!triggered && questionsCarryDramaSignal(questions)) triggered = true
+		if (!triggered) {
+			const threadKey = threadId?.trim() || gate.threadId?.trim() || sessionId
+			const recentGates = (await this.prisma.pendingInterruption?.findMany?.({
+				where: { threadId: threadKey },
+				orderBy: { createdAt: 'desc' },
+				take: 10,
+			})) ?? []
+			triggered = recentGates.some((row: { questionsJson?: string | null }) => {
+				if (!row?.questionsJson) return false
+				try {
+					return questionsCarryDramaSignal(JSON.parse(row.questionsJson))
+				} catch {
+					return false
+				}
+			})
+		}
+		if (!triggered) return existing
 		const story = await this.ensureStoryForDramaParameterAnswer(sessionId, userId)
 		if (!story) return existing
 		// ⭐ D9（2027-01-01）：先把参数卡「集数」写回 `Story.episodeCount` 再建链
