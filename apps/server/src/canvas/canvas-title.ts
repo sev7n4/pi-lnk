@@ -1,15 +1,16 @@
 import {
+  UNTITLED_PROJECT_TITLE,
   deriveContentTitle,
-  formatSystemProjectTitle,
   isUntitledProjectTitle,
 } from '@lnkpi/shared'
 import type { PrismaService } from '../prisma/prisma.service'
 
 /**
- * 项目标题展示口径（spec 2027-01-01-project-title-and-cover-design §6.1）。
+ * 项目标题展示口径（spec 2027-01-01 §6.1，2027-01-02 修订）。
  *
- * 只在落库标题仍是哨兵 / 与自身 createdAt 精确相等的系统名时才派生：
- *   Story.title → 首条 role='user' 消息 → createdAt 时间锚点。
+ * 只在落库标题仍是哨兵 / 与自身 createdAt 精确相等的存量时间锚点时才派生：
+ *   Story.title → 首条 role='user' 消息 → '未命名项目'。
+ * 创建时间不再进入项目名，改由卡片元信息位独立展示（formatProjectCreatedAt）。
  * 用户真实名永不覆盖；派生只读不写库（避免读路径写库与 CanvasPage.lastSavedTitle 漂移）。
  *
  * ⚠️ 派生门控只用 `isUntitledProjectTitle`，刻意不接入 `displayCanvasTitle` 的
@@ -67,6 +68,6 @@ export function resolveProjectTitle(row: TitleSourceRow, ctx: TitleContext): str
     deriveContentTitle(
       ctx.storiesBySessionId.get(row.id) ?? null,
       ctx.firstUserMessageBySessionId.get(row.id) ?? null,
-    ) ?? formatSystemProjectTitle(row.createdAt)
+    ) ?? UNTITLED_PROJECT_TITLE
   )
 }

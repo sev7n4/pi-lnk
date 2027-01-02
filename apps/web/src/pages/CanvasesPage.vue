@@ -125,7 +125,7 @@ const rows = computed(() =>
       <button
         v-if="gallerySearchOpen"
         type="button"
-        class="flex h-8 w-8 items-center justify-center rounded-lg text-fg-3 transition hover:bg-hover hover:text-fg"
+        class="canvases-transition flex h-8 w-8 items-center justify-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"
         data-testid="canvases-search-close"
         aria-label="关闭搜索"
         @click="gallerySearchOpen = false"
@@ -163,7 +163,7 @@ const rows = computed(() =>
           v-if="mgr.selectedIds.value.length"
           data-testid="canvases-batch-delete"
           type="button"
-          class="rounded-lg bg-danger-bg px-2.5 py-1.5 text-xs text-danger transition hover:bg-danger-bg-hover"
+          class="canvases-transition rounded-lg bg-danger-bg px-3 py-2 text-xs text-danger hover:bg-danger-bg-hover"
           @click="mgr.batchDelete()"
         >
           删除选中 ({{ mgr.selectedIds.value.length }})
@@ -171,7 +171,7 @@ const rows = computed(() =>
         <button
           data-testid="canvases-manage-done"
           type="button"
-          class="rounded-lg px-2.5 py-1.5 text-xs transition"
+          class="canvases-transition rounded-lg px-3 py-2 text-xs"
           :class="mgr.manageMode.value ? 'bg-accent-subtle text-fg-accent' : 'text-fg-3 hover:bg-hover'"
           @click="mgr.toggleManage()"
         >
@@ -263,7 +263,7 @@ const rows = computed(() =>
       v-if="hiddenCount > 0"
       type="button"
       data-testid="canvases-show-more"
-      class="mx-auto mt-4 block rounded-lg border border-line px-5 py-2 text-xs text-fg-2 transition hover:bg-hover hover:text-fg"
+      class="canvases-transition mx-auto mt-4 block rounded-lg border border-line px-5 py-2 text-xs text-fg-2 hover:bg-hover hover:text-fg"
       @click="showAll = true"
     >
       更多（还有 {{ hiddenCount }} 个）
@@ -288,3 +288,11 @@ const rows = computed(() =>
     />
   </div>
 </template>
+
+<style scoped>
+.canvases-transition {
+  transition:
+    background-color var(--lnk-duration-fast) var(--lnk-ease-standard),
+    color var(--lnk-duration-fast) var(--lnk-ease-standard);
+}
+</style>

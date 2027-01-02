@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
-import { formatSystemProjectTitle, type CanvasData } from '@lnkpi/shared'
+import { UNTITLED_PROJECT_TITLE, type CanvasData } from '@lnkpi/shared'
 import { applyCanvasActions } from '@lnkpi/agent'
 // 2026-10-25：与 `CanvasService.list` 共用同一套封面抽取口径（响应体不带 canvasData）。
 import { readCover } from '../canvas/canvas-cover'
@@ -49,7 +49,7 @@ export class SessionsService {
     const session = await this.prisma.session.create({
       data: {
         userId,
-        title: title?.trim() || formatSystemProjectTitle(now),
+        title: title?.trim() || UNTITLED_PROJECT_TITLE,
         createdAt: now,
       },
     })

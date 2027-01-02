@@ -74,8 +74,32 @@ describe('自定义封面入口与图片回退（C-4/C-6）', () => {
     const menu = read('ProjectCardMenu.vue')
     expect(menu).toContain('更换封面')
     expect(menu).toContain("'set-cover': []")
-    expect(grid).toContain(':title="displayCanvasTitle(p.title)"')
-    expect(list).toContain(':compact="true"')
+    expect(grid).not.toContain(':title="displayCanvasTitle(p.title)"')
+    expect(list).not.toContain(':compact="true"')
+  })
+
+  it('C-1 去重：两视图封面只接 seed，不传标题角标', () => {
+    for (const src of [grid, list]) {
+      expect(src).toMatch(/<CanvasCoverFallback v-else :seed="p\.id" \/>/)
+    }
+  })
+
+  it('T-1 创建时间：两视图底部右侧显示 createdAt 紧凑绝对时间，不以 updatedAt 相对时间占位', () => {
+    for (const src of [grid, list]) {
+      expect(src).toContain("from '@lnkpi/shared'")
+      expect(src).toContain('formatProjectCreatedAt(p.createdAt)')
+      expect(src).not.toContain('{{ relativeTime(p.updatedAt) }}')
+      expect(src).toContain('最近修改')
+    }
+    // 两视图共享同一时间口径模块；relativeTime 仅退到 hover 说明
+    expect(grid).toContain("from './relativeTime'")
+    expect(list).toContain("from './relativeTime'")
+  })
+
+  it('菜单按钮键盘可达且使用 1.5px 线性 SVG（非 ⋯ 字符）', () => {
+    expect(grid).toContain('focus-within:opacity-100')
+    expect(grid).toContain('stroke-width="1.5"')
+    expect(grid).not.toContain('>\n            ⋯\n          </button>')
   })
 
   it('选择器只消费可渲染图片节点与恢复自动；PC 右键与移动端二级入口同构', () => {

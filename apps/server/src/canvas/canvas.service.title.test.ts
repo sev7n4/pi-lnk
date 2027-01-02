@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { describe, expect, it, vi } from 'vitest'
 import { Test } from '@nestjs/testing'
-import { formatSystemProjectTitle } from '@lnkpi/shared'
+import { UNTITLED_PROJECT_TITLE, formatSystemProjectTitle } from '@lnkpi/shared'
 import { PrismaService } from '../prisma/prisma.service'
 import { CanvasService } from './canvas.service'
 
@@ -55,22 +55,33 @@ const row = (over: Record<string, unknown> = {}) => ({
 })
 
 describe('CanvasService 命名（T-1..T-5）', () => {
-  it('T-1: create 不传 title 时落库稳定时间锚点（基于 createdAt）', async () => {
+  it('T-1: create 不传 title 时落未命名项目，创建时间不再进入项目名', async () => {
     const { svc, session } = await build()
     const created = await svc.create('u1')
     const data = session.create.mock.calls[0]![0].data as { title: string; createdAt: Date }
-    expect(data.title).toMatch(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2} 新建$/)
-    expect(data.title).toBe(formatSystemProjectTitle(data.createdAt))
+    expect(data.title).toBe(UNTITLED_PROJECT_TITLE)
+    expect(data.createdAt).toBeInstanceOf(Date)
+    expect(data.title).not.toBe(formatSystemProjectTitle(data.createdAt))
     expect(created.title).toBe(data.title)
   })
 
-  it('T-2: updatedAt 变化后标题不变，无「项目 N」漂移编号', async () => {
+  it('T-2: updatedAt 变化后标题不变，无「项目 N」与「新建」时间锚点漂移', async () => {
     const { svc } = await build({
       sessions: [row({ id: 's1', title: '' }), row({ id: 's2', title: '  ' })],
     })
     const first = await svc.list('u1')
-    expect(first.map((r) => r.title)).toEqual(['1月1日 21:05 新建', '1月1日 21:05 新建'])
+    expect(first.map((r) => r.title)).toEqual([UNTITLED_PROJECT_TITLE, UNTITLED_PROJECT_TITLE])
     expect(first.some((r) => /^项目 \d+$/.test(r.title))).toBe(false)
+    expect(first.some((r) => /新建$/.test(r.title))).toBe(false)
+  })
+
+  it('T-6: 存量旧时间锚点标题按自身 createdAt 识别并重新派生，只读不写库', async () => {
+    const { svc, session } = await build({
+      sessions: [row({ id: 's1', title: formatSystemProjectTitle(CREATED) })],
+      stories: [{ sessionId: 's1', title: '存量内容名' }],
+    })
+    expect((await svc.list('u1'))[0]!.title).toBe('存量内容名')
+    expect(session.update).not.toHaveBeenCalled()
   })
 
   it('T-3: 有 Story 绑定时优先用 Story.title', async () => {

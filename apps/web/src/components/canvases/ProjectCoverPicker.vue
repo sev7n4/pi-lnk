@@ -59,7 +59,7 @@ onMounted(async () => {
   <el-dialog
     :model-value="true"
     title="更换项目封面"
-    width="520px"
+    width="512px"
     @update:model-value="$emit('close')"
   >
     <p v-if="loading" class="text-xs text-fg-muted">正在加载图片节点…</p>
@@ -71,7 +71,7 @@ onMounted(async () => {
         v-for="o in options"
         :key="o.nodeId"
         type="button"
-        class="overflow-hidden rounded-lg border border-line bg-surface-base text-left transition hover:bg-hover"
+        class="cover-option overflow-hidden rounded-lg border border-line bg-surface-base text-left hover:bg-hover"
         :class="{ 'ring-2 ring-accent': o.nodeId === pinnedCoverNodeId }"
         :aria-pressed="o.nodeId === pinnedCoverNodeId"
         @click="$emit('pick', o.nodeId)"
@@ -84,14 +84,14 @@ onMounted(async () => {
       <div class="flex justify-end gap-2">
         <button
           type="button"
-          class="rounded-lg border border-line px-3 py-1.5 text-xs text-fg transition hover:bg-hover"
+          class="cover-action rounded-lg border border-line px-3 py-2 text-xs text-fg hover:bg-hover"
           @click="$emit('close')"
         >
           取消
         </button>
         <button
           type="button"
-          class="rounded-lg border border-line px-3 py-1.5 text-xs text-fg transition hover:bg-hover"
+          class="cover-action rounded-lg border border-line px-3 py-2 text-xs text-fg hover:bg-hover"
           data-testid="project-cover-reset"
           @click="$emit('pick', null)"
         >
@@ -101,3 +101,10 @@ onMounted(async () => {
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+.cover-option,
+.cover-action {
+  transition: background-color var(--lnk-duration-fast) var(--lnk-ease-standard);
+}
+</style>
