@@ -15,6 +15,10 @@ import {
 	SUBAGENT_REPORT_MAX_CHARS,
 	SUBAGENT_TOOL_WHITELIST,
 	WRITER_TOOL_WHITELIST,
+	STORYBOARD_TOOL_WHITELIST,
+	subagentTurnBudget,
+	subagentTimeoutMs,
+	subagentSystemPrompt,
 	isSubagentTool,
 	SubagentSlots,
 	SubagentCoordinator,
@@ -389,3 +393,70 @@ describe("P2-c writer profile（spec 2027-01-01-p2c §3.1）", () => {
 		}
 	});
 });
+
+describe("P2-c.2 storyboard profile（spec 2027-01-02-p2c2 §3.1/§3.2）", () => {
+	it("幽灵工具：storyboard 白名单不含付费生成/嵌套/反问", () => {
+		for (const banned of [
+			"spawn_subagent",
+			"ask_user",
+			"propose_generation",
+			"run_audio_generation",
+			"run_image_generation",
+			"generate_video",
+			"generate_image",
+		]) {
+			assert.ok(!isSubagentTool(banned, "storyboard"), `${banned} 不应在 storyboard 白名单`);
+		}
+	});
+	it("storyboard 白名单六项全过（含 list_model_options ⇒ 合法 model_key 可达）", () => {
+		for (const allowed of [
+			"todo_write",
+			"get_node",
+			"recall_memory",
+			"list_model_options",
+			"upsert_media_node",
+			"set_node_text",
+		]) {
+			assert.ok(isSubagentTool(allowed, "storyboard"), `${allowed} 应在 storyboard 白名单`);
+		}
+		assert.equal(STORYBOARD_TOOL_WHITELIST.size, 6, "白名单项数固定为 6（防静默加项）");
+	});
+	it("⭐ storyboard 白名单每个名字都真实存在于注册面（幽灵工具 = 名单猜错）", () => {
+		const client = new NestClient({ baseUrl: "http://invalid", token: "t" });
+		const registered = new Set<string>(
+			[
+				...buildTodoTools(),
+				...buildCanvasReadTools(client),
+				...createCanvasWriteTools(client, {}),
+				...buildMemoryTools(client),
+			].map((t) => t.name),
+		);
+		assert.ok(registered.size > 0, "注册面非空（有效性断言）");
+		for (const name of STORYBOARD_TOOL_WHITELIST) {
+			assert.ok(registered.has(name), `storyboard 白名单幽灵工具: ${name}`);
+		}
+	});
+	it("预算三分支：storyboard 30 turn / 10min；explore/writer 不变", () => {
+		assert.equal(subagentTurnBudget("storyboard"), 30);
+		assert.equal(subagentTimeoutMs("storyboard"), 600_000);
+		assert.equal(subagentTurnBudget("explore"), SUBAGENT_TURN_BUDGET);
+		assert.equal(subagentTimeoutMs("explore"), SUBAGENT_TIMEOUT_MS);
+		assert.equal(subagentTurnBudget("writer"), 40);
+		assert.equal(subagentTimeoutMs("writer"), 600_000);
+	});
+	it("per-profile system prompt：explore 只读；writer/storyboard 无只读矛盾", () => {
+		assert.ok(
+			subagentSystemPrompt("explore").includes("只读调研子代理"),
+			"explore 提示必须保留只读调研语义（防删成空串假绿）",
+		);
+		for (const p of ["writer", "storyboard"] as const) {
+			const sp = subagentSystemPrompt(p);
+			assert.ok(sp.length > 0, `${p} 提示非空`);
+			assert.ok(!sp.includes("只读调研子代理"), `${p} 提示不得含「只读调研子代理」`);
+			assert.ok(!sp.includes("禁止写画布"), `${p} 提示不得含「禁止写画布」（与写面白名单矛盾）`);
+		}
+		assert.ok(subagentSystemPrompt("writer").includes("写手"), "writer 提示应声明写手角色");
+		assert.ok(subagentSystemPrompt("storyboard").includes("分镜"), "storyboard 提示应声明分镜师角色");
+	});
+});
+

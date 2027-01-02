@@ -87,6 +87,7 @@ import {
 	isSubagentTool,
 	subagentTimeoutMs,
 	subagentTurnBudget,
+	subagentSystemPrompt,
 	SUBAGENT_TIMEOUT_MS,
 	SUBAGENT_TURN_BUDGET,
 	type SubagentOutcome,
@@ -757,12 +758,10 @@ const BUFFER_LIMIT = 500;
 /** 默认（也是唯一）对话 lane 名；换档等 lane 级操作必须落在与 prompt 同一条 lane 上。 */
 const MAIN_LANE = "main";
 
-/** P2（spec 2026-11-15 §6.3）：子代理专用 systemPrompt——不含主 run 的 skill index / spawn hint /
- *  collect 纪律（避免工具集 fail-open：提示词说能用 collect、白名单却无此工具）。只声明只读调研角色
- *  + 报告契约；结构化 task 由首条 user 消息独占注入。 */
-const SUBAGENT_SYSTEM_PROMPT =
-	"你是只读调研子代理。用白名单工具（画布只读/文档/记忆/联网）完成交给你的调研，禁止写画布或生成内容。" +
-	"调研结束时给出结论先行的报告，末尾附「来源」清单，无法核实的说法标注「未核实」。";
+/** P2（spec 2026-11-15 §6.3）：子代理 systemPrompt 不含主 run 的 skill index / spawn hint /
+ *  collect 纪律（避免工具集 fail-open：提示词说能用 collect、白名单却无此工具）。
+ *  P2-c.2：提示正文按 profile 由 `gate/subagent.ts` 的 subagentSystemPrompt 出（SSOT；
+ *  旧共享只读常量与 writer 写面白名单自相矛盾，已移除）。结构化 task 由首条 user 消息独占注入。 */
 
 /**
  * run 后压缩（摘要 LLM 调用）的等待上限。
@@ -3769,7 +3768,7 @@ export class SessionManager {
 				await this.build(
 					subKey,
 					{
-						systemPrompt: SUBAGENT_SYSTEM_PROMPT,
+						systemPrompt: subagentSystemPrompt(opts?.profile ?? "explore"),
 						workingDir: source.sessionMeta.cwd,
 						canvasSessionId: source.canvasSessionId,
 						userId: source.userId,

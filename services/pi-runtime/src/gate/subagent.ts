@@ -39,9 +39,10 @@ export const SUBAGENT_TOOL_WHITELIST: ReadonlySet<string> = new Set([
 ]);
 
 /** P2-c（spec 2027-01-01-p2c-writer-subrun-continuity §3.1）：子代理 profile。
- *  explore（缺省）= C4 一期只读调研合同；writer = 写面白名单 + 独立三件套。
+ *  explore（缺省）= C4 一期只读调研合同；writer = 写面白名单 + 独立三件套；
+ *  storyboard（P2-c.2，spec 2027-01-02-p2c2 §3.1）= 分镜面白名单（读剧本/模型选项 + 落分镜表与逐镜提示词）。
  *  C4 §2 将「可写工具/专家团」列为二期预留——本常量组即预留位落地，非扩 explore 白名单。 */
-export type SubagentProfile = "explore" | "writer";
+export type SubagentProfile = "explore" | "writer" | "storyboard";
 
 /** writer profile 工具白名单（写手子 run 专用；与 explore 白名单互不包含）。
  *  写面收敛：只允许剧本/账本文本节点的写与定点读 + 确定性自检；
@@ -56,18 +57,69 @@ export const WRITER_TOOL_WHITELIST: ReadonlySet<string> = new Set([
 export const WRITER_TURN_BUDGET = 40;
 export const WRITER_TIMEOUT_MS = 10 * 60_000;
 
-/** per-profile 超时缺省：writer 单集写作预算远大于只读调研；显式 override 恒优先。 */
+/** storyboard profile 工具白名单（P2-c.2 spec §3.1；分镜师子 run：阶段三 分镜表 + 阶段四 逐镜提示词）。
+ *  读面：剧本/资产节点（get_node）、IP bible 锚点（recall_memory）、合法模型 ref（list_model_options）；
+ *  写面：分镜表 text 节点（带 storyboard 元数据）与逐镜提示词节点（upsert_media_node）、表修订（set_node_text）。
+ *  付费生成 / 嵌套 spawn / ask_user 永不进（继承 C4 §3.3 不变量）。 */
+export const STORYBOARD_TOOL_WHITELIST: ReadonlySet<string> = new Set([
+	"todo_write",
+	"get_node",
+	"recall_memory",
+	"list_model_options",
+	"upsert_media_node",
+	"set_node_text",
+]);
+export const STORYBOARD_TURN_BUDGET = 30;
+export const STORYBOARD_TIMEOUT_MS = 10 * 60_000;
+
+/** per-profile 超时缺省：writer/storyboard 单集产出预算远大于只读调研；显式 override 恒优先。 */
 export function subagentTimeoutMs(profile: SubagentProfile, override?: number): number {
-	return override ?? (profile === "writer" ? WRITER_TIMEOUT_MS : SUBAGENT_TIMEOUT_MS);
+	if (override !== undefined) return override;
+	if (profile === "writer") return WRITER_TIMEOUT_MS;
+	if (profile === "storyboard") return STORYBOARD_TIMEOUT_MS;
+	return SUBAGENT_TIMEOUT_MS;
 }
 
-/** per-profile per-entry turn 预算（机制行为由「per-entry 预算 30 生效」用例钉住，writer 复用同路径）。 */
+/** per-profile per-entry turn 预算（机制行为由「per-entry 预算 30 生效」用例钉住，writer/storyboard 复用同路径）。 */
 export function subagentTurnBudget(profile: SubagentProfile): number {
-	return profile === "writer" ? WRITER_TURN_BUDGET : SUBAGENT_TURN_BUDGET;
+	if (profile === "writer") return WRITER_TURN_BUDGET;
+	if (profile === "storyboard") return STORYBOARD_TURN_BUDGET;
+	return SUBAGENT_TURN_BUDGET;
 }
 
 export function isSubagentTool(name: string, profile: SubagentProfile = "explore"): boolean {
-	return profile === "writer" ? WRITER_TOOL_WHITELIST.has(name) : SUBAGENT_TOOL_WHITELIST.has(name);
+	if (profile === "writer") return WRITER_TOOL_WHITELIST.has(name);
+	if (profile === "storyboard") return STORYBOARD_TOOL_WHITELIST.has(name);
+	return SUBAGENT_TOOL_WHITELIST.has(name);
+}
+
+/**
+ * per-profile 子代理 systemPrompt（P2-c.2 spec §3.2）——SSOT。
+ * 旧实现是全体共用一条「只读调研子代理…禁止写画布」常量，与 writer 写面白名单自相矛盾（存量隐患）；
+ * 此处按 profile 分三条：explore 原文不动（零回归），writer / storyboard 各自声明写面角色与边界。
+ */
+export function subagentSystemPrompt(profile: SubagentProfile): string {
+	if (profile === "writer") {
+		return (
+			"你是剧本写手子代理。按写作单写 EPk 剧本与本集流水账本文本节点，写面以白名单为准；" +
+			"完成后按写作单要求调用 check_continuity 自检并按差异自改一轮。" +
+			"不生成付费媒体、不嵌套派发子代理、不反问用户（缺料走失败回执）。" +
+			"调研结束时给出结论先行的回执（分场清单 + 与大纲出入 + 差异摘要）。"
+		);
+	}
+	if (profile === "storyboard") {
+		return (
+			"你是分镜师子代理。按分镜单读取指定剧本节点与模型选项，产出分镜表文本节点" +
+			"（同一次写入带 storyboard 元数据 model_key 与 episode）与逐镜提示词节点，写面以白名单为准。" +
+			"内容必须遵守分镜单内联的宿主 skill 契约；服务端硬门拒收时按回喂条目修正后重试同一调用。" +
+			"不生成付费媒体、不改剧本与账本节点、不嵌套派发子代理、不反问用户（缺料走失败回执）。" +
+			"结束时给出结论先行的回执（落点节点 id / 镜数 / model_key / 逐镜提示词节点数）。"
+		);
+	}
+	return (
+		"你是只读调研子代理。用白名单工具（画布只读/文档/记忆/联网）完成交给你的调研，禁止写画布或生成内容。" +
+		"调研结束时给出结论先行的报告，末尾附「来源」清单，无法核实的说法标注「未核实」。"
+	);
 }
 
 /** 全局并发信号量（跨会话共享；spec §3.4「第 3 个 spawn fail-soft 报错，不排队不挂起」）。 */

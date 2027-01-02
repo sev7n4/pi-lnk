@@ -59,7 +59,7 @@ const checks: Array<[string, string, string[]]> = [
     'skills/drama-storyboard/SKILL.md',
     storyboard,
     [
-      'version: "0.11.0"',
+      'version: "0.12.0"',
       '时间轴 + 叙事目的',
       '节点分组前缀',
       'Σ(beat 区间) == 时长列数值',
@@ -75,6 +75,7 @@ const checks: Array<[string, string, string[]]> = [
       '写入硬门',
       '每行 Beat 各自从 0 秒起',
       '＋ 补镜头',
+      '### 分镜单协议',
     ],
   ],
   [

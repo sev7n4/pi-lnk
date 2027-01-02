@@ -57,15 +57,15 @@ export function createSpawnSubagentTool(coordinator: SubagentCoordinator, metric
 			mode: Type.Optional(Type.Union([Type.Literal("block"), Type.Literal("background")], {
 				description: "block（默认）：阻塞等报告；background：立即返回 callId 后台跑，稍后用 collect_subagent_result 查询。并行多路对比调研才用 background",
 			})),
-			profile: Type.Optional(Type.Union([Type.Literal("explore"), Type.Literal("writer")], {
-				description: "子代理 profile：explore（缺省，只读调研）/ writer（写面白名单：可写剧本/账本文本节点 + check_continuity 自检，TTL 10min）",
+			profile: Type.Optional(Type.Union([Type.Literal("explore"), Type.Literal("writer"), Type.Literal("storyboard")], {
+				description: "子代理 profile：explore（缺省，只读调研）/ writer（写面白名单：可写剧本/账本文本节点 + check_continuity 自检，TTL 10min）/ storyboard（分镜面白名单：读剧本与模型选项，落分镜表 + 逐镜提示词节点，TTL 10min）",
 			})),
 		}),
 	// 6 参姿势（vendor AgentHarnessTool 真实签名）：chordCtx 携带本 run 的 abortSignal——
 	// 评审 I2：用户「停止」主 run 时联动取消子 run（signal 经 coordinator → runSubagent.run.cancel）。
 	execute: async (
 		_id,
-		p: { task?: string; background?: string; reportFormat?: string; mode?: "block" | "background"; profile?: "explore" | "writer" },
+		p: { task?: string; background?: string; reportFormat?: string; mode?: "block" | "background"; profile?: "explore" | "writer" | "storyboard" },
 		_u,
 		tc: { piSessionKey?: string },
 		_invocation: unknown,
@@ -79,8 +79,11 @@ export function createSpawnSubagentTool(coordinator: SubagentCoordinator, metric
 		const task = composeSubagentPrompt(rawTask, p?.background, p?.reportFormat);
 		// 刀A（spec 2026-11-14 §6.3）：block（默认）/background 双模式——background 立即返回 callId
 		const mode: "block" | "background" = p?.mode === "background" ? "background" : "block";
-		// P2-c：profile 透传（schema 枚举已 fail-closed；非法值到不了这里）
-		const profile = p?.profile === "writer" ? ("writer" as const) : ("explore" as const);
+		// P2-c / P2-c.2：profile 透传（schema 枚举已 fail-closed；非法值到不了这里）
+		const profile =
+			p?.profile === "writer" ? ("writer" as const)
+			: p?.profile === "storyboard" ? ("storyboard" as const)
+			: ("explore" as const);
 		const attempt = coordinator.tryRun(piSessionKey, task, { signal: chordCtx?.abortSignal, mode, profile });
 		if (!attempt.ok) {
 			metrics.observeSubagentRejected(attempt.reason);

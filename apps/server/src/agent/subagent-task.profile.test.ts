@@ -58,4 +58,15 @@ describe('subagent-task profile 透传（P2-c §3.3）', () => {
 		await new Promise((r) => setTimeout(r, 0))
 		expect(created[0]!.profile).toBeNull()
 	})
+
+	it('P2-c.2：args.profile=storyboard ⇒ 落 profile=storyboard', async () => {
+		const { service, created } = makeService()
+		service.onTraceEvent(spawnFrame({ task: '出 EP01 分镜表', profile: 'storyboard' }), {
+			threadId: 't1',
+			runId: 'r1',
+		})
+		await new Promise((r) => setTimeout(r, 0))
+		expect(created).toHaveLength(1)
+		expect(created[0]!.profile).toBe('storyboard')
+	})
 })

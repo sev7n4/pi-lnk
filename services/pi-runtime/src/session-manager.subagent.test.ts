@@ -375,3 +375,66 @@ test("subagentTimeoutMs：writer 10min / explore 5min / 显式覆盖优先", () 
 	assert.equal(subagentTimeoutMs("explore", undefined), SUBAGENT_TIMEOUT_MS);
 	assert.equal(subagentTimeoutMs("writer", 1_000), 1_000);
 });
+
+test("runSubagent: storyboard profile——子工具表 = 分镜白名单 ∩ 注册面；子会话提示按 profile（非只读）", async () => {
+	resetTodoStoreForTest();
+	const metrics = new Metrics();
+	const sbFace = [
+		fakeWriteTool("get_node"),
+		fakeWriteTool("recall_memory"),
+		fakeWriteTool("list_model_options"),
+		fakeWriteTool("upsert_media_node"),
+		fakeWriteTool("set_node_text"),
+	];
+	const faux = fauxProvider();
+	faux.setResponses([
+		fauxAssistantMessage("主对话第一轮", { stopReason: "stop" }),
+		fauxAssistantMessage("分镜表已落", { stopReason: "stop" }),
+	] as never);
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const captured: Array<{ tools: Array<{ name: string }>; systemPrompt?: unknown }> = [];
+	const harnessFactory = async (...args: Parameters<typeof AgentHarness.create>) => {
+		const cfg = args[0] as { tools: Array<{ name: string }>; systemPrompt?: unknown };
+		captured.push({ tools: cfg.tools, systemPrompt: cfg.systemPrompt });
+		return AgentHarness.create(...args);
+	};
+	const sm = new SessionManager(
+		[fakeWriteTool("fake_nop"), ...sbFace, ...buildTodoTools()],
+		"",
+		() => ({ models, model: faux.getModel(), providerId: faux.provider.id }),
+		harnessFactory as never,
+		{},
+		undefined,
+		baseConfig(),
+		undefined,
+		metrics,
+	);
+	const threadKey = "s-p2c2-storyboard";
+	await sm.create(threadKey, { userId: "u1" });
+	await sm.prompt(threadKey, "开始");
+	await waitAgentEnd(sm, threadKey);
+	await waitSourceIdle(sm, threadKey);
+
+	const outcome = await sm.runSubagent(threadKey, "出 EP01 分镜表", { profile: "storyboard" });
+	assert.equal(outcome.status, "completed");
+	const sub = captured[captured.length - 1]!;
+	const names = sub.tools.map((t) => t.name);
+	for (const expected of [
+		"get_node",
+		"recall_memory",
+		"list_model_options",
+		"upsert_media_node",
+		"set_node_text",
+		"todo_write",
+	]) {
+		assert.ok(names.includes(expected), `storyboard 子会话缺 ${expected}`);
+	}
+	assert.ok(!names.includes("fake_nop"), "非白名单工具不得进入 storyboard 子会话");
+	const sp =
+		typeof sub.systemPrompt === "function"
+			? await (sub.systemPrompt as () => Promise<string>)()
+			: String(sub.systemPrompt ?? "");
+	assert.ok(!sp.includes("只读调研子代理"), "storyboard 子会话提示不得是只读调研文案（P2-c.2 per-profile prompt 接线）");
+	assert.ok(sp.includes("分镜"), "storyboard 子会话提示应声明分镜师角色");
+});

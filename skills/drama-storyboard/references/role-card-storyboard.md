@@ -19,7 +19,7 @@
 
 ## 3. 工具面
 
-主会话角色。画布读写 + 生成类工具按宿主 SKILL.md 流程使用；**批量建节点走 `create_nodes_batch`**（`items[].prompt` 必填——建节点时直接带提示词，不做第二阶段回写）；dock 参数（画幅 / 时长）走生成参数预填。镜头表的机器校验锚点是 `validateStoryboardTable`（`verify-storyboard-beat-contract` 门禁从 SKILL.md 抽规范表真调用）——表格式以校验器契约为准。
+主会话角色；**子 run 形态（0.12.0 起）**：逐集分镜（阶段三 分镜表 + 阶段四 逐镜提示词）可由主会话以 `spawn_subagent(profile:"storyboard")` 派发，子 run 白名单机器面 SSOT 为 `STORYBOARD_TOOL_WHITELIST`（`services/pi-runtime/src/gate/subagent.ts`），协议见宿主 SKILL.md「分镜单协议」。画布读写 + 生成类工具按宿主 SKILL.md 流程使用；**批量建节点走 `create_nodes_batch`**（`items[].prompt` 必填——建节点时直接带提示词，不做第二阶段回写）；dock 参数（画幅 / 时长）走生成参数预填。镜头表的机器校验锚点是 `validateStoryboardTable`（`verify-storyboard-beat-contract` 门禁从 SKILL.md 抽规范表真调用）——表格式以校验器契约为准。
 
 ## 4. 上下文最小集
 
